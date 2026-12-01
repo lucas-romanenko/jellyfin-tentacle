@@ -143,16 +143,34 @@ class OneStreamPerDevice(unittest.TestCase):
         # under the device's lock, only if still this device's and unplayed
         self.assertIn("await gate.WaitAsync()", later)
         self.assertIn("|| !open.ContainsKey(opened)", later)
-        self.assertIn("InUse(deviceId, liveStreamId, opened)", later)
+        self.assertIn("|| Reported(deviceId, liveStreamId, opened))", later)
         # given back exactly as on a channel switch: once, off the list first
         self.assertLess(later.index("open.TryRemove(opened, out _);"),
                         later.index("await CloseOne(deviceId, opened,"))
 
-    def test_played_means_reported_or_transcoding(self):
-        used = self.src[self.src.index("private bool InUse"):]
+    def test_played_means_reported(self):
+        used = self.src[self.src.index("private bool Reported"):self.src.index("private bool Transcoding")]
         self.assertIn("session.PlayState?.LiveStreamId", used)
         self.assertIn("item.Id == opened.ChannelId", used)
-        self.assertIn("_transcodeManager.GetTranscodingJob(opened.PlaySessionId)", used)
+        self.assertNotIn("GetTranscodingJob", used)
+
+    def test_a_transcode_alone_is_looked_at_again_until_it_ends(self):
+        # 30 Nov 2026: Jellyfin Web on a phone opened a channel and left 15 s
+        # later, before reporting; its transcode ran past the 45 s check (the
+        # kill timer stops it a minute or two later), the one check found it
+        # "in use" and the stream pulled the provider for three hours
+        later = self.src[self.src.index("private async Task CloseIfUnusedLater"):self.src.index("private bool Reported")]
+        loop = later[later.index("while (true)"):]
+        self.assertLess(loop.index("await Task.Delay(UnusedGrace)"), loop.index("if (Transcoding(opened))"))
+        self.assertRegex(loop, r"if \(Transcoding\(opened\)\)\s*\{\s*continue;\s*\}")
+        # a report or a stop still ends the watch at once; the close is last
+        self.assertLess(loop.index("|| Reported(deviceId, liveStreamId, opened))"), loop.index("if (Transcoding(opened))"))
+        self.assertLess(loop.index("if (Transcoding(opened))"), loop.index("await CloseOne(deviceId, opened,"))
+        # the lock is let go between looks (finally), not held across the wait
+        self.assertLess(loop.index("gate.Release();"), len(loop))
+        self.assertLess(loop.index("await Task.Delay(UnusedGrace)"), loop.index("await gate.WaitAsync()"))
+        transcoding = self.src[self.src.index("private bool Transcoding"):]
+        self.assertIn("_transcodeManager.GetTranscodingJob(opened.PlaySessionId) is not null", transcoding)
 
     def test_never_fails_a_play(self):
         self.assertIn('"[Tentacle] Could not close live stream {LiveStream}"', self.src)
