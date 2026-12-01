@@ -500,13 +500,20 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
 
     // A session that ended: Jellyfin gave back the stream its play state
     // named, and which share that was isn't known, so none of the device's
-    // shares is given back by a stop report again (#909: never twice)
+    // shares is given back by a stop report again (#909: never twice). A
+    // session that never reported a stream gave back nothing (Jellyfin closes
+    // only the play state's stream, #991): its shares stay for the 45 s check.
     private void OnSessionEnded(object? sender, SessionEventArgs e)
     {
         try
         {
             var deviceId = e.SessionInfo?.DeviceId;
-            if (!string.IsNullOrEmpty(deviceId) && _streams.TryGetValue(deviceId, out var open))
+            if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(e.SessionInfo?.PlayState?.LiveStreamId))
+            {
+                return;
+            }
+
+            if (_streams.TryGetValue(deviceId, out var open))
             {
                 foreach (var opened in open.Keys)
                 {
