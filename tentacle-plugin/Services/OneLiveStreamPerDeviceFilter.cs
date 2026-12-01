@@ -52,7 +52,10 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// remembers is looked at again <see cref="UnusedGrace"/> after it opened:
 /// when no session of the device plays it and no transcode reads it, the
 /// device's share is given back the same way (once; a recording sharing the
-/// stream keeps it). Done here rather than by the app so the share is only
+/// stream keeps it). While only a transcode reads it (a player that left
+/// right after its transcode started, before reporting), it is looked at
+/// again every <see cref="UnusedGrace"/> until a session reports it or the
+/// transcode is gone. Done here rather than by the app so the share is only
 /// ever given back by one party.
 ///
 /// A share is given back only while the device still holds it (#794). A
@@ -535,34 +538,48 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
     }
 
     // TV #176: a stream the device opened but never played is given back.
+    // A transcode alone doesn't make it played for good: a player that left
+    // right after the transcode started (Jellyfin Web on a phone, gone 15 s
+    // after opening a channel, 30 Nov 2026) leaves one running until
+    // Jellyfin's kill timer stops it, a minute or two later, so the stream is
+    // looked at again every UnusedGrace while only a transcode reads it.
     private async Task CloseIfUnusedLater(string deviceId, Opened opened)
     {
         var liveStreamId = opened.LiveStreamId;
         try
         {
-            await Task.Delay(UnusedGrace).ConfigureAwait(false);
-            var gate = _locks.GetOrAdd(deviceId, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync().ConfigureAwait(false);
-            try
+            while (true)
             {
-                // Still this device's (not closed by a channel switch meanwhile,
-                // not stopped: played and given back), still the stream it
-                // opened, and unplayed
-                if (!_streams.TryGetValue(deviceId, out var open)
-                    || !open.ContainsKey(opened)
-                    || opened.Stopped
-                    || !ReferenceEquals(_mediaSourceManager.GetLiveStreamInfo(liveStreamId), opened.Stream)
-                    || InUse(deviceId, liveStreamId, opened))
+                await Task.Delay(UnusedGrace).ConfigureAwait(false);
+                var gate = _locks.GetOrAdd(deviceId, _ => new SemaphoreSlim(1, 1));
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
                 {
+                    // Still this device's (not closed by a channel switch meanwhile,
+                    // not stopped: played and given back), still the stream it
+                    // opened, and unplayed
+                    if (!_streams.TryGetValue(deviceId, out var open)
+                        || !open.ContainsKey(opened)
+                        || opened.Stopped
+                        || !ReferenceEquals(_mediaSourceManager.GetLiveStreamInfo(liveStreamId), opened.Stream)
+                        || Reported(deviceId, liveStreamId, opened))
+                    {
+                        return;
+                    }
+
+                    if (Transcoding(opened))
+                    {
+                        continue;
+                    }
+
+                    open.TryRemove(opened, out _);
+                    await CloseOne(deviceId, opened, "never played the channel it opened").ConfigureAwait(false);
                     return;
                 }
-
-                open.TryRemove(opened, out _);
-                await CloseOne(deviceId, opened, "never played the channel it opened").ConfigureAwait(false);
-            }
-            finally
-            {
-                gate.Release();
+                finally
+                {
+                    gate.Release();
+                }
             }
         }
         catch (Exception ex)
@@ -571,9 +588,8 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
         }
     }
 
-    // Played: a session of the device reports the stream or the channel, or
-    // a transcode of its play session (or of the stream) runs.
-    private bool InUse(string deviceId, string liveStreamId, Opened opened)
+    // Played: a session of the device reports the stream or the channel.
+    private bool Reported(string deviceId, string liveStreamId, Opened opened)
     {
         foreach (var session in _sessionManager.Sessions)
         {
@@ -589,6 +605,10 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
             }
         }
 
-        return !string.IsNullOrEmpty(opened.PlaySessionId) && _transcodeManager.GetTranscodingJob(opened.PlaySessionId) is not null;
+        return false;
     }
+
+    // A transcode of its play session still runs (it may yet be reported)
+    private bool Transcoding(Opened opened)
+        => !string.IsNullOrEmpty(opened.PlaySessionId) && _transcodeManager.GetTranscodingJob(opened.PlaySessionId) is not null;
 }
