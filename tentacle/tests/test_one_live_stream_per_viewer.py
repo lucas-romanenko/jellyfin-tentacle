@@ -271,6 +271,15 @@ class OneStopPerShare(unittest.TestCase):
         stop = self.src[self.src.index("private async Task OnStopRequest"):self.src.index("private void OnPlaybackStopped")]
         self.assertIn("if (!share.Stopped", stop)
 
+    def test_an_ended_session_that_never_reported_keeps_its_shares(self):
+        # #991: Jellyfin gives a stream back on a session's end only when its
+        # play state names one (CloseIfNeededAsync; ReportSessionEnded gives
+        # back nothing). A player that left before reporting released
+        # nothing, so the 45 s check must still give its share back
+        ended = self.src[self.src.index("private void OnSessionEnded"):self.src.index("private void MarkStopped(")]
+        self.assertIn("string.IsNullOrEmpty(e.SessionInfo?.PlayState?.LiveStreamId)", ended)
+        self.assertLess(ended.index("PlayState?.LiveStreamId"), ended.index("opened.Stopped = true;"))
+
     def test_the_switch_logs_what_it_did(self):
         close = self.src[self.src.index("private async Task CloseOne"):self.src.index("private void Remember")]
         self.assertIn('"[Tentacle] Live stream {LiveStream}: consumer count {Before} -> {After}"', close)
