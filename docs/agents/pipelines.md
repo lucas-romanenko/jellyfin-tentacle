@@ -145,7 +145,17 @@ duplicate of a show already in one folder is resolved the same way. With
 both copies in one folder, `settle_episode_copies()` parks the `.strm` of
 an episode that is downloaded (`<name>.strm.parked`: Jellyfin and Sonarr
 ignore it; download first, as the duplicates default) and restores it when
-the download goes; nothing is deleted. The VOD sync keeps a parked copy's
+the download goes; nothing is deleted. One folder per season: Sonarr
+imports into its own season folder format ("Season 1") and Tentacle writes
+"Season 01", which Jellyfin shows as two seasons; `season_dir_for()` makes
+the VOD sync write into the season folder already there (Sonarr's first,
+and finds an episode's copy in either), and for a show already in one
+folder `unify()` runs `merge_season_folders()` first: Tentacle's files
+(streams, parked copies, subtitles) move into the folder holding downloads,
+Sonarr's files never move, a same-named file with other bytes stays where
+it is, and users' data on moved stream episodes is saved and merged as
+above (onto the download when the move parks it); skipped while someone
+watches the show or Jellyfin can't be read. The VOD sync keeps a parked copy's
 address up to date and never writes a second, visible one
 (`stream_file_of`); relink rewrites parked copies; a show dropped by the
 provider loses them with its `.strm` files (`delete_series_files`). A show
