@@ -188,9 +188,9 @@ def _season_folders(show_dir: Path) -> dict:
     return out
 
 
-def season_folders_of(show_dir, season: int) -> list:
-    """Every folder of one season in a show folder."""
-    return _season_folders(Path(show_dir)).get(season, [])
+def season_folders(show_dir) -> dict:
+    """{season number: [its folders]} in one show folder (one listing)."""
+    return _season_folders(Path(show_dir))
 
 
 def _default_season_name(season: int) -> str:
@@ -202,6 +202,8 @@ def _main_season_folder(folders: list, season: int) -> Optional[Path]:
     otherwise than Tentacle's "Season 01" (Sonarr's, maybe holding its
     extras), else the first. None when two hold downloads: Sonarr's files
     are Sonarr's to move."""
+    if len(folders) == 1:
+        return folders[0]
     with_downloads = [d for d in folders if _holds_download(d)]
     if len(with_downloads) > 1:
         return None
@@ -210,10 +212,12 @@ def _main_season_folder(folders: list, season: int) -> Optional[Path]:
     return next((d for d in folders if d.name != _default_season_name(season)), folders[0])
 
 
-def season_dir_for(show_dir: Path, season: int) -> Path:
+def season_dir_for(show_dir: Path, season: int, folders: Optional[list] = None) -> Path:
     """Where the stream copies of a season go: the season's folder already
-    there (Sonarr's "Season 1" before Tentacle's own), else "Season 01"."""
-    folders = _season_folders(Path(show_dir)).get(season)
+    there (Sonarr's "Season 1" before Tentacle's own), else "Season 01".
+    `folders`: the season's folders when the caller has listed them."""
+    if folders is None:
+        folders = _season_folders(Path(show_dir)).get(season)
     main = _main_season_folder(folders, season) if folders else None
     return main or Path(show_dir) / _default_season_name(season)
 
@@ -758,7 +762,7 @@ def _one_folder_per_season(db, row, vod_dir: Path, stats) -> dict:
     merged = merge_season_folders(vod_dir)
     stats["seasons_merged"] += merged["folders"]
     settled = settle_episode_copies(vod_dir)
-    if jf is None or not merged["moved"]:
+    if jf is None or not (merged["moved"] or merged["folders"]):
         return settled
     parked_to = {str(p): dl for p, dl in settled["parked"]}
     jf_path = lambda f: f"{root}/{f.relative_to(vod_dir).as_posix()}"
