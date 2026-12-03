@@ -251,8 +251,11 @@ same tags hide non-kids channels from kids on one lineup.
 - **One series = one folder** (checked on Jellyfin 10.11.8 and Sonarr 4
   with the production images, #889): a show's folders under two library
   paths are two series even with the same TMDB/TVDB ids
-  (EnableAutomaticSeriesGrouping is off); "Season 5" and "Season 05" in one
-  show folder are one season; a `.strm` and a download of one episode in one
+  (EnableAutomaticSeriesGrouping is off); "Season 1" and "Season 01" in one
+  show folder are TWO season items with index 1, shown as "Season 1" twice
+  (seen on Jellyfin 10.11 in production, 2026-12; an earlier note here said
+  one), so Tentacle keeps one folder per season (pipelines.md "One series
+  per show"); a `.strm` and a download of one episode in one
   show are two episode entries; a `*.strm.parked` file is ignored by
   Jellyfin and by Sonarr's disk scan (Sonarr 4 lists `.strm` as an episode
   file, quality SDTV). Users' data does not follow a file that moves to

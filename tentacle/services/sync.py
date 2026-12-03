@@ -30,7 +30,7 @@ from services.cleaner import clean_title
 from services.m3u_parser import episode_from_title, container_from_url
 from services.duplicates import delete_vod_files, convert_record_to_downloaded
 from services.media_files import delete_movie_files, delete_series_files, MEDIA_SUFFIXES
-from services.one_series import stream_file_of
+from services.one_series import season_dir_for, season_folders, stream_file_of
 from services.tagger import compute_tags, get_list_tags_for_tmdb_id, apply_tag_rules
 from services.exceptions import (ProviderConnectionError, ProviderDataError, ProviderRefusedError,
                                  SyncCancelledError, SyncError, TMDBConnectionError)
@@ -960,6 +960,7 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
     listings of the show are read.
     """
     ep_count = 0
+    listed = None   # the show's season folders, listed once
     own = slots is None
     if own:
         slots = _EpisodeSlots()
@@ -974,9 +975,14 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
         except (TypeError, ValueError):
             continue
 
-        season_dir = show_dir / f"Season {season_int:02d}"
+        # Sonarr's season folder ("Season 1") when it has one, so Jellyfin
+        # shows the season once (services.one_series); else "Season 01".
+        if listed is None:
+            listed = season_folders(show_dir)
+        season_dir = season_dir_for(show_dir, season_int, listed.get(season_int))
         season_dir.mkdir(parents=True, exist_ok=True)
         chown_path(season_dir)
+        other_dirs = [d for d in listed.get(season_int, []) if d != season_dir]
 
         for ep in eps:
             if not isinstance(ep, dict):
@@ -993,7 +999,9 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
             ep_filename = fit_file_stem(folder_name, code, len(".strm"))
             # The episode's stream copy may be parked beside its download
             # (services.one_series): that is the file to keep up to date.
-            strm_file = stream_file_of(season_dir / f"{ep_filename}.strm") or season_dir / f"{ep_filename}.strm"
+            # A copy in the season's other folder is that episode's (merged later): never a second one.
+            strm_file = next((f for d in [season_dir, *other_dirs]
+                              if (f := stream_file_of(d / f"{ep_filename}.strm"))), season_dir / f"{ep_filename}.strm")
             expected = client.episode_stream_url(ep_id, container)
             if not strm_file.exists():
                 _write_strm(strm_file, expected)

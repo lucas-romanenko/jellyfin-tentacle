@@ -22,6 +22,14 @@ series, each with half the episodes.
   episode is downloaded ("<name>.strm.parked": Jellyfin and Sonarr ignore it)
   and restores it when the download goes. Download first, as the duplicates
   default; the stream copy is never deleted.
+- One folder per season: Tentacle writes "Season 01", Sonarr imports into its
+  own season folder format ("Season 1" by default), and Jellyfin makes a
+  season item of each folder, so a show had "Season 1" twice.
+  `season_dir_for()` puts new stream copies in the folder already there for
+  that season (Sonarr's first), and `merge_season_folders()` moves
+  Tentacle's files (streams, parked copies, subtitles) into Sonarr's folder,
+  where a same-named file already there wins. A folder holding a download
+  never moves, so Sonarr keeps track of its files.
 - Users' watched state, resume points and favourites are on the old items:
   saved before the move and merged onto the new ones by path once Jellyfin
   has them (services.duplicates pending user data).
@@ -29,6 +37,7 @@ series, each with half the episodes.
 
 import logging
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -151,6 +160,134 @@ def settle_episode_copies(show_dir) -> dict:
     if out["parked"] or out["restored"]:
         logger.info(f"[One series] {root.name}: {len(out['parked'])} stream cop(ies) parked (downloaded), "
                     f"{out['restored']} back (download gone)")
+    return out
+
+
+# ── Season folders ───────────────────────────────────────────────────────
+
+_SEASON_NAME = re.compile(r"^season[ ._-]*(\d{1,4})$", re.IGNORECASE)
+
+
+def season_number(name: str) -> Optional[int]:
+    """The season a show's subfolder holds, by its "Season 1" / "Season 01"
+    name. None for anything else ("Specials", "Extras")."""
+    m = _SEASON_NAME.match((name or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def _season_folders(show_dir: Path) -> dict:
+    """{season number: [its folders]} in one show folder."""
+    out = {}
+    try:
+        for d in sorted(show_dir.iterdir()):
+            n = season_number(d.name) if d.is_dir() else None
+            if n is not None:
+                out.setdefault(n, []).append(d)
+    except OSError:
+        pass
+    return out
+
+
+def season_folders(show_dir) -> dict:
+    """{season number: [its folders]} in one show folder (one listing)."""
+    return _season_folders(Path(show_dir))
+
+
+def _default_season_name(season: int) -> str:
+    return f"Season {season:02d}"
+
+
+def _main_season_folder(folders: list, season: int) -> Optional[Path]:
+    """The one folder of a season: the one holding downloads, else one named
+    otherwise than Tentacle's "Season 01" (Sonarr's, maybe holding its
+    extras), else the first. None when two hold downloads: Sonarr's files
+    are Sonarr's to move."""
+    if len(folders) == 1:
+        return folders[0]
+    with_downloads = [d for d in folders if _holds_download(d)]
+    if len(with_downloads) > 1:
+        return None
+    if with_downloads:
+        return with_downloads[0]
+    return next((d for d in folders if d.name != _default_season_name(season)), folders[0])
+
+
+def season_dir_for(show_dir: Path, season: int, folders: Optional[list] = None) -> Path:
+    """Where the stream copies of a season go: the season's folder already
+    there (Sonarr's "Season 1" before Tentacle's own), else "Season 01".
+    `folders`: the season's folders when the caller has listed them."""
+    if folders is None:
+        folders = _season_folders(Path(show_dir)).get(season)
+    main = _main_season_folder(folders, season) if folders else None
+    return main or Path(show_dir) / _default_season_name(season)
+
+
+def _seconds(show_dir: Path) -> list:
+    """The season folders merge_season_folders() would empty."""
+    out = []
+    for n, ds in _season_folders(show_dir).items():
+        main = _main_season_folder(ds, n) if len(ds) > 1 else None
+        if main is not None:
+            out += [d for d in ds if d != main and not _holds_download(d)]
+    return out
+
+
+def _merge_into(src: Path, dst: Path, out: dict) -> None:
+    """Everything in src into dst. A file of the same name already in dst
+    wins: it is the main folder's (Sonarr's extra, Jellyfin's season.nfo or
+    artwork, a subtitle or stream copy the sync writes again); the copy in
+    src goes. Recorded in out["moved"] as (old, new) either way."""
+    for f in sorted(src.iterdir()):
+        target = dst / f.name
+        if f.is_dir() and not f.is_symlink():
+            if target.is_dir():
+                _merge_into(f, target, out)
+                f.rmdir()
+            elif not target.exists():
+                os.rename(f, target)
+                out["moved"] += [(f / p.relative_to(target), p) for p in target.rglob("*") if p.is_file()]
+            else:
+                raise OSError(f"{target} is a file and {f} a folder")
+            continue
+        if target.exists():
+            f.unlink()
+        else:
+            os.rename(f, target)
+        out["moved"].append((f, target))
+
+
+def merge_season_folders(show_dir) -> dict:
+    """One folder per season: Tentacle's files in a second folder of the same
+    season (its "Season 01" beside Sonarr's "Season 1") move into the main
+    one (_merge_into), and the emptied folder goes. A folder holding a
+    download never moves, so Sonarr keeps track of its files. Returns
+    {"moved": [(old, new)], "folders": second folders gone, "left": what
+    couldn't be done}."""
+    out = {"moved": [], "folders": 0, "left": []}
+    root = Path(show_dir) if show_dir else None
+    if root is None or not root.is_dir():
+        return out
+    for season, folders in _season_folders(root).items():
+        if len(folders) < 2:
+            continue
+        main = _main_season_folder(folders, season)
+        if main is None:
+            out["left"].append(f"season {season}: downloads in {len(folders)} folders")
+            continue
+        for other in folders:
+            if other == main or _holds_download(other):
+                continue
+            try:
+                _merge_into(other, main, out)
+                other.rmdir()
+                out["folders"] += 1
+            except OSError as e:   # tried again on the next run
+                out["left"].append(f"{other.name}: {e}")
+    if out["moved"] or out["folders"]:
+        logger.info(f"[One series] {root.name}: {len(out['moved'])} file(s) moved into the season folder "
+                    f"Sonarr uses, {out['folders']} second season folder(s) gone")
+    if out["left"]:
+        logger.warning(f"[One series] {root.name}: still two folders for a season: {'; '.join(out['left'][:5])}")
     return out
 
 
@@ -445,7 +582,7 @@ def unify(db, sonarr=None, all_series: Optional[list] = None) -> dict:
     disk yet), parked/restored stream copies, blocked (with reasons, also
     logged), waiting (move still running). Never raises for one show."""
     stats = {"checked": 0, "moved": 0, "pointed": 0, "parked": 0, "restored": 0,
-             "blocked": [], "waiting": 0, "dismissed": 0}
+             "blocked": [], "waiting": 0, "dismissed": 0, "seasons_merged": 0}
     if not _lock.acquire(blocking=False):
         stats["skipped"] = "running"
         return stats
@@ -511,7 +648,7 @@ def _unify_one(db, sonarr, show, row, folders, layout, stats) -> None:
         if row.sonarr_path != current:
             row.sonarr_path = current
             db.commit()
-        settled = settle_episode_copies(vod_dir)
+        settled = _one_folder_per_season(db, row, vod_dir, stats)
         stats["parked"] += len(settled["parked"])
         stats["restored"] += settled["restored"]
         if settled["parked"]:
@@ -577,6 +714,74 @@ def _unify_one(db, sonarr, show, row, folders, layout, stats) -> None:
             jf.trigger_library_scan()
         except Exception:
             pass
+
+
+def _one_folder_per_season(db, row, vod_dir: Path, stats) -> dict:
+    """merge_season_folders() for a show already in one folder, then
+    settle_episode_copies() (returned). The stream episodes that move get new
+    Jellyfin items: users' watched state on them is saved first and merged
+    onto the new item (the download's, when the move parks the stream copy)
+    once Jellyfin has it. Jellyfin unreadable or someone watching the show:
+    nothing moves this time."""
+    seconds = _seconds(vod_dir)
+    if not seconds:
+        return settle_episode_copies(vod_dir)
+    jf = _jellyfin(db)
+    saved, root, vod_item = {}, None, None
+    if jf is not None:
+        from services.duplicates import _episodes, _path, _user_data, _has_user_data, _USER_DATA_FIELDS
+        try:
+            vod_item, _ = _show_items(jf, row.tmdb_id, _base(row.strm_path), "")
+            if vod_item is None:   # users' data couldn't be kept: once Jellyfin has the show
+                stats["blocked"].append(f"{row.title}: not in Jellyfin yet; its season folders are made one later")
+                return settle_episode_copies(vod_dir)
+            if _someone_watching(jf, [vod_item]):
+                stats["blocked"].append(f"{row.title}: someone is watching it; "
+                                        f"its season folders are made one once they stop")
+                return settle_episode_copies(vod_dir)
+            root = _path(vod_item).rstrip("/")
+            users = jf.get_user_ids()
+            if users is None:
+                raise RuntimeError("could not list Jellyfin's users")
+            moving = tuple(f"{root}/{d.name}/" for d in seconds)
+            for e in _episodes(jf, vod_item["Id"]):
+                p = _path(e)
+                if not p.startswith(moving):
+                    continue
+                data = {}
+                for u in users:
+                    d = _user_data(jf, u, e["Id"])
+                    if _has_user_data(d):
+                        data[u] = {k: d[k] for k in _USER_DATA_FIELDS if d.get(k)}
+                if data:
+                    saved[p] = data
+        except Exception as e:
+            stats["blocked"].append(f"{row.title}: Jellyfin couldn't be read to keep watched state ({e}); "
+                                    f"its season folders are made one later")
+            return settle_episode_copies(vod_dir)
+    merged = merge_season_folders(vod_dir)
+    stats["seasons_merged"] += merged["folders"]
+    settled = settle_episode_copies(vod_dir)
+    if jf is None or not (merged["moved"] or merged["folders"]):
+        return settled
+    parked_to = {str(p): dl for p, dl in settled["parked"]}
+    jf_path = lambda f: f"{root}/{f.relative_to(vod_dir).as_posix()}"
+    now = datetime.now(timezone.utc).isoformat()
+    pending = []
+    for old, new in merged["moved"]:
+        data = saved.get(jf_path(old))
+        if not data:
+            continue
+        kept = parked_to.get(str(parked_path(new)), new)
+        pending.append({"removed_path": jf_path(old), "kept_path": jf_path(kept), "users": data, "saved_at": now})
+    if pending:
+        _record(db, row, [{"source": "sonarr", "path": row.sonarr_path},
+                          {"source": row.source, "path": row.strm_path}],
+                "stream and download in one folder: " + _base(row.strm_path), pending)
+        from services.duplicates import start_pending_user_data_worker
+        start_pending_user_data_worker()
+    _tell_jellyfin(jf, [f"{root}/{d.name}" for d in seconds if not d.exists()], vod_item)
+    return settled
 
 
 def _carry_parked(db, row, parked: list) -> None:

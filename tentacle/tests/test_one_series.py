@@ -238,7 +238,9 @@ class OneFolder(_Base):
         out = self.unify()
         self.assertEqual([], FakeSonarr.puts)
         self.assertEqual(1, out["parked"])
-        self.assertTrue((self.vod / "Season 05" / f"{VOD_NAME} S05E05.strm.parked").exists())
+        # One folder per season: the stream copies join Sonarr's "Season 5".
+        self.assertTrue((self.vod / "Season 5" / f"{VOD_NAME} S05E05.strm.parked").exists())
+        self.assertFalse((self.vod / "Season 05").exists())
 
     def test_a_show_added_in_sonarr_with_nothing_downloaded_yet_is_pointed_there(self):
         self.vod_copy()
@@ -253,9 +255,11 @@ class OneFolder(_Base):
         self.download()
         self.sonarr_show(f"/data/tv/{ARR_NAME}")
         self.unify()
+        self.unify()   # the show is in one folder: its season folders become one
         before = _tree(self.vod)
         out = self.unify()
         self.assertEqual(0, out["moved"])
+        self.assertEqual(0, out["seasons_merged"])
         self.assertEqual(1, len(FakeSonarr.puts))
         self.assertEqual(before, _tree(self.vod))
 
@@ -346,8 +350,8 @@ class StreamCopies(_Base):
         (self.vod / "Season 5" / "Special.Forces.Worlds.Toughest.Test.S05E03.1080p.WEB.h264-EDITH.mkv").unlink()
         out = self.unify()
         self.assertEqual(1, out["restored"])
-        self.assertTrue((self.vod / "Season 05" / f"{VOD_NAME} S05E03.strm").exists())
-        self.assertFalse((self.vod / "Season 05" / f"{VOD_NAME} S05E03.strm.parked").exists())
+        self.assertTrue((self.vod / "Season 5" / f"{VOD_NAME} S05E03.strm").exists())
+        self.assertFalse((self.vod / "Season 5" / f"{VOD_NAME} S05E03.strm.parked").exists())
 
     def test_the_vod_sync_keeps_a_parked_copy_and_writes_no_second_one(self):
         import services.sync as sync
@@ -499,6 +503,87 @@ class ManageEpisodesSources(_Base):
         self.assertEqual([1, 2, 3, 4, 5], out["episodes"][5])
 
 
+class OneFolderPerSeason(_Base):
+    """Tentacle wrote "Season 01", Sonarr imported into "Season 1": Jellyfin
+    made two "Season 1" items of one show (Blade Runner 2099, 2026-12)."""
+
+    def setUp(self):
+        super().setUp()
+        self.vod_copy()
+        self.download(folder=self.vod, eps=(1, 2))
+        (self.vod / "Season 05" / f"{VOD_NAME} S05E03.en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+        self.sonarr_show(f"/data/vod/Series/{VOD_NAME}", files=2)
+
+    def seasons(self):
+        return sorted(d.name for d in self.vod.iterdir() if d.is_dir())
+
+    def test_tentacles_files_join_sonarrs_season_folder(self):
+        out = self.unify()
+        self.assertEqual(1, out["seasons_merged"], out)
+        self.assertEqual(["Season 01", "Season 5"], self.seasons())
+        files = _tree(self.vod)
+        for e in (1, 2):
+            self.assertIn(f"Season 5/Special.Forces.Worlds.Toughest.Test.S05E{e:02d}.1080p.WEB.h264-EDITH.mkv", files,
+                          "Sonarr's files never move")
+            self.assertIn(f"Season 5/{VOD_NAME} S05E{e:02d}.strm.parked", files)
+        for e in (3, 4, 5):
+            self.assertIn(f"Season 5/{VOD_NAME} S05E{e:02d}.strm", files)
+        self.assertIn(f"Season 5/{VOD_NAME} S05E03.en.srt", files, "subtitles go with their episode")
+        self.assertEqual([], FakeSonarr.puts, "Sonarr is not asked to move anything")
+
+    def test_a_season_only_tentacle_has_keeps_its_name(self):
+        self.unify()
+        self.assertIn(f"Season 01/{VOD_NAME} S01E01.strm", _tree(self.vod))
+
+    def test_the_next_sync_writes_into_sonarrs_folder_and_never_a_second_copy(self):
+        from services.sync import _write_episode_strms
+        client = mock.Mock()
+        client.episode_stream_url.side_effect = lambda ep_id, ext: f"http://provider/series/u/p/{ep_id}.{ext}"
+        eps = {"5": [{"id": 50 + e, "episode_num": e, "container_extension": "mp4"} for e in range(1, 8)]}
+        with mock.patch("services.sync._strm_needs_rewrite", return_value=False), \
+                mock.patch("services.sync._strm_plays_other_provider", return_value=False):
+            # Before the merge: the existing copies in "Season 05" are found, new ones go to "Season 5".
+            self.assertEqual(2, _write_episode_strms(client, eps, self.vod, VOD_NAME))
+            self.unify()
+            self.assertEqual(0, _write_episode_strms(client, eps, self.vod, VOD_NAME))
+        self.assertEqual(["Season 01", "Season 5"], self.seasons())
+        keys = [f for f in _tree(self.vod) if f.endswith(".strm") and "S05E" in f]
+        self.assertEqual([f"Season 5/{VOD_NAME} S05E{e:02d}.strm" for e in range(3, 8)], keys)
+
+    def test_the_main_folders_own_files_win_and_the_merge_always_finishes(self):
+        """Jellyfin's NFO saver and artwork: season.nfo, poster.jpg and a
+        metadata/ folder in both; a subtitle Sonarr's folder already has."""
+        main, ours = self.vod / "Season 5", self.vod / "Season 05"
+        (main / f"{VOD_NAME} S05E03.en.srt").write_text("sonarr's")
+        for d, text in ((main, "main"), (ours, "ours")):
+            (d / "season.nfo").write_text(text)
+            (d / "metadata").mkdir()
+            (d / "metadata" / "a.jpg").write_text(text)
+        (ours / "metadata" / "b.jpg").write_text("ours")
+        out = self.unify()
+        self.assertEqual(1, out["seasons_merged"], out)
+        self.assertEqual(["Season 01", "Season 5"], self.seasons())
+        self.assertEqual("sonarr's", (main / f"{VOD_NAME} S05E03.en.srt").read_text())
+        self.assertEqual("main", (main / "season.nfo").read_text())
+        self.assertEqual("main", (main / "metadata" / "a.jpg").read_text())
+        self.assertEqual("ours", (main / "metadata" / "b.jpg").read_text())
+        self.assertTrue((main / f"{VOD_NAME} S05E03.strm").exists())
+
+    def test_sonarrs_folder_with_only_extras_is_kept(self):
+        """Its download deleted, Sonarr's subtitles stay: Sonarr's folder stays the main one."""
+        for f in (self.vod / "Season 5").glob("*.mkv"):
+            f.unlink()
+        (self.vod / "Season 5" / "Special.Forces.S05E01.en.srt").write_text("x")
+        self.unify()
+        self.assertEqual(["Season 01", "Season 5"], self.seasons())
+        self.assertTrue((self.vod / "Season 5" / "Special.Forces.S05E01.en.srt").exists())
+
+    def test_season_names(self):
+        from services.one_series import season_number
+        self.assertEqual([1, 1, None, 12, None, None],
+                         [season_number(n) for n in ("Season 1", "Season 01", "Specials", "season.12", "Extras", "S01")])
+
+
 class WatchedStateFollows(_Base):
     """Users' played marks, resume points and favourites on the download's
     old items end up on the items Jellyfin makes for the moved files."""
@@ -584,6 +669,58 @@ class WatchedStateFollows(_Base):
         self.assertEqual(0, dup_service.apply_pending_user_data(self.db))
         self.assertTrue(self.jf.data[("A", "n5")]["Played"], "watched as a stream, now the download")
         self.assertEqual(6_761_970_000, self.jf.data[("A", "n6")]["PlaybackPositionTicks"], "Continue Watching")
+
+    def test_season_folders_made_one_keep_watched_state(self):
+        from services import duplicates as dup_service
+        self.vod_copy()
+        self.download(folder=self.vod, eps=(1,))
+        self.sonarr_show(f"/data/vod/Series/{VOD_NAME}", files=1)
+        jv = f"/data/media/vod/Series/{VOD_NAME}"
+        mkv = f"{jv}/Season 5/Special.Forces.Worlds.Toughest.Test.S05E01.1080p.WEB.h264-EDITH.mkv"
+        self.jf.items = [
+            {"Id": "vod", "Type": "Series", "Path": jv, "ProviderIds": {"Tmdb": str(TMDB)}},
+            {"Id": "e1", "Type": "Episode", "ParentId": "vod", "Path": f"{jv}/Season 05/{VOD_NAME} S05E01.strm"},
+            {"Id": "e2", "Type": "Episode", "ParentId": "vod", "Path": f"{jv}/Season 05/{VOD_NAME} S05E02.strm"},
+            {"Id": "m1", "Type": "Episode", "ParentId": "vod", "Path": mkv},
+        ]
+        self.jf.data = {("A", "e1"): {"Played": True, "PlayCount": 1},
+                        ("B", "e2"): {"PlaybackPositionTicks": 1_200_000_000}}
+
+        out = self.unify()
+        self.assertEqual(1, out["seasons_merged"], out)
+        self.assertEqual(["vod"], self.JF.refreshed)
+        self.assertIn(([f"{jv}/Season 05"], "Deleted"), self.JF.notified)
+
+        # Jellyfin's scan: the moved stream gets a new item in "Season 5".
+        self.jf.items = self.jf.items[:1] + [
+            {"Id": "n2", "Type": "Episode", "ParentId": "vod", "Path": f"{jv}/Season 5/{VOD_NAME} S05E02.strm"},
+            {"Id": "m1", "Type": "Episode", "ParentId": "vod", "Path": mkv},
+        ]
+        self.assertEqual(0, dup_service.apply_pending_user_data(self.db))
+        self.assertTrue(self.jf.data[("A", "m1")]["Played"], "watched as a stream, now parked: onto the download")
+        self.assertEqual(1_200_000_000, self.jf.data[("B", "n2")]["PlaybackPositionTicks"], "Continue Watching")
+
+    def test_season_folders_wait_until_jellyfin_has_the_show(self):
+        self.vod_copy()
+        self.download(folder=self.vod, eps=(1,))
+        self.sonarr_show(f"/data/vod/Series/{VOD_NAME}", files=1)
+        self.jf.items = []
+        out = self.unify()
+        self.assertEqual(0, out["seasons_merged"])
+        self.assertIn("not in Jellyfin yet", out["blocked"][0])
+
+    def test_season_folders_wait_while_someone_watches(self):
+        self.vod_copy()
+        self.download(folder=self.vod, eps=(1,))
+        self.sonarr_show(f"/data/vod/Series/{VOD_NAME}", files=1)
+        jv = f"/data/media/vod/Series/{VOD_NAME}"
+        self.jf.items = [{"Id": "vod", "Type": "Series", "Path": jv, "ProviderIds": {"Tmdb": str(TMDB)}}]
+        self.JF.playing = [{"Id": "x", "SeriesId": "vod"}]
+        out = self.unify()
+        self.assertEqual(0, out["seasons_merged"])
+        self.assertTrue((self.vod / "Season 05").is_dir())
+        self.JF.playing = []
+        self.assertEqual(1, self.unify()["seasons_merged"])
 
     def test_nothing_moves_under_someone_watching_it(self):
         self.vod_copy()
