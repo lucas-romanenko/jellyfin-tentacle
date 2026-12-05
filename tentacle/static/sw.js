@@ -14,12 +14,12 @@
  *     and its record in IndexedDB marked saved, page open or not.
  * Bump CACHE to force all clients to re-fetch the shell after a deploy.
  */
-const CACHE = 'tentacle-shell-v7';
+const CACHE = 'tentacle-shell-v8';
 const SHELL = [
   '/',
   // The Offline page's download worker (static/js/offline.js); the page's
   // own scripts are read from it at install (precache)
-  '/static/js/offline-worker.js?v=3',
+  '/static/js/offline-worker.js?v=4',
   '/static/site.webmanifest',
   '/static/brand/mark-small.svg',
   '/static/web-app-manifest-192x192.png',

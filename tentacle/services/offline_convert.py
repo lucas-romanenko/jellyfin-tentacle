@@ -49,6 +49,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -609,10 +610,7 @@ def get_or_start(item_id: str, caps: frozenset, url: str, token: str, estimate: 
     if _done_on_disk(job):
         _jobs[key] = job
         return job
-    free = shutil.disk_usage(spool_dir()).free
-    if free < (estimate or 0) * 1.1 + ROOM_SPARE:
-        logger.warning(f"[Offline] No room to get {item_id} ready: {free >> 20} MB free, "
-                       f"about {(estimate or 0) >> 20} MB needed")
+    if not _room_for(job):
         raise FamilyError(NO_ROOM, 507)
     for stale in (job.path, job.marker):
         try:
@@ -623,6 +621,33 @@ def get_or_start(item_id: str, caps: frozenset, url: str, token: str, estimate: 
     _jobs[key] = job
     _ensure_sweeper()
     return job
+
+
+def _still_to_write(job: Job) -> int:
+    """What a making that is running or queued will still write."""
+    if job.done or job.error or not job.task or job.task.done():
+        return 0
+    return max(0, int(job.guess_total() * 1.1) - job.written())
+
+
+def _room_for(job: Job, started_only: bool = False) -> bool:
+    """Room on the disk for this copy besides what every other running or
+    queued making will still write (a show saved in one tap queues every
+    episode at once, each checked against the same free space). Looked at
+    again when its turn comes, then counting only the makings already
+    started (those still queued behind it look again at their turn)."""
+    try:
+        free = shutil.disk_usage(spool_dir()).free
+    except OSError:
+        return False
+    promised = sum(_still_to_write(j) for k, j in list(_jobs.items())
+                   if k != job.key and (not started_only or j.probed.is_set()))
+    need = max(0, int(job.estimate * 1.1) - job.written())
+    if free - promised < need + ROOM_SPARE:
+        logger.warning(f"[Offline] No room to get {job.item_id} ready: {free >> 20} MB free, "
+                       f"{promised >> 20} MB promised to other copies, about {need >> 20} MB needed")
+        return False
+    return True
 
 
 async def _run(job: Job, caps: frozenset, url: str, token: str, label: str):
@@ -648,6 +673,10 @@ async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
         finally:
             job.probed.set()
         job.estimate = output_estimate(info, p) or max(job.estimate, _int((info.get("format") or {}).get("size")))
+        if not _room_for(job, started_only=True):
+            # Its turn came (or it looked inside): the disk filled meanwhile
+            job.error, job.finished = NO_ROOM, time.time()
+            return
         enc = "x264"
         if p["video"] == "encode":
             from services import multiview
@@ -849,6 +878,8 @@ def sweep(now: Optional[float] = None):
 
 
 SWEEP_MINUTES = 30
+# The names job_key() gives its files: <item id>-[phone-]<caps>.mp4/.done
+_OWN_FILE = re.compile(r"^[0-9a-f]{32}-(phone-)?[a-z0-9]+(-[a-z0-9]+)*\.(mp4|done)$")
 
 
 def sweep_left_files() -> int:
@@ -868,12 +899,19 @@ def sweep_left_files() -> int:
         return 0
     gone = 0
     try:
-        for f in spool_dir().iterdir():
-            if f.name not in known and time.time() - f.stat().st_mtime > KEEP_DONE_S:
+        files = list(spool_dir().iterdir())
+    except OSError:
+        files = []
+    for f in files:
+        # Only its own copies: the folder may be shared (OFFLINE_READY_DIR)
+        if f.name in known or not _OWN_FILE.match(f.name):
+            continue
+        try:
+            if f.is_file() and not f.is_symlink() and time.time() - f.stat().st_mtime > KEEP_DONE_S:
                 f.unlink()
                 gone += 1
-    except OSError:
-        pass
+        except OSError:
+            pass
     if gone:
         logger.info(f"[Offline] Deleted {gone} file(s) made for Save offline that nobody read any more")
     return gone

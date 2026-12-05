@@ -730,7 +730,19 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   aes128gcm; only push-service hosts). The device copies the finished file
   and `DELETE`s its row; ready rows nobody fetched go after 3 days, then the
   copy after `KEEP_DONE_S` unread. Copies live in `OFFLINE_READY_DIR` (put it
-  on a big disk) else `DATA_DIR/offline-ready`.
+  on a big disk) else `DATA_DIR/offline-ready`. The folder may be shared:
+  `sweep_left_files` deletes only files named like a copy (`_OWN_FILE`,
+  `<32 hex>-[phone-]<caps>.mp4|.done`), never folders. Room
+  (`_room_for`): free space minus what every running or queued making will
+  still write (`guess_total*1.1 - written`) must leave the title's
+  estimate plus `ROOM_SPARE`; checked when it's asked for and again when
+  its turn comes (then counting only makings already started; no room:
+  the job fails with NO_ROOM). `status` answers only about the caller's own
+  saves (no row: `unknown`). `_made` serves `bytes=-N` as the last N bytes
+  and answers 416 to an inverted range. A file saved as it is keeps
+  `file <total> <etag|last-modified>` as its job in the browser
+  (offline-worker.js): a resume sends `If-Range` and starts over when the
+  total changed.
 - **Phone copies** (`offline_convert.plan(phone=True)`): ≤1920x1080 either
   way round, HEVC (`can=hevc`; HDR kept, Main 10, PQ/HLG tags) else H.264
   (HDR tone-mapped by `tonemap_vaapi`; no output colour options there: they
