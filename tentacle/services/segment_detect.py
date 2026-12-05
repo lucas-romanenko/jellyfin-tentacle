@@ -146,6 +146,29 @@ def _longest_alike(a: list, b: list, shift: int) -> Optional[tuple]:
     return s0, s1
 
 
+def shared_all(a: list, b: list, min_s: float, max_s: float) -> list:
+    """Every sound two fingerprints share, one stretch per alignment (the
+    longest at that shift), between min_s and max_s long:
+    [((a start s, a end s), (b start s, b end s))], longest first. An
+    episode's opening can share its theme with one episode and a recap with
+    another: the caller picks the one most episodes share."""
+    if not a or not b:
+        return []
+    found = []
+    for shift in _shifts(a, b):
+        run = _longest_alike(a, b, shift)
+        if run is None:
+            continue
+        length = (run[1] - run[0]) * POINT_S
+        if not min_s <= length <= max_s:
+            continue
+        i0, i1 = run
+        found.append((length, ((i0 * POINT_S + START_PAD_S, (i1 + 1) * POINT_S),
+                               ((i0 + shift) * POINT_S + START_PAD_S, (i1 + 1 + shift) * POINT_S))))
+    found.sort(key=lambda f: -f[0])
+    return [spans for _, spans in found]
+
+
 def shared(a: list, b: list, min_s: float, max_s: float) -> Optional[tuple]:
     """The longest sound two fingerprints share, between min_s and max_s
     long: ((a start s, a end s), (b start s, b end s)), or None."""
@@ -170,13 +193,19 @@ def shared(a: list, b: list, min_s: float, max_s: float) -> Optional[tuple]:
     return ((a0, (i1 + 1) * POINT_S), (b0, (i1 + 1 + shift) * POINT_S))
 
 
+def _intro_span(start: float, end: float) -> tuple:
+    return (0.0 if start < 3 else start, end)      # an intro right at the start starts at 0
+
+
 def intro_between(head_a: list, head_b: list) -> Optional[tuple]:
     """Episode A's intro (start, end) seconds, from what its opening shares with B's."""
     got = shared(head_a, head_b, INTRO_MIN_S, INTRO_MAX_S)
-    if not got:
-        return None
-    start, end = got[0]
-    return (0.0 if start < 3 else start, end)      # an intro right at the start starts at 0
+    return _intro_span(*got[0]) if got else None
+
+
+def intros_between(head_a: list, head_b: list) -> list:
+    """Every stretch of A's opening B's shares (one per alignment): A's candidate intros."""
+    return [_intro_span(*a) for a, _ in shared_all(head_a, head_b, INTRO_MIN_S, INTRO_MAX_S)]
 
 
 def credits_between(tail_a: list, tail_a_starts: float, tail_b: list) -> Optional[tuple]:
@@ -187,6 +216,11 @@ def credits_between(tail_a: list, tail_a_starts: float, tail_b: list) -> Optiona
         return None
     (s, e), _ = got
     return (tail_a_starts + s, tail_a_starts + e)
+
+
+def all_credits_between(tail_a: list, tail_a_starts: float, tail_b: list) -> list:
+    """Every stretch of A's last minutes B's share (one per alignment), in A's own time."""
+    return [(tail_a_starts + s, tail_a_starts + e) for (s, e), _ in shared_all(tail_a, tail_b, CREDITS_MIN_S, CREDITS_MAX_S)]
 
 
 def credits_from_black(frames: list, duration: float) -> Optional[tuple]:

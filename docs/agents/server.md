@@ -844,20 +844,31 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   repo MIT, so none of its code is here.
 - **Queue** (`segment_jobs`): a play (the plugin's `/api/subtitles/playing`)
   queues the episode, the one before it (a partner to compare with) and the
-  next 6 of its season. One worker, one title at a time, 3 tries.
+  next 6 of its season. One worker, one title at a time, 3 tries; a busy
+  provider (503) or a restart mid-read doesn't cost one, and the worker waits
+  2 min after a title that wasn't read. A failed title is queued again by a
+  play more than a day later (#998).
 - **Per title:** ffprobe (chapters, duration). Chapters named like an
   intro/credits (`from_chapters`) are used as they are and never overwritten
   by a guess. Otherwise the first min(25%, 6 min) and last min(25%, 6 min)
   are fingerprinted with ffmpeg's chromaprint (one 32-bit point per
   ~0.124 s), and the last minutes' keyframes measured for darkness
-  (`blackframe`, `-skip_frame nokey`). A provider title is read on the
+  (`blackframe`, `-skip_frame nokey`; both only when the probe saw video:
+  on an audio-only file `-skip_frame` makes ffmpeg exit 234). The tail
+  starts on a whole second (`tail_start_s` is an integer); `duration_s` is
+  rounded up. A provider title is read on the
   background slot with `-t` (head) and `-ss` (tail: a Range request), so
   roughly half of a 12-min film, a quarter or less of an episode. ffmpeg's
   seek opens the new range before it closes the old: the relay closes the
   older background read of the same title first (`_Download.superseded`),
   so one provider connection. Fingerprints stay in `/data/cache/fingerprints`.
-- **Season** (`work_out_season`, after each read): each episode against the
-  others (nearest first). Two fingerprints are lined up by the shift their
+- **Season** (`work_out_season`, after each read, in a thread with its own
+  session: on the event loop a 50-episode season held Tentacle 35 s, #998):
+  each episode against its 6 nearest. Every pair gives one candidate per
+  alignment (`shared_all`); the episode's intro (and credits) is the
+  candidate the most other episodes agree on (edges within 3 s), the longest
+  among equals, so a "Previously on" recap one episode shares loses to the
+  theme all share. Two fingerprints are lined up by the shift their
   identical points (and points with an identical top half) vote for; the
   shared part is the longest stretch where the bit difference averaged over
   ~1 s stays ≤ 3 (unrelated sound sits ~6 bits apart point by point, so
