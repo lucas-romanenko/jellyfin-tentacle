@@ -17,10 +17,17 @@ time (`_worker`):
   rank, a viewer takes the slot first. A downloaded file is read from disk.
   Fingerprints are kept in /data/cache/fingerprints, so each episode is read
   once and compared with every other.
-- After each read, the whole season is worked out again
-  (services/segment_detect.py): an episode's intro is what its opening
-  shares with another episode's; its credits what its end shares, else
-  where the end turns dark. Times are per copy (each Jellyfin item).
+- After each read, the whole season is worked out again, in a thread (a
+  season of 50 random-sounding episodes took half a minute on the event
+  loop, #998) (services/segment_detect.py): each episode is compared with
+  its NEAREST episodes; its intro is the stretch of its opening the most of
+  them share (a "Previously on" recap is shared with one episode only, the
+  theme with all), the longest among equals; its credits likewise from its
+  end, else where the end turns dark. Times are per copy (each Jellyfin item).
+- A provider that refuses (503: every connection busy) doesn't cost the
+  title an attempt; the worker waits RETRY_WAIT_S before the next title.
+  A title that failed is read again when someone plays it after
+  FAILED_RETRY_AFTER.
 - The plugin publishes them as Jellyfin media segments
   (`/Tentacle/Segments/Refresh` → its IMediaSegmentProvider reads
   `/api/segments/{item}`), so Jellyfin Web, the phone apps and the TV app
@@ -31,8 +38,9 @@ import json
 import logging
 import os
 import re
+import math
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -46,6 +54,11 @@ TAIL_FRACTION, TAIL_MAX_S = 0.25, 360
 SEASON_AHEAD = 6
 WATCHING, SEASON = 1, 2
 MAX_ATTEMPTS = 3
+NEAREST = 6                      # episodes each one is compared with
+AGREE_S = 3.0                    # two stretches whose edges are this close are the same one
+RETRY_WAIT_S = 120               # after a title that wasn't read, before the next one
+FAILED_RETRY_AFTER = timedelta(days=1)
+_BUSY = re.compile(r"\b503\b|Service Unavailable", re.I)
 READ_TIMEOUT_SECONDS = 3600
 
 _wake: Optional[asyncio.Event] = None
@@ -78,8 +91,9 @@ def queue(db, item_id: str, priority: int, season_id: Optional[str] = None, name
         job = SegmentJob(jellyfin_item_id=item_id, season_id=(season_id or "").replace("-", "").lower() or None,
                          name=name or None, priority=priority, state="queued")
         db.add(job)
-    elif job.state == "failed" and (job.attempts or 0) < MAX_ATTEMPTS:
-        job.state = "queued"
+    elif job.state == "failed" and (job.finished_at is None
+                                    or datetime.utcnow() - job.finished_at >= FAILED_RETRY_AFTER):
+        job.state, job.attempts, job.priority = "queued", 0, priority
     else:
         job.priority = min(job.priority, priority)
     db.commit()
@@ -124,13 +138,14 @@ def audio_track(streams: list, languages: list) -> str:
     return f"0:{default['index']}"
 
 
-async def read_ends(source: str, background: bool, duration: float, item_id: str, audio: str = "0:a:0") -> tuple:
+async def read_ends(source: str, background: bool, duration: float, item_id: str, audio: str = "0:a:0",
+                    video: bool = True) -> tuple:
     """Fingerprint the first and last minutes (and how dark the last
     minutes' keyframes are). (head points, tail points, tail start s, [(t, dark %)])."""
     from services.subtitles import _input_args
     head_s = max(HEAD_MIN_S, min(HEAD_MAX_S, duration * HEAD_FRACTION))
     tail_s = min(TAIL_MAX_S, duration * TAIL_FRACTION)
-    tail_start = max(0.0, duration - tail_s)
+    tail_start = float(max(0, int(duration - tail_s)))      # whole seconds: kept as an integer (tail_start_s)
     work = _dir() / f"{item_id}.work"
     work.mkdir(parents=True, exist_ok=True)
     head, tail = work / "head.raw", work / "tail.raw"
@@ -139,11 +154,13 @@ async def read_ends(source: str, background: bool, duration: float, item_id: str
         cmd += _input_args(source, background)
         cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(head)]
         await _ffmpeg(cmd, background)
-        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-ss", f"{tail_start:.1f}",
-               "-skip_frame", "nokey"]
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-ss", f"{tail_start:.1f}"]
+        # -skip_frame is a video decoder option: on a file without video ffmpeg exits 234
+        cmd += ["-skip_frame", "nokey"] if video else []
         cmd += _input_args(source, background)
-        cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(tail),
-                "-map", "0:v:0?", "-vf", "blackframe=amount=0:threshold=32", "-f", "null", "-"]
+        cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(tail)]
+        if video:
+            cmd += ["-map", "0:v:0", "-vf", "blackframe=amount=0:threshold=32", "-f", "null", "-"]
         log = await _ffmpeg(cmd, background)
         frames = [(tail_start + float(m.group(2)), int(m.group(1))) for m in _BLACK.finditer(log)]
         # ffmpeg's t: counts from where it started reading only when the seek is exact; keep it inside the window
@@ -209,8 +226,21 @@ def _save(db, item_id: str, kind: str, span: Optional[tuple], source: str) -> bo
     return True
 
 
+def _vote(found: list) -> Optional[tuple]:
+    """The stretch the most other episodes share: found [(other episode, (start, end))];
+    among stretches as many share, the longest."""
+    best = None
+    for _, span in found:
+        votes = len({o for o, (s, e) in found if abs(s - span[0]) <= AGREE_S and abs(e - span[1]) <= AGREE_S})
+        key = (votes, span[1] - span[0])
+        if best is None or key > best[0]:
+            best = (key, span)
+    return best[1] if best else None
+
+
 def work_out_season(db, season_id: str) -> list:
-    """Every read episode of a season compared with the others; the items whose times changed."""
+    """Every read episode of a season compared with its NEAREST others; the items whose times changed.
+    Seconds of work on a long season: run it in a thread (work_out_season_alone)."""
     jobs = [j for j in db.query(SegmentJob).filter(SegmentJob.season_id == season_id, SegmentJob.state == "done").all()
             if (_dir() / f"{j.jellyfin_item_id}.head").exists()]
     heads = {j.jellyfin_item_id: _points(_dir() / f"{j.jellyfin_item_id}.head") for j in jobs}
@@ -218,26 +248,31 @@ def work_out_season(db, season_id: str) -> list:
     changed = []
     for j in jobs:
         me = j.jellyfin_item_id
-        # Nearest episodes first (queued in order: ids by job id)
-        others = sorted((o for o in jobs if o.jellyfin_item_id != me), key=lambda o: abs(o.id - j.id))
-        intro = credits = None
+        # Nearest episodes (queued in order: ids by job id)
+        others = sorted((o for o in jobs if o.jellyfin_item_id != me), key=lambda o: (abs(o.id - j.id), o.id))[:NEAREST]
+        intros, credits = [], []
         for o in others:
-            got = D.intro_between(heads[me], heads[o.jellyfin_item_id])
-            if got and (intro is None or got[1] - got[0] > intro[1] - intro[0] + 2):
-                intro = got
-            got = D.credits_between(tails[me], float(j.tail_start_s or 0), tails[o.jellyfin_item_id])
-            if got and (credits is None or got[1] - got[0] > credits[1] - credits[0] + 2):
-                credits = got
-            if intro and credits and others.index(o) >= 1:
-                break
+            other = o.jellyfin_item_id
+            intros += [(other, span) for span in D.intros_between(heads[me], heads[other])]
+            credits += [(other, span) for span in D.all_credits_between(tails[me], float(j.tail_start_s or 0), tails[other])]
+        intro, cred = _vote(intros), _vote(credits)
         ch = False
         if intro:
             ch |= _save(db, me, "intro", intro, "audio")
-        if credits:
-            ch |= _save(db, me, "credits", D.credits_end(credits, float(j.duration_s or credits[1])), "audio")
+        if cred:
+            ch |= _save(db, me, "credits", D.credits_end(cred, float(j.duration_s or cred[1])), "audio")
         if ch:
             changed.append(me)
     return changed
+
+
+def work_out_season_alone(season_id: str) -> list:
+    """work_out_season with a session of its own (for asyncio.to_thread)."""
+    db = SessionLocal()
+    try:
+        return work_out_season(db, season_id)
+    finally:
+        db.close()
 
 
 async def run_job(job_id: int) -> list:
@@ -266,7 +301,7 @@ async def run_job(job_id: int) -> list:
             duration, chapters, streams = await probe(source, title is not None)
             if duration <= 0:
                 raise RuntimeError("its length is unknown")
-            job.duration_s = int(duration)
+            job.duration_s = math.ceil(duration)       # never before the real end (credits_end)
             marks = D.from_chapters(chapters, duration)
             for kind, span in marks.items():
                 if _save(db, me, kind, D.credits_end(span, duration) if kind == "credits" else span, "chapters"):
@@ -274,7 +309,9 @@ async def run_job(job_id: int) -> list:
             if not ({"intro", "credits"} <= set(marks)):
                 from services import watch_prefs
                 audio = audio_track(streams, watch_prefs.household_languages(db))
-                head, tail, tail_start, frames = await read_ends(source, title is not None, duration, me, audio)
+                video = any(s.get("codec_type") == "video" for s in streams)
+                head, tail, tail_start, frames = await read_ends(source, title is not None, duration, me, audio,
+                                                                 video=video)
                 _save_points(_dir() / f"{me}.head", head)
                 _save_points(_dir() / f"{me}.tail", tail)
                 job.tail_start_s = int(tail_start)
@@ -287,13 +324,15 @@ async def run_job(job_id: int) -> list:
             job.state, job.error, job.finished_at = "done", None, datetime.utcnow()
             db.commit()
             if job.season_id:
-                changed += work_out_season(db, job.season_id)
+                changed += await asyncio.to_thread(work_out_season_alone, job.season_id)
             found = {r.kind: (r.start_ms / 1000, r.end_ms / 1000, r.source)
                      for r in db.query(MediaSegment).filter(MediaSegment.jellyfin_item_id == me).all()}
             logger.info(f"[Skip] {job.name or me}: " + (", ".join(f"{k} {a:.0f}-{b:.0f} s ({s})" for k, (a, b, s) in found.items())
                                                        or "nothing found yet (needs another episode to compare)"))
         except Exception as e:
             job.error = (str(e) or type(e).__name__)[:300]
+            if _BUSY.search(job.error):
+                job.attempts = max(0, (job.attempts or 1) - 1)     # the provider was busy: not this title's fault
             job.state = "failed" if (job.attempts or 0) >= MAX_ATTEMPTS else "queued"
             job.finished_at = datetime.utcnow()
             db.commit()
@@ -322,7 +361,8 @@ async def _worker() -> None:
     db = SessionLocal()
     try:
         for job in db.query(SegmentJob).filter(SegmentJob.state == "running").all():
-            job.state = "queued"
+            job.state = "queued"                           # a restart cut its read short: not an attempt
+            job.attempts = max(0, (job.attempts or 1) - 1)
         db.commit()
     finally:
         db.close()
@@ -349,6 +389,14 @@ async def _worker() -> None:
                     await asyncio.to_thread(tell_jellyfin, db, changed)
                 finally:
                     db.close()
+            db = SessionLocal()
+            try:
+                job = db.get(SegmentJob, job_id)
+                not_read = job is not None and job.state != "done"
+            finally:
+                db.close()
+            if not_read:
+                await asyncio.sleep(RETRY_WAIT_S)          # a busy provider gets a moment before the next title
         except Exception as e:
             logger.error(f"[Skip] job {job_id} failed: {e}")
             await asyncio.sleep(5)
