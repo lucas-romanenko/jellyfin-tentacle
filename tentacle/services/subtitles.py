@@ -436,7 +436,10 @@ async def _do(db, job: SubtitleJob) -> str:
                 if not out.exists() or out.stat().st_size == 0:
                     continue
                 dest = sidecar_path(media, *key)
-                await asyncio.to_thread(_place, out, dest)
+                mine = ours(db, dest, job.jellyfin_item_id)
+                if not await asyncio.to_thread(place_own, out, dest, mine):
+                    logger.info(f"[Subtitles] {job.name}: {dest.name} appeared while it was read; kept, not replaced")
+                    continue
                 _record(db, job.jellyfin_item_id, dest, key, "embedded", str(index))
                 wrote.append(watch_prefs.name(key[0]) + (" SDH" if key[1] else "") + (" forced" if key[2] else ""))
         finally:
@@ -466,12 +469,57 @@ async def _do(db, job: SubtitleJob) -> str:
     return "; ".join(parts) + (f" ({job.bytes_read / 1e6:.0f} MB read)" if job.bytes_read else "")
 
 
-def _place(src: Path, dest: Path) -> None:
-    """Copy into place through a temporary name (a scan never sees half a file)."""
+def ours(db, path: Path, item_id: str) -> bool:
+    """True when the subtitle file at `path` is one Tentacle wrote for this
+    title (its SubtitleFile row): only those are ever replaced. Bazarr's, a
+    person's, or a stale row of a title that left (#997) are not."""
+    row = db.query(SubtitleFile).filter(SubtitleFile.path == str(path)).first()
+    return row is not None and row.jellyfin_item_id == item_id
+
+
+def own_path(db, dest: Path, item_id: str) -> Path:
+    """Where Tentacle may write the subtitle meant for `dest`: `dest` itself
+    when it's free or already Tentacle's, else a name of its own beside it
+    (`Film.en.tentacle.srt`, Jellyfin lists it as another track) so another
+    tool's file is never replaced (#997)."""
+    if not dest.exists() or ours(db, dest, item_id):
+        return dest
+    return dest.with_name(dest.name[:-len(".srt")] + ".tentacle.srt")
+
+
+def _place(src: Path, dest: Path, replace: bool = True) -> bool:
+    """Copy into place through a temporary name (a scan never sees half a
+    file), handed to the library's owner like the .strm/.nfo (#239, #997).
+    `replace=False` places it only if nothing is at `dest` by then (another
+    tool's file that appeared meanwhile stays); False when it didn't."""
+    from services import sync
     tmp = dest.with_name("." + dest.name + ".tmp")
     tmp.write_bytes(src.read_bytes())
     os.chmod(tmp, 0o644)
-    os.replace(tmp, dest)
+    try:
+        if replace:
+            os.replace(tmp, dest)
+        else:
+            try:
+                os.link(tmp, dest)      # fails if anything is there: no window between check and write
+            except FileExistsError:
+                return False
+            except OSError:             # a filesystem without hard links
+                if dest.exists():
+                    return False
+                os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    sync.chown_path(dest)
+    return True
+
+
+def place_own(src: Path, dest: Path, mine: bool) -> bool:
+    """Put `src` at `dest` unless a subtitle Tentacle didn't write is there
+    (`mine`: the file there is Tentacle's own, from `ours`). Checked right
+    before writing, not before a long read; False when another tool's file
+    holds the name."""
+    return _place(src, dest, replace=mine)
 
 
 def _record(db, item_id: str, dest: Path, key: tuple, source: str, ref: str, shifted_ms: Optional[int] = None) -> None:

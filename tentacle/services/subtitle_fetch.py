@@ -61,8 +61,11 @@ async def fetch(db, item: dict, media: Path, lang: str, another: bool = False) -
     """Fetch, line up and write the `lang` subtitle for a title; what it
     wrote, in words ("English from Open Subtitles, moved 2.4 s"), or None."""
     from services import subtitle_sync
-    from services.subtitles import _place, _record, sidecar_path
+    from services.subtitles import _record, own_path, ours, place_own, sidecar_path
     item_id = item["Id"].replace("-", "")
+    plain = sidecar_path(media, lang)
+    if not another and plain.exists() and not ours(db, plain, item_id):
+        return None     # another tool's (Bazarr's) appeared since the title was looked at: no download spent
     current = (db.query(SubtitleFile).filter(SubtitleFile.jellyfin_item_id == item_id, SubtitleFile.language == lang,
                                              SubtitleFile.forced.is_(False)).first())
     if another and current is not None and current.source != "embedded" and current.source_ref:
@@ -96,13 +99,17 @@ async def fetch(db, item: dict, media: Path, lang: str, another: bool = False) -
                         f"it's for another cut, the next one is tried")
             continue
         lined, shifted = subtitle_sync.line_up(text, speech) if speech else (text, None)
-        dest = sidecar_path(media, lang)
+        dest = own_path(db, plain, item_id)     # never over Bazarr's or a person's file (#997)
+        mine = ours(db, dest, item_id)
         tmp = dest.with_name("." + dest.name + ".fetched")
         tmp.write_text(lined, encoding="utf-8")
         try:
-            await asyncio.to_thread(_place, tmp, dest)
+            placed = await asyncio.to_thread(place_own, tmp, dest, mine)
         finally:
             tmp.unlink(missing_ok=True)
+        if not placed:
+            logger.info(f"[Subtitles] {item.get('Name')}: {dest.name} appeared meanwhile; kept, not replaced")
+            return None
         if current is not None and current.path != str(dest):
             Path(current.path).unlink(missing_ok=True)
             db.delete(current)
