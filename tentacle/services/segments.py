@@ -138,13 +138,13 @@ async def read_ends(source: str, background: bool, duration: float, item_id: str
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", f"{head_s:.1f}"]
         cmd += _input_args(source, background)
         cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(head)]
-        await _ffmpeg(cmd)
+        await _ffmpeg(cmd, background)
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-ss", f"{tail_start:.1f}",
                "-skip_frame", "nokey"]
         cmd += _input_args(source, background)
         cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(tail),
                 "-map", "0:v:0?", "-vf", "blackframe=amount=0:threshold=32", "-f", "null", "-"]
-        log = await _ffmpeg(cmd)
+        log = await _ffmpeg(cmd, background)
         frames = [(tail_start + float(m.group(2)), int(m.group(1))) for m in _BLACK.finditer(log)]
         # ffmpeg's t: counts from where it started reading only when the seek is exact; keep it inside the window
         frames = [(min(t, duration), share) for t, share in frames]
@@ -158,10 +158,11 @@ async def read_ends(source: str, background: bool, duration: float, item_id: str
             pass
 
 
-async def _ffmpeg(cmd: list) -> str:
+async def _ffmpeg(cmd: list, background: bool = False) -> str:
+    from services.subtitles import read_timeout
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
-        _, err = await asyncio.wait_for(proc.communicate(), READ_TIMEOUT_SECONDS)
+        _, err = await asyncio.wait_for(proc.communicate(), read_timeout(READ_TIMEOUT_SECONDS, background))
     except BaseException:
         try:
             proc.kill()
@@ -177,9 +178,10 @@ async def _ffmpeg(cmd: list) -> str:
 
 async def probe(source: str, background: bool) -> tuple:
     """(duration s, chapters [(start, end, title)], streams)."""
+    from services import subtitles as S
     from services.subtitles import _input_args, _run
     code, out, err = await _run(["ffprobe", "-v", "error", "-show_format", "-show_chapters", "-show_streams", "-of", "json"]
-                                + _input_args(source, background), 600)
+                                + _input_args(source, background), S.read_timeout(600, background))
     if code != 0:
         raise RuntimeError(f"ffprobe failed: {(err or b'').decode(errors='replace').strip()[-200:]}")
     data = json.loads(out or b"{}")

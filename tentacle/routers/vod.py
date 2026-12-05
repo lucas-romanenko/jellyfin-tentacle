@@ -48,6 +48,13 @@ services.subtitles: the request carries BACKGROUND_HEADER) work the same
 way on a "background" lease, below downloads. They are not tied to anyone
 watching: someone starting to play takes the slot, the read waits and
 carries on from its byte.
+
+Both unattended kinds keep to fewer connections than viewers (#996,
+routers.livetv `unattended_cap`): the panel's max_connections, else 1. On a
+default install they only run while nothing else pulls from the account,
+and anyone else opening on it stops them first. A background read that
+can't start waits with its request open (ffmpeg's -rw_timeout) rather than
+answering 503.
 """
 import asyncio
 import logging
@@ -1364,13 +1371,15 @@ _downloads: "list[_Download]" = []
 
 
 async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit: int, protect: bool,
-                         wait: float):
-    """A "download" lease for `dl`, or None if no slot came free within `wait`."""
+                         account_max, wait: float):
+    """A "download" lease for `dl`, or None if no slot came free within `wait`.
+    `account_max`: the panel's max_connections (#996: an unattended pull
+    keeps to it, else has the account to itself)."""
     slots = livetv._stream_slots
     slots.set_protect(protect)
     try:
         lease = await slots.acquire_lease(limit, wait, dl.kind, dl.owner, provider_id=provider_id,
-                                          provider_limit=provider_limit)
+                                          provider_limit=provider_limit, account_max=account_max)
     except livetv.RecordingProtected:
         await asyncio.sleep(wait)
         return None
@@ -1395,6 +1404,7 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
     provider_limit = livetv.provider_stream_limit(db, provider) if provider is not None else 0
     protect = livetv._protect_recordings(db)
     pid = provider.id if provider else None
+    account_max = getattr(provider, "max_connections", None) if provider is not None else None
     dl = _Download(owner, who, lease_kind)
     if lease_kind == "background":
         # One provider connection per title for Tentacle's own reads: the
@@ -1407,7 +1417,23 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             if old.lease is not None:
                 livetv._stream_slots.release_lease(old.lease)
                 old.lease = None
-    if await _download_slot(dl, limit, pid, provider_limit, protect, livetv._SLOT_WAIT_SECONDS) is None:
+    slot_args = (limit, pid, provider_limit, protect, account_max)
+    got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
+    if got is None and lease_kind == "background":
+        # Tentacle's own read (#996): it waits, its request open, while the
+        # account is in use (ffmpeg's -rw_timeout covers it), instead of
+        # being refused while someone watches.
+        logger.info(f"[VOD] {owner}: background read waits — the provider connection is in use")
+        held = asyncio.get_running_loop().time()
+        while got is None and not dl.superseded \
+                and asyncio.get_running_loop().time() - held < DOWNLOAD_HOLD_SECONDS:
+            if await request.is_disconnected():
+                break
+            got = await _download_slot(dl, *slot_args, DOWNLOAD_RETRY_SECONDS)
+        if got is not None and dl.superseded:
+            livetv._stream_slots.release_lease(got)
+            dl.lease = got = None
+    if got is None:
         logger.info(f"[VOD] {owner}: download not started — every connection is in use for watching or recording")
         raise HTTPException(503, "Every connection to the provider is in use for watching right now. "
                                  "The download can start when one is free.")
@@ -1466,7 +1492,7 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             dl.lease = None
 
     return _VodResponse(_download_body(dl, client, url, guard, headers, start, end, last,
-                                       (limit, pid, provider_limit, protect), finish),
+                                       slot_args, finish),
                         status_code=status, media_type=content_type, headers=passthrough, finish=finish)
 
 
