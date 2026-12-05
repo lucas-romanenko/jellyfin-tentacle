@@ -793,6 +793,16 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   replace) and lists them as external streams, for .strm items too. Tentacle
   sees the media at other paths than Jellyfin (`local_path`: the last 4/3/2
   path parts under its roots).
+- **Only its own files (#997).** A name is replaced only when its
+  `subtitle_files` row says it's Tentacle's for that item, checked right
+  before writing (a read takes minutes to hours; Bazarr searches on import),
+  and placed with `os.link` when it isn't (fails if anything landed). A
+  subtitle of the language that appeared meanwhile is kept; "Get another"
+  beside Bazarr's/a person's file writes `<name>.<lang>.tentacle.srt` (another
+  track). Placed files are `chown_path`ed like `.strm`/`.nfo` (#239). A
+  `.strm` title removed (`media_files`) takes the subtitles beside it that
+  have a `subtitle_files` row, unless a download shares the stem; anyone
+  else's stay (test_wrong_match).
 - **A language the file lacks**: Jellyfin's remote subtitle search
   (`/Items/{id}/RemoteSearch/Subtitles/{lang}`, the Open Subtitles plugin,
   which needs a login even to search) and `/Providers/Subtitles/Subtitles/{id}`

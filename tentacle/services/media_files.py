@@ -1,6 +1,8 @@
 """Safe removal of the media files Tentacle itself wrote.
 
-Tentacle only ever creates ``.strm`` and ``.nfo`` files. In the merged-folder
+Tentacle only ever creates ``.strm`` and ``.nfo`` files, and the subtitle
+files beside titles (services.subtitles; the ones with a ``subtitle_files``
+row are removed with their .strm title, #997). In the merged-folder
 setup the docs encourage (VOD folder and the *arr downloads folder mounted at
 the same physical path), a recursive delete of a title's directory also takes
 out downloaded ``.mkv`` files, subtitles and artwork that Tentacle never
@@ -8,6 +10,7 @@ created — bypassing Sonarr/Radarr's recycle bin. So every delete path removes
 files by extension and only prunes directories that are already empty.
 """
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -161,6 +164,8 @@ def delete_movie_files(strm_path) -> int:
         if nfo.exists() and not has_download:
             nfo.unlink()
             deleted += 1
+        if not has_download:
+            deleted += _delete_subtitles(strm)
         parent = strm.parent
         if parent.is_dir() and not any(parent.iterdir()):
             parent.rmdir()
@@ -204,6 +209,8 @@ def delete_series_files(show_dir) -> int:
                 if nfo.exists() and not has_download:
                     nfo.unlink()
                     deleted += 1
+                if not has_download and strm.suffix == ".strm":
+                    deleted += _delete_subtitles(strm)
             except OSError as e:
                 logger.warning(f"Failed to delete {strm}: {e}")
 
@@ -220,6 +227,42 @@ def delete_series_files(show_dir) -> int:
         _prune_empty_dirs(root)
     except OSError as e:
         logger.warning(f"Failed to delete series files at {show_dir}: {e}")
+    return deleted
+
+
+def _delete_subtitles(strm: Path) -> int:
+    """The subtitle files Tentacle wrote for a .strm title being removed
+    (services.subtitles, a `subtitle_files` row): they describe only that
+    title, so they go with it, or they'd keep its folder for ever and hand a
+    stale subtitle to whatever lands there next (#997). Anyone else's
+    (Bazarr's, a person's) stay. Called only when no download shares the
+    stem (then they'd be the download's)."""
+    import models.database as mdb
+    from services.subtitles import sidecar_key
+    deleted = 0
+    try:
+        db = mdb.SessionLocal()
+    except Exception:
+        return 0
+    try:
+        folder = str(strm.parent) + os.sep
+        rows = db.query(mdb.SubtitleFile).filter(mdb.SubtitleFile.path.startswith(folder, autoescape=True)).all()
+        for row in rows:
+            f = Path(row.path)
+            if f.parent != strm.parent or sidecar_key(f, strm.stem) is None:
+                continue
+            try:
+                f.unlink(missing_ok=True)
+                deleted += 1
+            except OSError as e:
+                logger.warning(f"Failed to delete {f}: {e}")
+                continue
+            db.delete(row)
+        db.commit()
+    except Exception as e:
+        logger.warning(f"Failed to delete the subtitles of {strm}: {e}")
+    finally:
+        db.close()
     return deleted
 
 
