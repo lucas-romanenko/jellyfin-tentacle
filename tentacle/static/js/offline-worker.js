@@ -22,6 +22,21 @@ async function fileHandle(name) {
   return dir.getFileHandle(name, { create: true });
 }
 
+// A title saved as it is (no X-Offline-Job): which version of the file this
+// device holds, "file <total> <validator>" (kept as its job), so a resume
+// after the file on the server changed (a better copy from Radarr/Sonarr)
+// starts over instead of putting the new file's end after the old one's start.
+function fileId(res, from) {
+  const etag = res.headers.get('etag') || '';
+  const validator = etag && !etag.startsWith('W/') ? etag : (res.headers.get('last-modified') || '');
+  return `file ${totalOf(res, from)} ${validator}`;
+}
+
+function fileParts(job) {
+  const m = /^file (\d+) ?(.*)$/.exec(job || '');
+  return m ? { total: Number(m[1]), validator: m[2] } : null;
+}
+
 function totalOf(res, from) {
   const cr = res.headers.get('content-range') || '';
   const m = /\/(\d+)\s*$/.exec(cr);
@@ -49,8 +64,19 @@ async function start(msg) {
     let made = '';
     for (;;) {
       const headers = from > 0 ? { Range: `bytes=${from}-` } : {};
+      const was = fileParts(job);
+      if (from > 0 && was && was.validator) headers['If-Range'] = was.validator;
       res = await fetch(url, { headers, credentials: 'same-origin', signal: controller.signal, cache: 'no-store' });
       made = res.headers.get('x-offline-job') || '';
+      if (!made && was && from > 0 && res.status === 206 && totalOf(res, from) !== was.total) {
+        // Another file than the one this started from (and the server
+        // ignored If-Range): start over.
+        try { await res.body.cancel(); } catch (e) { /* gone */ }
+        handle.truncate(0);
+        from = 0;
+        job = '';
+        continue;
+      }
       if (made && job && made !== job && from > 0) {
         // The server made this MP4 again since (it restarted): what is
         // here belongs to the other one, so start over.
@@ -64,6 +90,16 @@ async function start(msg) {
       break;
     }
     if (made && made !== job) { job = made; postMessage({ type: 'job', id, job }); }
+    const was = fileParts(job);
+    if (res.status === 416 && from > 0 && !made && was) {
+      const m = /\/(\d+)\s*$/.exec(res.headers.get('content-range') || '');
+      if (m && Number(m[1]) !== was.total) {
+        // The file on the server is another (shorter) one now: start over.
+        handle.truncate(0);
+        postMessage({ type: 'failed', id, received: 0, reason: 'short' });
+        return;
+      }
+    }
     if (res.status === 416 && from > 0) {
       handle.flush();
       postMessage({ type: 'done', id, received: from, total: from });
@@ -79,6 +115,10 @@ async function start(msg) {
       // The server sent the whole file: start the file over.
       handle.truncate(0);
       from = 0;
+    }
+    if (!made && (res.status === 200 || res.status === 206)) {
+      const now = fileId(res, from);
+      if (now !== job) { job = now; postMessage({ type: 'job', id, job }); }
     }
     // Still being made by the server: no size yet, only about how big.
     const total = totalOf(res, from);

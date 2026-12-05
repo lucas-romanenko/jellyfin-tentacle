@@ -206,21 +206,30 @@ def _made(job: C.Job, request: Request):
     as far as it gets, with no size (X-Offline-From says where it starts).
     X-Offline-Job: which making this is (a browser holding part of another
     one starts again); X-Offline-Estimate: about how big it will be."""
-    start, end = 0, None
+    start, end, suffix = 0, None, None
     rng = (request.headers.get("range") or "").strip().lower()
     if rng.startswith("bytes="):
-        a, _, b = rng[6:].split(",")[0].partition("-")
+        a, _, b = rng[6:].split(",")[0].strip().partition("-")
         try:
-            start = int(a) if a else 0
-            end = int(b) if b else None
+            if a:
+                start = int(a)
+                end = int(b) if b else None
+            elif b:
+                suffix = int(b)         # bytes=-N: the last N bytes
         except ValueError:
-            start, end = 0, None
+            start, end, suffix, rng = 0, None, None, ""
+        if start < 0 or (end is not None and end < start) or suffix == 0:
+            raise HTTPException(416, "That part of the file doesn't exist.")
     if job.error:
         raise HTTPException(502, job.error)
+    if suffix is not None and not job.done:
+        raise HTTPException(416, "The end of this one isn't made yet.")
     headers = {"x-offline-job": job.gen, "x-offline-estimate": str(job.guess_total()),
                "accept-ranges": "bytes", "cache-control": "no-store"}
     if job.done:
         total = job.size
+        if suffix is not None:
+            start = max(0, total - suffix)
         if start >= total:
             raise HTTPException(416, "Nothing more to save.")
         last = total - 1 if end is None else min(end, total - 1)

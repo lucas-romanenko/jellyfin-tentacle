@@ -182,11 +182,12 @@ def status(db: Session, user: TentacleUser, ids: list, phone: bool, caps: frozen
         if not iid:
             continue
         row = _row(db, user, iid, phone, caps)
-        job = C.find(iid, caps, phone)
-        if row is None and job is None:
+        if row is None:
+            # Not saved by this person: someone else's copy is none of theirs
             out.append({"id": iid, "state": "unknown"})
             continue
-        if row is not None and row.state != "failed" and job is None:
+        job = C.find(iid, caps, phone)
+        if row.state != "failed" and job is None:
             # Not in memory (Tentacle restarted): finished on disk, else made again
             try:
                 item = offline.check(db, user, iid)

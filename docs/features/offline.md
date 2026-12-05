@@ -42,7 +42,9 @@ app on your home screen.
   server's graphics chip when it has one). The server needs room for the
   title while it does this (set `OFFLINE_READY_DIR` to a folder on a big
   disk, see [Docker Compose](../getting-started/docker-compose.md#gpu-for-multi-view));
-  it keeps the copy until your device has it.
+  it keeps the copy until your device has it. It only ever deletes the
+  copies it made there, and it won't start more copies than the disk has
+  room for (the rest of a show waits for a later try).
 - **The server does the slow part first.** When you tap Save offline,
   Tentacle gets the title from your provider and prepares it on its own;
   you can close the page (and lock the phone). When it's ready you get a

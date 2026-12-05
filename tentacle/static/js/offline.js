@@ -628,7 +628,7 @@ async function offResume() {
 
 function _offWorker() {
   if (!off.worker) {
-    off.worker = new Worker('/static/js/offline-worker.js?v=3');
+    off.worker = new Worker('/static/js/offline-worker.js?v=4');
     off.worker.onmessage = ev => _offMessage(ev.data || {});
   }
   return off.worker;
@@ -736,7 +736,8 @@ async function _offPoster(rec) {
 async function _offMessage(msg) {
   const id = msg.id;
   if (msg.type === 'job') {
-    // Which making of the server's MP4 this file holds (offline-worker.js);
+    // Which making of the server's MP4 (or which version of a file saved as
+    // it is) this file holds (offline-worker.js);
     // written with every update below too (they read and write the whole record).
     off.jobs[id] = msg.job;
     _offUpdate(id, { job: msg.job }).catch(() => {});
