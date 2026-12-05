@@ -59,6 +59,15 @@ MAX_ATTEMPTS = 3
 RELAY_BASE = os.getenv("TENTACLE_SELF_URL", "http://127.0.0.1:8888")
 # How long one title's read may take (a 4K film at the provider's pace).
 READ_TIMEOUT_SECONDS = 3 * 3600
+# A provider title's read waits, its request open, while the account is in
+# use for watching or recording (#996: routers/vod.py holds it): that long is
+# not a failed attempt. Matches -rw_timeout in _input_args.
+BACKGROUND_WAIT_SECONDS = 4 * 3600
+
+
+def read_timeout(base: float, background: bool) -> float:
+    """`base`, plus the wait for a free provider connection on a background read."""
+    return base + (BACKGROUND_WAIT_SECONDS if background else 0)
 # Roots where Tentacle sees the media Jellyfin plays (Jellyfin may see them
 # under other paths: the same files are found by their last folders).
 MEDIA_ROOTS = ["/media/vod/movies", "/media/vod/shows", "/media/movies", "/media/shows", "/media"]
@@ -204,7 +213,8 @@ def _input_args(source: str, background: bool) -> list:
         from routers.vod import BACKGROUND_HEADER
         # Never give up on a read the relay holds while someone watches
         # (it sends nothing until a slot is free again).
-        return ["-headers", f"{BACKGROUND_HEADER}: subtitles\r\n", "-rw_timeout", str(4 * 3600 * 1_000_000), "-i", source]
+        return ["-headers", f"{BACKGROUND_HEADER}: subtitles\r\n", "-rw_timeout", str(BACKGROUND_WAIT_SECONDS * 1_000_000),
+                "-i", source]
     return ["-i", source]
 
 
@@ -212,7 +222,7 @@ async def probe(source: str, background: bool) -> tuple:
     """(the file's streams, its format: duration, size) — ffprobe reads its head."""
     import json
     code, out, err = await _run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json"]
-                                + _input_args(source, background), 600)
+                                + _input_args(source, background), read_timeout(600, background))
     if code != 0:
         raise RuntimeError(f"ffprobe failed: {(err or b'').decode(errors='replace').strip()[-200:]}")
     data = json.loads(out or b"{}")
@@ -255,7 +265,8 @@ async def extract(source: str, background: bool, picks: list, workdir: Path, spe
             errors.append(line.decode(errors="replace").strip())
 
     try:
-        await asyncio.wait_for(asyncio.gather(read_progress(), read_errors(), proc.wait()), READ_TIMEOUT_SECONDS)
+        await asyncio.wait_for(asyncio.gather(read_progress(), read_errors(), proc.wait()),
+                               read_timeout(READ_TIMEOUT_SECONDS, background))
     except BaseException:
         try:
             proc.kill()

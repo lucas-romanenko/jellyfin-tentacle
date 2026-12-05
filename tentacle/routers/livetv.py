@@ -696,6 +696,28 @@ _LEASE_PRIORITY = {"recording": 0, "live": 10, "vod": 20, "download": 30, "backg
 # Pulls of a provider's film or episode file (played, downloaded, read in the
 # background): never a recording.
 _FILM_KINDS = ("vod", "download", "background")
+# Pulls nobody is waiting on (#996): a title saved to watch offline, and
+# Tentacle's own reads ahead of time (Skip intro/credits, subtitles). The
+# configured stream limit is for viewers and recordings -- it may be well
+# above what the account really carries (the default 6; panels' own
+# max_connections is not trusted for viewers, #87) -- and an account over its
+# real limit 509s the stream that was ALREADY open, usually the recording
+# (services/provider_activity.py). For these pulls an under-count only costs
+# a wait, so they keep to `unattended_cap`: the panel's max_connections when
+# it says, else 1 (the account to themselves). Any other pull on the account
+# that would go over that stops them first; they wait and carry on from their
+# byte (routers/vod.py).
+_UNATTENDED_KINDS = ("download", "background")
+
+
+def unattended_cap(provider_limit: int, account_max: "int | None") -> int:
+    """How many pulls an account may carry while one of Tentacle's own
+    unattended reads is on it (#996): the panel's max_connections when it
+    gives one, else 1, never above the account's stream limit."""
+    cap = account_max if account_max is not None and account_max > 0 else 1
+    if provider_limit > 0:
+        cap = min(cap, provider_limit)
+    return max(1, cap)
 
 # Where a recording is in its timer (#300), from the Jellyfin timer the
 # recording lookup reads anyway: "pre" (its pre-padding), "programme"
@@ -775,7 +797,7 @@ PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is 
 class _Lease:
     """One upstream pull's claim on a connection slot."""
     __slots__ = ("id", "kind", "priority", "owner", "stream_key", "started", "preempted", "on_preempt",
-                 "provider_id", "channel_id", "account", "phase", "programme_end")
+                 "provider_id", "channel_id", "account", "phase", "programme_end", "cap")
 
     def __init__(self, lease_id: int, kind: str, owner: "str | None", stream_key: "str | None" = None):
         self.id = lease_id
@@ -796,6 +818,8 @@ class _Lease:
         # counts as inside its programme until a lookup says otherwise.
         self.phase = "programme"
         self.programme_end = None
+        # An unattended pull's unattended_cap (#996): None for the others.
+        self.cap = None
 
 
 class _StreamSlots:
@@ -969,6 +993,66 @@ class _StreamSlots:
     def _fits(self, limit: int, provider_id, provider_limit: int) -> bool:
         return (limit <= 0 or len(self.leases) < limit) and not self._own_full(provider_id, provider_limit)
 
+    def _unattended_fits(self, kind: str, provider_id, cap: "int | None") -> bool:
+        """An unattended pull (#996) opens only while its account carries
+        fewer than its cap."""
+        return kind not in _UNATTENDED_KINDS or provider_id is None or cap is None \
+            or self.provider_active(provider_id) < cap
+
+    def _unattended_in_way(self, provider_id, prio: int) -> "list[_Lease]":
+        """The unattended pulls on this account (less important than the
+        newcomer) that must stop so one more pull keeps every remaining
+        unattended pull within its cap (#996): least important and most
+        recent first."""
+        if provider_id is None:
+            return []
+        mine = [l for l in self.leases.values() if l.provider_id == provider_id and not l.preempted]
+        out = []
+        while True:
+            left = [l for l in mine if l not in out]
+            capped = [l for l in left if l.cap is not None]
+            if not capped or len(left) + 1 <= min(l.cap for l in capped):
+                return out
+            movable = [l for l in capped if l.priority > prio]
+            if not movable:
+                return out
+            out.append(max(movable, key=lambda l: (l.priority, l.started)))
+
+    async def _grant_clear(self, kind: str, owner: "str | None", stream_key: "str | None",
+                           provider_id, cap: "int | None") -> _Lease:
+        """Grant a slot after stopping the unattended pulls in its way (#996),
+        in one step before anything is awaited (as _clear_and_grant), then
+        close their connections before the caller opens its own."""
+        prio = _LEASE_PRIORITY.get(kind, _LEASE_PRIORITY["live"])
+        victims = self._unattended_in_way(provider_id, prio)
+        for v in victims:
+            v.preempted = True
+            self.leases.pop(v.id, None)
+        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease.cap = cap
+        if not victims:
+            return lease
+        self.preempted_since_start += len(victims)
+        try:
+            for v in victims:
+                logger.info(f"[LiveTV] {kind} '{owner}' opens on the account: {v.kind} '{v.owner}' "
+                            f"stands aside until it is free (it carries on from where it stopped)")
+                if v.on_preempt is not None:
+                    try:
+                        result = v.on_preempt()
+                        if asyncio.iscoroutine(result):
+                            await result
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        logger.error(f"[LiveTV] Stopping {v.kind} '{v.owner}' failed: {e}")
+        except asyncio.CancelledError:
+            # The newcomer went away while they were being stopped: give the slot back.
+            self.leases.pop(lease.id, None)
+            self._wake()
+            raise
+        return lease
+
     def _competes(self, waiter_id: int, provider_id) -> bool:
         """A waiter is after the same slot: the same provider's, or either
         of the two names none (then only the overall ceiling holds them)."""
@@ -1067,14 +1151,22 @@ class _StreamSlots:
         return max(candidates, key=lambda l: (l.priority, l.started))
 
     async def _take_from(self, victim: _Lease, kind: str, owner: "str | None",
-                         stream_key: "str | None", provider_id: "int | None" = None) -> _Lease:
+                         stream_key: "str | None", provider_id: "int | None" = None,
+                         cap: "int | None" = None) -> _Lease:
         """Move the victim's slot to the newcomer in one step -- the slot is
         never free in between, so nobody woken meanwhile can take it and put
-        the count over the limit -- then stop the victim."""
+        the count over the limit -- then stop the victim (and any unattended
+        pull still in the newcomer's way, #996)."""
         victim.preempted = True
         self.leases.pop(victim.id, None)
+        prio = _LEASE_PRIORITY.get(kind, _LEASE_PRIORITY["live"])
+        extra = self._unattended_in_way(provider_id, prio)
+        for v in extra:
+            v.preempted = True
+            self.leases.pop(v.id, None)
         lease = self._grant(kind, owner, stream_key, provider_id)
-        self.preempted_since_start += 1
+        lease.cap = cap
+        self.preempted_since_start += 1 + len(extra)
         if victim.kind == "recording" and victim.phase == "post":
             self.padding_handovers += 1
             logger.warning(f"[LiveTV] At capacity: recording '{owner}' takes the slot of recording "
@@ -1096,6 +1188,20 @@ class _StreamSlots:
                 raise
             except Exception as e:
                 logger.error(f"[LiveTV] Stopping pre-empted {victim.kind} '{victim.owner}' failed: {e}")
+        for v in extra:
+            logger.info(f"[LiveTV] {kind} '{owner}' opens on the account: {v.kind} '{v.owner}' "
+                        f"stands aside until it is free (it carries on from where it stopped)")
+            if v.on_preempt is not None:
+                try:
+                    result = v.on_preempt()
+                    if asyncio.iscoroutine(result):
+                        await result
+                except asyncio.CancelledError:
+                    self.leases.pop(lease.id, None)
+                    self._wake()
+                    raise
+                except Exception as e:
+                    logger.error(f"[LiveTV] Stopping {v.kind} '{v.owner}' failed: {e}")
         return lease
 
     def _first_in_line(self, waiter_id: int) -> bool:
@@ -1108,7 +1214,8 @@ class _StreamSlots:
                             owner: "str | None" = None, stream_key: "str | None" = None,
                             certain: bool = True, provider_id: "int | None" = None,
                             provider_limit: int = 0, phase: str = "programme",
-                            fresh_since: "float | None" = None) -> "_Lease | None":
+                            fresh_since: "float | None" = None,
+                            account_max: "int | None" = None) -> "_Lease | None":
         """A slot for one upstream pull, or None when refused at capacity.
 
         With recording protection on (self.protect): a recording first stops
@@ -1125,12 +1232,16 @@ class _StreamSlots:
         programme has not ended may take the slot of a recording in its
         post-padding, on a lookup answer issued at or after `fresh_since`
         (when it began to open); it waits up to _HANDOVER_WAIT_SECONDS for
-        that answer when a running recording's programme is just ending."""
+        that answer when a running recording's programme is just ending.
+
+        `account_max` (#996): the panel's max_connections, for an unattended
+        pull ("download", "background") only -- see _UNATTENDED_KINDS."""
         # The background stream checker never holds a connection anyone
         # wants: its check in flight is stopped (and closed) first.
         await _preempt_checker(f"{kind} '{owner}' is opening")
         prio = _LEASE_PRIORITY.get(kind, _LEASE_PRIORITY["live"])
         pid, plimit = provider_id, provider_limit
+        cap = unattended_cap(plimit, account_max) if kind in _UNATTENDED_KINDS and pid is not None else None
         if self.protect:
             if kind == "recording":
                 lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain)
@@ -1139,14 +1250,22 @@ class _StreamSlots:
                     return lease
             elif self.recording_active() and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
-        if limit <= 0 and (pid is None or plimit <= 0):
-            return self._grant(kind, owner, stream_key, pid)
+        if limit <= 0 and (pid is None or plimit <= 0) and cap is None:
+            return await self._grant_clear(kind, owner, stream_key, pid, cap)
         # A free slot goes to the newcomer only if nobody as important is
         # already waiting for one.
-        if self._fits(limit, pid, plimit) and not any(
+        if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) and not any(
                 p <= prio for k, (p, _) in self._waiting.items() if self._competes(k, pid)):
-            return self._grant(kind, owner, stream_key, pid)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap)
         def victim_now():
+            if cap is not None:
+                # An unattended pull (#996) takes only from a less important
+                # unattended one, and only if that brings its account under its cap.
+                full = not self._fits(limit, pid, plimit)
+                v = self._victim_for(kind, pid, own_full=not full or self._own_full(pid, plimit))
+                if v is None or v.kind not in _UNATTENDED_KINDS:
+                    return None
+                return v if self.provider_active(pid) - (v.provider_id == pid) < cap else None
             v = self._victim_for(kind, pid, self._own_full(pid, plimit))
             if v is None and kind == "recording" and phase != "post" \
                     and _recording_answer_is_current(since=fresh_since):
@@ -1155,7 +1274,7 @@ class _StreamSlots:
 
         victim = victim_now()
         if victim is not None:
-            return await self._take_from(victim, kind, owner, stream_key, pid)
+            return await self._take_from(victim, kind, owner, stream_key, pid, cap)
         if kind == "recording" and phase != "post" and self._handover_due():
             wait = max(wait, _HANDOVER_WAIT_SECONDS)
         if self._freed is None:
@@ -1172,13 +1291,14 @@ class _StreamSlots:
                 if self.protect and kind != "recording" and self.recording_active() \
                         and (certain or kind in _FILM_KINDS):
                     self._refuse_protected(kind, owner)     # a recording started while we waited
-                if self._fits(limit, pid, plimit) and self._first_in_line(me):
-                    return self._grant(kind, owner, stream_key, pid)
+                if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) \
+                        and self._first_in_line(me):
+                    return await self._grant_clear(kind, owner, stream_key, pid, cap)
                 # Something may have become takeable while we waited (a
                 # recording demoted back to a viewer when its timer ended).
                 victim = victim_now()
                 if victim is not None and self._first_in_line(me):
-                    return await self._take_from(victim, kind, owner, stream_key, pid)
+                    return await self._take_from(victim, kind, owner, stream_key, pid, cap)
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None

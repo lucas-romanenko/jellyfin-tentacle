@@ -783,7 +783,12 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   when a language is missing, the voice band's power (100/s) for lining up.
   A provider title goes through the relay with `X-Tentacle-Background`
   (`routers/vod.py` BACKGROUND_HEADER): a "background" lease, rank 40 under
-  downloads, a viewer takes its slot and it waits and resumes like a download;
+  downloads, a viewer takes its slot and it waits and resumes like a download
+  (#996: both unattended kinds keep to `unattended_cap`, the panel's
+  `max_connections` or else 1, so on a default install they run only while
+  nothing else pulls from that account; any other pull stops them first, and
+  a background read that can't start holds its request open until the
+  account is free, up to 4 h, instead of failing an attempt);
   it belongs to no playback, so the viewer check never cuts it. It is left out
   of `/api/live/streams` on purpose (the deploy guard counts that list; a
   deploy only restarts the read). A downloaded file is read from disk.
