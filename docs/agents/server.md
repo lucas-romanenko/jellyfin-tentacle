@@ -785,7 +785,12 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
 - **The queue** (`subtitle_jobs`, one row per Jellyfin item; priority 0 asked
   in the player, 1 being watched, 2 the rest of its season (6 ahead), 3 a
   downloaded title just added (`queue_added`, every 30 min; the first run only
-  notes the time)). The plugin reports plays (`/api/subtitles/playing`). One
+  notes the time)). Never a live channel or a recording still being written
+  (`readable`: `Status == InProgress`, listed even to Movie,Episode as Type
+  `Recording`); `queue_added` looks again from just before such a recording
+  until it has finished (#1004). Every `/api/subtitles/{id}/*` route first
+  asks Jellyfin for the title as the caller (`visible_to`, positive answers
+  kept 10 min) and is 404 otherwise. The plugin reports plays (`/api/subtitles/playing`). One
   worker, one title at a time; a read cut by a restart starts over; 3 tries.
   A title done for the household's languages isn't read again until someone
   picks a new language.
@@ -838,10 +843,15 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   starting point; starting points in settings `watch_defaults_*` and
   `watch_defaults_kids_*`): languages (several; the first is theirs), when
   (off / always / foreign), skip intro and skip credits (button / auto / off).
-  Defaults: English, off, buttons (kids: intros skip by themselves). Saved
-  ones go to Jellyfin's user configuration (SubtitleLanguagePreference = the
-  first, SubtitleMode None/Always/Smart; Smart gets AudioLanguagePreference
-  when it had none) so every Jellyfin app obeys; topic "watch" reaches the
+  Defaults: English, off, buttons (kids: intros skip by themselves). Only
+  the subtitle fields the person chose, or that an admin set in the starting
+  point they follow, go to Jellyfin's user configuration
+  (SubtitleLanguagePreference = the first, SubtitleMode OnlyForced/Always/Smart,
+  off keeps forced tracks; Smart gets AudioLanguagePreference when it had
+  none) so every Jellyfin app obeys; the rest of Jellyfin's is left alone,
+  and a language or mode a person had set in Jellyfin (other than the
+  starting point's) becomes their own on the first sync
+  (`adopt_from_jellyfin`, #1004); topic "watch" reaches the
   plugin and open pages. Family page Subtitles & skipping (`static/js/watching.js`);
   Server → People "Subtitles & skipping to start with".
 - **Offline**: `/api/offline/items/{id}/subtitles` gives the Offline page the

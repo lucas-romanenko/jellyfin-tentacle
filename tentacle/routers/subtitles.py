@@ -63,7 +63,7 @@ async def save_my_prefs(body: _Prefs, db: Session = Depends(get_db),
 @router.post("/api/watch/prefs/reset")
 async def reset_my_prefs(db: Session = Depends(get_db), user: TentacleUser = Depends(get_user_from_request)):
     watch_prefs.reset_person(db, user)
-    await asyncio.to_thread(watch_prefs.sync_to_jellyfin, db, user)
+    await asyncio.to_thread(watch_prefs.sync_to_jellyfin, db, user, True)
     _tell(user)
     return _answer(db, user)
 
@@ -96,9 +96,24 @@ async def save_defaults(body: _Defaults, db: Session = Depends(get_db)):
 
 # ── the subtitles themselves ────────────────────────────────────────────────
 
+async def _theirs(db, user: TentacleUser, item_id: str) -> str:
+    """The item id, when Jellyfin shows this title to the caller; 404
+    otherwise (#1004: never another person's title first in line, or the
+    subtitle site's quota spent on it)."""
+    try:
+        ok = await asyncio.to_thread(subtitles.visible_to, db, user, item_id)
+    except Exception as e:
+        logger.info(f"[Subtitles] {item_id}: Jellyfin not asked about it ({type(e).__name__})")
+        raise HTTPException(503, "Jellyfin didn't answer; try again")
+    if not ok:
+        raise HTTPException(404, "No such title")
+    return item_id.replace("-", "").lower()
+
+
 @router.post("/api/subtitles/playing/{item_id}")
 async def playing(item_id: str, db: Session = Depends(get_db), user: TentacleUser = Depends(get_user_from_request)):
     """The plugin: someone started this title (its season's next episodes follow)."""
+    await _theirs(db, user, item_id)
     try:
         n = await asyncio.to_thread(subtitles.on_play, db, item_id)
     except Exception as e:
@@ -108,8 +123,8 @@ async def playing(item_id: str, db: Session = Depends(get_db), user: TentacleUse
 
 
 @router.get("/api/subtitles/{item_id}/status")
-def status(item_id: str, db: Session = Depends(get_db), user: TentacleUser = Depends(get_user_from_request)):
-    return subtitles.status(db, item_id)
+async def status(item_id: str, db: Session = Depends(get_db), user: TentacleUser = Depends(get_user_from_request)):
+    return subtitles.status(db, await _theirs(db, user, item_id))
 
 
 @router.get("/api/subtitles/{item_id}/embedded")
@@ -119,7 +134,7 @@ async def embedded_tracks(item_id: str, wait: int = 0, db: Session = Depends(get
     doesn't have: which of its tracks (stream indexes) Tentacle has a copy
     of. A title not read yet goes first in line and is waited for (at most
     `wait` seconds)."""
-    item_id = item_id.replace("-", "").lower()
+    item_id = await _theirs(db, user, item_id)
 
     def tracks():
         return sorted(int(f.source_ref) for f in db.query(SubtitleFile).filter(
@@ -141,7 +156,7 @@ async def embedded(item_id: str, index: int, wait: int = 0, db: Session = Depend
     title: Tentacle's copy of that track, first in line if it isn't ready
     (waiting up to `wait` seconds). 404 when the title has no such text track
     in the household's languages, 503 while it is still being read."""
-    item_id = item_id.replace("-", "").lower()
+    item_id = await _theirs(db, user, item_id)
 
     def found():
         return (db.query(SubtitleFile).filter(SubtitleFile.jellyfin_item_id == item_id,
@@ -177,6 +192,7 @@ async def another(item_id: str, body: _Another, db: Session = Depends(get_db),
     lang = watch_prefs.normalize(body.language)
     if not lang:
         raise HTTPException(400, "Which language?")
+    item_id = await _theirs(db, user, item_id)
     result = await subtitles.get_another(db, item_id, lang)
     if result is None:
         raise HTTPException(404, f"No other {watch_prefs.name(lang)} subtitles were found for this title.")

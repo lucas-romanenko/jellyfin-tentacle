@@ -349,7 +349,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/segments/{item_id}` | none (allowlisted: times only) | subtitles.py:segments_for (the plugin's media segment provider: `{segments: [{type: Intro|Outro, start_ms, end_ms, source}]}`) |
 | POST | `/api/subtitles/playing/{item_id}` | user | subtitles.py:playing (the plugin: someone started it; it and its season's next 6 episodes are queued) |
 | GET | `/api/subtitles/queue` | admin | subtitles.py:queue_list |
-| GET | `/api/subtitles/{item_id}/status` | user | subtitles.py:status (state, files, place in line, % read and seconds left) |
+| GET | `/api/subtitles/{item_id}/status` | user (titles Jellyfin shows them; all `{item_id}` routes, 404 otherwise) | subtitles.py:status (state, files, place in line, % read and seconds left) |
 | GET | `/api/subtitles/{item_id}/embedded` | user | subtitles.py:embedded_tracks (the plugin's extraction patch: stream indexes Tentacle has a copy of; `?wait=` puts it first in line and waits, at most 20 min) |
 | GET | `/api/subtitles/{item_id}/stream/{index}.srt` | user | subtitles.py:embedded (Tentacle's copy of one embedded track) |
 | POST | `/api/subtitles/{item_id}/another` | user | subtitles.py:another (`{"language"}`: "Subtitles wrong? Get another") |
