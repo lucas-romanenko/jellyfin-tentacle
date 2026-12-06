@@ -100,6 +100,8 @@ REOPEN_MAX_SECONDS = 300.0     # ... doubling up to this while it won't (each tr
 PENDING_FRAMES = 4             # ticks the clock may get ahead of the encoder on one input
 READ_AHEAD_FRAMES = 4          # decoded frames the clock holds of each tile (the decoder's slack)
 PIPE_BYTES = 1024 * 1024
+F_GETPIPE_SZ = 1032
+READ_WAIT = 0.010             # a tick waits this long at most for the rest of half-read frames (all tiles together)
 F_SETPIPE_SZ = 1031
 
 
@@ -246,13 +248,28 @@ def _clean_title(title: str) -> str:
     return re.sub(r"[^\w .&'·:-]", "", title or "")[:60] or "Channel"
 
 
+_small_pipe_logged = False
+
+
 def _pipe() -> tuple:
-    """(read fd, write fd), as large as Linux lets it be (a frame and a half)."""
+    """(read fd, write fd), as large as Linux lets it be (a frame and a half).
+    A container without CAP_SYS_RESOURCE is refused that once its user holds
+    more than fs.pipe-user-pages-soft of pipes (#1005); the pipe then stays
+    small and the clock waits for the rest of a half-read frame instead."""
+    global _small_pipe_logged
     r, w = os.pipe()
     try:
         fcntl.fcntl(w, F_SETPIPE_SZ, PIPE_BYTES)
-    except OSError:
-        pass
+    except OSError as e:
+        if not _small_pipe_logged:
+            _small_pipe_logged = True
+            try:
+                size = fcntl.fcntl(w, F_GETPIPE_SZ)
+            except OSError:
+                size = 0
+            logger.warning(f"[Multiview] pipes can't be made {PIPE_BYTES // 1024} KiB ({e.strerror}); "
+                           f"they stay at {size // 1024} KiB, so each frame is read in parts "
+                           f"(raise fs.pipe-user-pages-soft on the host to avoid this)")
     return r, w
 
 
@@ -862,8 +879,9 @@ class _Clock(threading.Thread):
                 upto = round((k + 1) * TICK * RATE)
                 need, samples = upto - samples, upto
                 tiles = self.session.tiles
+                until = time.monotonic() + READ_WAIT
                 for i, slot in enumerate(self.slots):
-                    frame, sound = self._take(slot, tiles[i] if i < len(tiles) else None, need)
+                    frame, sound = self._take(slot, tiles[i] if i < len(tiles) else None, need, until)
                     self._queue(2 * i, memoryview(frame))
                     self._queue(2 * i + 1, sound)
                 self._flush()
@@ -938,10 +956,10 @@ class _Clock(threading.Thread):
                 return
             self.halt.wait(0.005)
 
-    def _take(self, slot: _Slot, tile: Optional[_Tile], need: int) -> tuple:
+    def _take(self, slot: _Slot, tile: Optional[_Tile], need: int, until: Optional[float] = None) -> tuple:
         """This tick's frame and `need` samples of sound for one place."""
         dec = tile.decoder if tile is not None else None
-        self._read_ahead(slot, dec)
+        self._read_ahead(slot, dec, until)
         nbytes = need * SAMPLE_BYTES
         if not slot.ready:
             # Nothing ready: the last frame again, silent. Its sound waits
@@ -969,9 +987,15 @@ class _Clock(threading.Thread):
             slot.apos = 0
         return slot.frame, sound
 
-    def _read_ahead(self, slot: _Slot, dec: Optional[_Decoder]) -> None:
+    def _read_ahead(self, slot: _Slot, dec: Optional[_Decoder], until: Optional[float] = None) -> None:
         """Up to READ_AHEAD_FRAMES of the tile's frames (and their sound) from
-        its decoder, without waiting. A new decoder starts afresh."""
+        its decoder. A new decoder starts afresh. Waits only when no frame is
+        ready and one is half-read, and only until `until`: a pipe smaller
+        than a frame (#1005) hands it over in parts, the decoder writing the
+        next part as soon as this one is read. Without `until`, READ_WAIT
+        from now."""
+        if until is None:
+            until = time.monotonic() + READ_WAIT
         if dec is not slot.decoder:
             slot.decoder, slot.got, slot.abuf, slot.apos = dec, 0, bytearray(), 0
             slot.ready.clear()
@@ -981,15 +1005,31 @@ class _Clock(threading.Thread):
             if dec.video_fd is not None:
                 while len(slot.ready) < READ_AHEAD_FRAMES:
                     buf = slot.ring[slot.next]
-                    try:
-                        while slot.got < FRAME_BYTES:
+                    eof = False
+                    while slot.got < FRAME_BYTES:
+                        try:
                             n = os.readv(dec.video_fd, [memoryview(buf)[slot.got:]])
-                            if not n:
-                                break
+                        except BlockingIOError:
+                            n = None
+                        except OSError:
+                            eof = True
+                            break
+                        if n == 0:
+                            eof = True
+                            break
+                        if n:
                             slot.got += n
-                    except OSError:
-                        pass
-                    if slot.got < FRAME_BYTES:
+                            continue
+                        left = until - time.monotonic()
+                        if slot.ready or not slot.got or left <= 0:
+                            break
+                        try:
+                            if not select.select([dec.video_fd], [], [], left)[0]:
+                                break
+                        except (OSError, ValueError):
+                            eof = True
+                            break
+                    if slot.got < FRAME_BYTES or eof:
                         break
                     slot.ready.append(buf)
                     slot.next = (slot.next + 1) % RING_FRAMES
