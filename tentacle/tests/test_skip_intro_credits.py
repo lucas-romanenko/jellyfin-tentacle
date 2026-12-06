@@ -136,6 +136,17 @@ class WhichSound(unittest.TestCase):
         self.assertEqual(audio_track(streams, ["spa"]), "0:1")        # nobody's language: the default
         self.assertEqual(audio_track(streams[:1], ["eng"]), "0:a:0")
 
+    def test_untagged_tracks_are_all_read_default_first(self):
+        """#1006: with no tag that decides, every track (up to MAX_TRACKS) is fingerprinted."""
+        from services.segments import audio_tracks
+        streams = [{"index": 0, "codec_type": "video"},
+                   {"index": 1, "codec_type": "audio", "tags": {"language": "und"}, "disposition": {"default": 0}},
+                   {"index": 2, "codec_type": "audio", "tags": {"language": "und"}, "disposition": {"default": 1}},
+                   {"index": 3, "codec_type": "audio"}, {"index": 4, "codec_type": "audio"}]
+        self.assertEqual(audio_tracks(streams, ["eng"]), ["0:2", "0:1", "0:3"])
+        streams[3]["tags"] = {"language": "eng"}
+        self.assertEqual(audio_tracks(streams, ["eng"]), ["0:3"], "a tag that decides: that track only")
+
 
 class Queue(unittest.TestCase):
     def test_a_play_queues_the_one_before_and_the_next(self):
