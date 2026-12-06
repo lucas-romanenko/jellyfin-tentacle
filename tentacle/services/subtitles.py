@@ -35,7 +35,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -282,6 +282,50 @@ async def extract(source: str, background: bool, picks: list, workdir: Path, spe
 
 # ── the queue ───────────────────────────────────────────────────────────────
 
+# A title someone may open, as Jellyfin answered it for them: kept a while
+# (the player asks about the same title many times).
+_SEEN_SECONDS = 600
+_seen: dict = {}
+
+
+def visible_to(db, user, item_id: str) -> bool:
+    """Whether Jellyfin, asked as this person, knows the title: the
+    /api/subtitles/* routes act only on those (a kid can't put another
+    title first in line or spend the subtitle site's quota on it, #1004).
+    Raises when Jellyfin can't be asked."""
+    import requests
+    item_id = (item_id or "").replace("-", "").lower()
+    uid = ((user.jellyfin_user_id if user else "") or "").replace("-", "")
+    if not item_id or not uid:
+        return False
+    key_ = (uid, item_id)
+    hit = _seen.get(key_)
+    if hit and time.monotonic() - hit < _SEEN_SECONDS:
+        return True
+    url, key = _jellyfin(db)
+    if not url or not key:
+        return False
+    r = requests.get(f"{url}/Items", params={"Ids": item_id, "userId": uid, "EnableImages": "false",
+                                             "EnableUserData": "false"},
+                     headers={"X-Emby-Token": key}, timeout=20)
+    r.raise_for_status()
+    if not (r.json().get("Items") or []):
+        return False
+    if len(_seen) > 5000:
+        _seen.clear()
+    _seen[key_] = time.monotonic()
+    return True
+
+
+def readable(item: dict) -> bool:
+    """A title with a finished file to read: not a live channel, and not a
+    recording still being written (its subtitles would be those of the part
+    written so far, and the job would then be done for good, #1004)."""
+    if item.get("Type") in ("TvChannel", "Program", "LiveTvChannel", "LiveTvProgram"):
+        return False
+    return item.get("Status") != "InProgress"
+
+
 def queue(db, item_id: str, priority: int, name: str = "", force: bool = False) -> SubtitleJob:
     """Put a title in line (or move it up). A title already done for the
     household's languages isn't read again unless `force`."""
@@ -329,6 +373,8 @@ def on_play(db, item_id: str) -> int:
     if not items:
         return 0
     item = items[0]
+    if not readable(item):
+        return 0
     queue(db, item["Id"], WATCHING, _episode_name(item))
     n = 1
     if item.get("Type") == "Episode" and item.get("SeasonId"):
@@ -343,7 +389,7 @@ def on_play(db, item_id: str) -> int:
             eps = []
         ids = [e["Id"] for e in eps]
         at = ids.index(item["Id"]) if item["Id"] in ids else -1
-        for e in eps[at + 1:at + 1 + SEASON_AHEAD]:
+        for e in [e for e in eps[at + 1:] if readable(e)][:SEASON_AHEAD]:
             queue(db, e["Id"], SEASON, _episode_name(e))
             n += 1
         from services import segments
@@ -397,6 +443,8 @@ async def _do(db, job: SubtitleJob) -> str:
         raise RuntimeError("Jellyfin doesn't know this title any more")
     item = items[0]
     job.name = job.name or _episode_name(item)
+    if not readable(item):
+        raise RuntimeError("still recording (or live): read once it has finished")
     media = local_path(item.get("Path") or "")
     if media is None:
         raise RuntimeError(f"its file isn't where Tentacle can see it ({item.get('Path')})")
@@ -689,17 +737,29 @@ def queue_added(db) -> int:
         return 0
     r = requests.get(f"{url}/Items", params={
         "IncludeItemTypes": "Movie,Episode", "Recursive": "true", "SortBy": "DateCreated", "SortOrder": "Descending",
-        "Fields": "Path,DateCreated", "Limit": 200, "EnableImages": "false", "EnableUserData": "false"},
+        "Fields": "Path,DateCreated,Status", "Limit": 200, "EnableImages": "false", "EnableUserData": "false"},
         headers={"X-Emby-Token": key}, timeout=30)
     r.raise_for_status()
     n = 0
     for item in r.json().get("Items") or []:
-        if (item.get("DateCreated") or "")[:19] <= since:
+        created = (item.get("DateCreated") or "")[:19]
+        if created <= since:
             break
         if (item.get("Path") or "").lower().endswith(".strm"):
             continue             # a provider title is read when someone starts it
-        queue(db, item["Id"], ADDED, _episode_name(item))
-        n += 1
+        if not readable(item):
+            # A recording still being written: looked at again next time
+            # (from just before it), read once it has finished; one that
+            # never finished (a day on) no longer holds the look back.
+            try:
+                at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                continue
+            if item.get("Status") == "InProgress" and datetime.utcnow() - at < timedelta(days=1):
+                now = min(now, (at - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S"))
+            continue
+        if queue(db, item["Id"], ADDED, _episode_name(item)).state == "queued":
+            n += 1
     set_setting(db, ADDED_KEY, now)
     if n:
         logger.info(f"[Subtitles] {n} new downloaded title(s) queued")
