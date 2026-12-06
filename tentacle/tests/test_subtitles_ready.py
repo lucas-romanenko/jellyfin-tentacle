@@ -100,7 +100,7 @@ class Choices(unittest.TestCase):
                          ("fre", "Smart", "fre"))
         self.assertTrue(conf["PlayDefaultAudioTrack"])        # the rest is kept
         conf = self.W.jellyfin_configuration({"AudioLanguagePreference": "jpn"}, {**prefs, "subtitle_mode": "off"})
-        self.assertEqual((conf["SubtitleMode"], conf["AudioLanguagePreference"]), ("None", "jpn"))
+        self.assertEqual((conf["SubtitleMode"], conf["AudioLanguagePreference"]), ("OnlyForced", "jpn"))   # forced tracks still show (#1004)
         self.assertEqual(self.W.jellyfin_configuration({}, {**prefs, "subtitle_mode": "always"})["SubtitleMode"], "Always")
 
 

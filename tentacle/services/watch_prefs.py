@@ -172,28 +172,75 @@ def household_languages(db) -> list:
     return out
 
 
-# Jellyfin's per-user SubtitleMode for each "when".
-JELLYFIN_MODE = {"off": "None", "always": "Always", "foreign": "Smart"}
+# Jellyfin's per-user SubtitleMode for each "when". Off is OnlyForced, not
+# None: a forced track (the lines of a scene in another language) still
+# shows by itself, as it does with subtitles off on any player (#1004).
+JELLYFIN_MODE = {"off": "OnlyForced", "always": "Always", "foreign": "Smart"}
+# What a mode set in Jellyfin means here. "Default" (Jellyfin's own, the
+# file's default-flagged track) has no counterpart: it is left as it is.
+FROM_JELLYFIN_MODE = {"None": "off", "OnlyForced": "off", "Always": "always", "Smart": "foreign"}
+SUBTITLE_FIELDS = ("subtitle_languages", "subtitle_mode")
 
 
-def jellyfin_configuration(current: dict, prefs: dict) -> dict:
+def chosen_defaults(db, kids: bool = False) -> set:
+    """The subtitle fields of the household's starting point an admin
+    actually set (the others are the built-in English / off)."""
+    prefix = _DEFAULT_KEYS[kids]
+    return {f for f in SUBTITLE_FIELDS if (get_setting(db, prefix + f, "") or "").strip()}
+
+
+def jellyfin_configuration(current: dict, prefs: dict, fields=SUBTITLE_FIELDS) -> dict:
     """Jellyfin's user Configuration with the person's subtitle choice in
-    it: their first language, and when ("only when the audio isn't in my
-    language" is Jellyfin's Smart, which compares with the audio language
-    preference: set to that language when they had none)."""
+    it, for `fields` only: their first language, and when ("only when the
+    audio isn't in my language" is Jellyfin's Smart, which compares with the
+    audio language preference: set to that language when they had none).
+    A field already meaning the same in Jellyfin is left as it is."""
     conf = dict(current or {})
     first = prefs["subtitle_languages"][0]
-    conf["SubtitleLanguagePreference"] = first
-    conf["SubtitleMode"] = JELLYFIN_MODE[prefs["subtitle_mode"]]
-    if prefs["subtitle_mode"] == "foreign" and not (conf.get("AudioLanguagePreference") or "").strip():
-        conf["AudioLanguagePreference"] = first
+    if "subtitle_languages" in fields and normalize(conf.get("SubtitleLanguagePreference")) != first:
+        conf["SubtitleLanguagePreference"] = first
+    if "subtitle_mode" in fields:
+        if FROM_JELLYFIN_MODE.get(conf.get("SubtitleMode")) != prefs["subtitle_mode"]:
+            conf["SubtitleMode"] = JELLYFIN_MODE[prefs["subtitle_mode"]]
+        if prefs["subtitle_mode"] == "foreign" and not (conf.get("AudioLanguagePreference") or "").strip():
+            conf["AudioLanguagePreference"] = normalize(conf.get("SubtitleLanguagePreference")) or first
     return conf
 
 
-def sync_to_jellyfin(db, user: TentacleUser) -> bool:
+def adopt_from_jellyfin(db, user: TentacleUser, current: dict) -> bool:
+    """Before Tentacle, people set their subtitle language and mode in
+    Jellyfin itself. Where they never chose in Tentacle and the household's
+    starting point doesn't set that field, what they had in Jellyfin becomes
+    their choice here (so it is kept, listed on their page and read out of
+    files), unless it is just the starting point. True when anything was
+    taken."""
+    start = for_person(db, user)
+    chosen = chosen_defaults(db, kids=bool(user.kids_level))
+    took = False
+    lang = normalize((current or {}).get("SubtitleLanguagePreference"))
+    if (lang and not start["own"]["subtitle_languages"] and "subtitle_languages" not in chosen
+            and lang not in start["subtitle_languages"]):
+        user.subtitle_languages = lang
+        took = True
+    mode = FROM_JELLYFIN_MODE.get((current or {}).get("SubtitleMode"))
+    if (mode and not start["own"]["subtitle_mode"] and "subtitle_mode" not in chosen
+            and mode != start["subtitle_mode"]):
+        user.subtitle_mode = mode
+        took = True
+    if took:
+        db.commit()
+        logger.info(f"[Watch] {user.display_name}: kept their Jellyfin subtitle choice")
+    return took
+
+
+def sync_to_jellyfin(db, user: TentacleUser, reset: bool = False) -> bool:
     """Write the person's subtitle language and mode into their Jellyfin
-    user configuration. False when Jellyfin couldn't be reached (their
-    Tentacle settings stand; the next save or start-up tries again)."""
+    user configuration: only what they chose, or what the household's
+    starting point they follow sets; what they had in Jellyfin is kept
+    otherwise (`adopt_from_jellyfin`). `reset`: they went back to the
+    household's, which is written as it is. False when Jellyfin couldn't be
+    reached (their Tentacle settings stand; the next save or start-up tries
+    again)."""
     import requests
     url = (get_setting(db, "jellyfin_url", "") or "").rstrip("/")
     key = get_setting(db, "jellyfin_api_key", "") or ""
@@ -204,7 +251,12 @@ def sync_to_jellyfin(db, user: TentacleUser) -> bool:
         r = requests.get(f"{url}/Users/{user.jellyfin_user_id}", headers=headers, timeout=10)
         r.raise_for_status()
         current = r.json().get("Configuration") or {}
-        wanted = jellyfin_configuration(current, for_person(db, user))
+        if not reset:
+            adopt_from_jellyfin(db, user, current)
+        prefs = for_person(db, user)
+        chosen = chosen_defaults(db, kids=bool(user.kids_level))
+        fields = [f for f in SUBTITLE_FIELDS if reset or prefs["own"][f] or f in chosen]
+        wanted = jellyfin_configuration(current, prefs, fields)
         if wanted == current:
             return True
         r = requests.post(f"{url}/Users/{user.jellyfin_user_id}/Configuration", json=wanted, headers=headers, timeout=10)
