@@ -865,7 +865,8 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   by a guess. Otherwise the first min(25%, 6 min) and last min(25%, 6 min)
   are fingerprinted with ffmpeg's chromaprint (one 32-bit point per
   ~0.124 s), and the last minutes' keyframes measured for darkness
-  (`blackframe`, `-skip_frame nokey`; both only when the probe saw video:
+  (`blackframe` at luma ≤ 20, `-skip_frame nokey`; 32 counted a night scene at
+  luma ~24 as black and made it the credits, #1006; both only when the probe saw video:
   on an audio-only file `-skip_frame` makes ffmpeg exit 234). The tail
   starts on a whole second (`tail_start_s` is an integer); `duration_s` is
   rounded up. A provider title is read on the
@@ -888,8 +889,11 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   points ≤ 1 bit apart, start moved 1.5 s later (a point hears ~1-2 s around
   it); pieces across a varying middle (a different gag each week) join when
   the gap is ≤ 10 s and matched sound fills ≥ half. The track fingerprinted
-  is the first in the household's languages, else the default (a dub first
-  shares nothing). Intro 15-120 s (one starting in the first 3 s starts at 0), credits
+  is the first in the household's languages (a dub first shares nothing).
+  When no tag decides (`und` tracks, a season mixing releases), up to 3
+  tracks are fingerprinted in the same ffmpeg pass (`<id>.head.1`, …) and
+  each pair of episodes is compared on the pair of tracks sharing the
+  longest stretch (#1006). Intro 15-120 s (one starting in the first 3 s starts at 0), credits
   15-240 s (longer alike endings are the same episode's ending twice), in the episode's own time, running to the end when they stop
   within 5 s of it. Credits on black only when nothing else was found.
 - **Kept** in `media_segments` per Jellyfin item (a stream and a download of

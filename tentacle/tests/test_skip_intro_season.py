@@ -119,8 +119,8 @@ class TheSeasonIsWorkedOutOffTheEventLoop(_Env):
             return 2700.0, [], [{"codec_type": "audio", "index": 1}]
 
         async def read_ends(*a, **k):
-            return (struct.pack("<2886I", *[rng.getrandbits(32) for _ in range(2886)]),
-                    struct.pack("<2886I", *[rng.getrandbits(32) for _ in range(2886)]), 2340.0, [])
+            return ([struct.pack("<2886I", *[rng.getrandbits(32) for _ in range(2886)])],
+                    [struct.pack("<2886I", *[rng.getrandbits(32) for _ in range(2886)])], 2340.0, [])
 
         async def ticker(stop):
             t = time.perf_counter()
@@ -202,7 +202,7 @@ class AnAudioOnlyFileIsRead(_Env):
             asyncio.run(S.read_ends("/media/x.mka", False, 1500.0, "c" * 32, video=False))
         tail = cmds[1]
         self.assertNotIn("-skip_frame", tail, "-skip_frame is a video decoder option: ffmpeg exits 234 on audio only")
-        self.assertNotIn("blackframe=amount=0:threshold=32", " ".join(tail))
+        self.assertNotIn("blackframe", " ".join(tail))
         self.assertEqual(int(tail[tail.index("-ss") + 1].split(".")[0]), float(tail[tail.index("-ss") + 1]),
                          "the tail starts on a whole second (tail_start_s is stored as an integer)")
 

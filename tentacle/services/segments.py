@@ -60,6 +60,10 @@ RETRY_WAIT_S = 120               # after a title that wasn't read, before the ne
 FAILED_RETRY_AFTER = timedelta(days=1)
 _BUSY = re.compile(r"\b503\b|Service Unavailable", re.I)
 READ_TIMEOUT_SECONDS = 3600
+MAX_TRACKS = 3                   # audio tracks fingerprinted when no language tag says which one (#1006)
+# Video black is luma 16; 20 leaves room for compression noise. 32 counted a
+# night scene (luma ~24) as black: it became the end credits (#1006).
+BLACK_LUMA = 20
 
 _wake: Optional[asyncio.Event] = None
 _worker_task: Optional[asyncio.Task] = None
@@ -122,50 +126,81 @@ def on_play(db, item: dict, season_items: list) -> int:
 _BLACK = re.compile(r"pblack:(\d+).*?\bt:([\d.]+)")
 
 
-def audio_track(streams: list, languages: list) -> str:
-    """The audio track to fingerprint, the same kind in every episode: the
-    first in the household's languages, else the default one, else the first
-    (an episode whose first track is a dub would share nothing with the rest)."""
+def audio_tracks(streams: list, languages: list) -> list:
+    """The audio tracks to fingerprint, the same kind in every episode: the
+    first in the household's languages. When no tag says which ("und" tracks
+    of a season that mixes releases, some with the dub first), every track
+    (up to MAX_TRACKS), the default one first: episodes are then compared on
+    whichever pair of tracks shares the most (#1006)."""
     from services import watch_prefs
     audio = [s for s in streams if s.get("codec_type") == "audio"]
     if not audio:
-        return "0:a:0"
+        return ["0:a:0"]
     for lang in languages:
         for s in audio:
             if watch_prefs.normalize((s.get("tags") or {}).get("language")) == lang:
-                return f"0:{s['index']}"
+                return [f"0:{s['index']}"]
     default = next((s for s in audio if (s.get("disposition") or {}).get("default")), audio[0])
-    return f"0:{default['index']}"
+    return [f"0:{s['index']}" for s in [default] + [s for s in audio if s is not default]][:MAX_TRACKS]
 
 
-async def read_ends(source: str, background: bool, duration: float, item_id: str, audio: str = "0:a:0",
+def audio_track(streams: list, languages: list) -> str:
+    """The first track audio_tracks reads (the one in the household's language, else the default)."""
+    return audio_tracks(streams, languages)[0]
+
+
+def _track_file(item_id: str, end: str, n: int) -> Path:
+    """Track n's fingerprint of one end; track 0 keeps the name it always had."""
+    return _dir() / (f"{item_id}.{end}" if n == 0 else f"{item_id}.{end}.{n}")
+
+
+def _track_points(item_id: str, end: str) -> list:
+    """Every fingerprinted track's points of one end ([] for a track that's missing)."""
+    out = [_points(_track_file(item_id, end, 0))]
+    n = 1
+    while _track_file(item_id, end, n).exists():
+        out.append(_points(_track_file(item_id, end, n)))
+        n += 1
+    return out
+
+
+async def read_ends(source: str, background: bool, duration: float, item_id: str, audio="0:a:0",
                     video: bool = True) -> tuple:
     """Fingerprint the first and last minutes (and how dark the last
-    minutes' keyframes are). (head points, tail points, tail start s, [(t, dark %)])."""
+    minutes' keyframes are). (head points, tail points, tail start s, [(t, dark %)]).
+    `audio` one track ("0:1": head and tail are bytes) or a list of tracks,
+    all read in the same pass (head and tail are lists of bytes, one per track)."""
+    tracks = [audio] if isinstance(audio, str) else list(audio)
     from services.subtitles import _input_args
     head_s = max(HEAD_MIN_S, min(HEAD_MAX_S, duration * HEAD_FRACTION))
     tail_s = min(TAIL_MAX_S, duration * TAIL_FRACTION)
     tail_start = float(max(0, int(duration - tail_s)))      # whole seconds: kept as an integer (tail_start_s)
     work = _dir() / f"{item_id}.work"
     work.mkdir(parents=True, exist_ok=True)
-    head, tail = work / "head.raw", work / "tail.raw"
+    heads = [work / f"head.{n}.raw" for n in range(len(tracks))]
+    tails = [work / f"tail.{n}.raw" for n in range(len(tracks))]
     try:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", f"{head_s:.1f}"]
         cmd += _input_args(source, background)
-        cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(head)]
+        for track, head in zip(tracks, heads):
+            cmd += ["-map", track, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(head)]
         await _ffmpeg(cmd, background)
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-ss", f"{tail_start:.1f}"]
         # -skip_frame is a video decoder option: on a file without video ffmpeg exits 234
         cmd += ["-skip_frame", "nokey"] if video else []
         cmd += _input_args(source, background)
-        cmd += ["-map", audio, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(tail)]
+        for track, tail in zip(tracks, tails):
+            cmd += ["-map", track, "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", str(tail)]
         if video:
-            cmd += ["-map", "0:v:0", "-vf", "blackframe=amount=0:threshold=32", "-f", "null", "-"]
+            cmd += ["-map", "0:v:0", "-vf", f"blackframe=amount=0:threshold={BLACK_LUMA}", "-f", "null", "-"]
         log = await _ffmpeg(cmd, background)
         frames = [(tail_start + float(m.group(2)), int(m.group(1))) for m in _BLACK.finditer(log)]
         # ffmpeg's t: counts from where it started reading only when the seek is exact; keep it inside the window
         frames = [(min(t, duration), share) for t, share in frames]
-        return head.read_bytes(), tail.read_bytes(), tail_start, frames
+        head_b, tail_b = [h.read_bytes() for h in heads], [t.read_bytes() for t in tails]
+        if isinstance(audio, str):
+            return head_b[0], tail_b[0], tail_start, frames
+        return head_b, tail_b, tail_start, frames
     finally:
         for f in work.glob("*"):
             f.unlink(missing_ok=True)
@@ -238,13 +273,26 @@ def _vote(found: list) -> Optional[tuple]:
     return best[1] if best else None
 
 
+def _best_pair(mine: list, theirs: list, between) -> list:
+    """What two episodes share, on the pair of their tracks that shares the
+    longest stretch (one track each: the same as comparing those two)."""
+    best, best_len = [], 0.0
+    for a in mine:
+        for b in theirs:
+            spans = between(a, b) if a and b else []
+            longest = max((e - s for s, e in spans), default=0.0)
+            if longest > best_len:
+                best, best_len = spans, longest
+    return best
+
+
 def work_out_season(db, season_id: str) -> list:
     """Every read episode of a season compared with its NEAREST others; the items whose times changed.
     Seconds of work on a long season: run it in a thread (work_out_season_alone)."""
     jobs = [j for j in db.query(SegmentJob).filter(SegmentJob.season_id == season_id, SegmentJob.state == "done").all()
             if (_dir() / f"{j.jellyfin_item_id}.head").exists()]
-    heads = {j.jellyfin_item_id: _points(_dir() / f"{j.jellyfin_item_id}.head") for j in jobs}
-    tails = {j.jellyfin_item_id: _points(_dir() / f"{j.jellyfin_item_id}.tail") for j in jobs}
+    heads = {j.jellyfin_item_id: _track_points(j.jellyfin_item_id, "head") for j in jobs}
+    tails = {j.jellyfin_item_id: _track_points(j.jellyfin_item_id, "tail") for j in jobs}
     changed = []
     for j in jobs:
         me = j.jellyfin_item_id
@@ -253,8 +301,9 @@ def work_out_season(db, season_id: str) -> list:
         intros, credits = [], []
         for o in others:
             other = o.jellyfin_item_id
-            intros += [(other, span) for span in D.intros_between(heads[me], heads[other])]
-            credits += [(other, span) for span in D.all_credits_between(tails[me], float(j.tail_start_s or 0), tails[other])]
+            intros += [(other, span) for span in _best_pair(heads[me], heads[other], D.intros_between)]
+            credits += [(other, span) for span in _best_pair(
+                tails[me], tails[other], lambda a, b: D.all_credits_between(a, float(j.tail_start_s or 0), b))]
         intro, cred = _vote(intros), _vote(credits)
         ch = False
         if intro:
@@ -308,12 +357,17 @@ async def run_job(job_id: int) -> list:
                     changed.append(me)
             if not ({"intro", "credits"} <= set(marks)):
                 from services import watch_prefs
-                audio = audio_track(streams, watch_prefs.household_languages(db))
+                audio = audio_tracks(streams, watch_prefs.household_languages(db))
                 video = any(s.get("codec_type") == "video" for s in streams)
-                head, tail, tail_start, frames = await read_ends(source, title is not None, duration, me, audio,
-                                                                 video=video)
-                _save_points(_dir() / f"{me}.head", head)
-                _save_points(_dir() / f"{me}.tail", tail)
+                heads, tails, tail_start, frames = await read_ends(source, title is not None, duration, me, audio,
+                                                                   video=video)
+                for end, points in (("head", heads), ("tail", tails)):
+                    for n, raw in enumerate(points):
+                        _save_points(_track_file(me, end, n), raw)
+                    n = len(points)
+                    while _track_file(me, end, n).exists():         # a track an earlier read had and this one hasn't
+                        _track_file(me, end, n).unlink(missing_ok=True)
+                        n += 1
                 job.tail_start_s = int(tail_start)
                 black = D.credits_from_black(frames, duration)
                 if black and "credits" not in marks:
