@@ -709,6 +709,31 @@ def _range_start(range_header: Optional[str]) -> int:
     return _range_bounds(range_header)[0]
 
 
+# A page is never the film: a real file sent with a wrong type is still big.
+_PAGE_MAX_BYTES = 1 << 20
+
+
+def _not_the_file(resp: httpx.Response, method: str = "GET") -> Optional[str]:
+    """Why a 200/206 answer is not the video, or None when it may be. A
+    provider whose file is gone but still listed answers 200 `text/html`
+    with an empty body (#1011); passed on, the player's ffmpeg fails with
+    "Invalid data found when processing input" and the TV app retries for
+    minutes. An HTML answer counts unless its size says it is a real file."""
+    if resp.status_code not in (200, 206):
+        return None
+    length = (resp.headers.get("content-length") or "").strip()
+    if method == "GET" and length == "0":
+        return f"answered {resp.status_code} with no body"
+    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype not in ("text/html", "application/xhtml+xml"):
+        return None
+    total = _SIZE_RE.search(resp.headers.get("content-range") or "")
+    size = int(total.group(1)) if total else (int(length) if length.isdigit() else None)
+    if size is not None and size >= _PAGE_MAX_BYTES:
+        return None
+    return f"answered {resp.status_code} {ctype}, " + (f"{size} bytes" if size is not None else "no length")
+
+
 async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict, guard) -> httpx.Response:
     """One request, redirects followed by hand and re-validated (services.ssrf).
     The title's last redirect target is tried first (TARGET_SECONDS); one that
@@ -718,7 +743,7 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
     if target is not None:
         try:
             resp = await client.send(client.build_request(method, target, headers=headers), stream=True)
-            if resp.status_code in (200, 206):
+            if resp.status_code in (200, 206) and _not_the_file(resp, method) is None:
                 return resp
             await resp.aclose()
         except httpx.TransportError:
@@ -729,7 +754,7 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
         req = client.build_request(method, current, headers=headers)
         resp = await client.send(req, stream=True)
         if resp.status_code not in (301, 302, 303, 307, 308):
-            if current != url and resp.status_code in (200, 206):
+            if current != url and resp.status_code in (200, 206) and _not_the_file(resp, method) is None:
                 _remember_target(url, current)
             return resp
         location = resp.headers.get("location")
@@ -767,6 +792,12 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
             if stopped is not None and stopped():
                 await resp.aclose()     # lost the slot while this attempt was in flight
                 raise HTTPException(503, "The connection slot was needed by a recording or live stream")
+            dead = _not_the_file(resp, method)
+            if dead is not None:
+                await resp.aclose()
+                logger.warning(f"[VOD] provider has no file for {owner} ({dead}): "
+                               f"the title is listed but its file is gone")
+                raise HTTPException(404, "The provider has no file for this title")
             if resp.status_code in (200, 206):
                 return resp
             status = resp.status_code
@@ -890,6 +921,11 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
     try:
         resp = await _open(client, "HEAD", url, {"User-Agent": ua}, guard)
         try:
+            dead = _not_the_file(resp, "HEAD")
+            if dead is not None:
+                logger.warning(f"[VOD] provider has no file for {owner} ({dead}): "
+                               f"the title is listed but its file is gone")
+                return Response(status_code=404)
             passthrough = {k: v for k, v in resp.headers.items()
                            if k.lower() in ("content-length", "content-range", "accept-ranges", "content-type")}
             return Response(status_code=resp.status_code, headers=passthrough)
