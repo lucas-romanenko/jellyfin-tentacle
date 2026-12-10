@@ -153,6 +153,18 @@ class OtherClock(unittest.IsolatedAsyncioTestCase):
                                  connection(300, 800, then_drop=False, make=mux(OTHER, cc=5))])
         self.assertEqual(b"".join(mux()(n) for n in range(800)), body)
 
+    async def test_all_a_join_on_frames_drops_is_counted_as_skipped(self):
+        """The session report's "MB sent again by the provider skipped": a
+        join on frames drops most of the replay after the join, as it comes.
+        Every byte that came and did not go out is counted."""
+        import routers.livetv as livetv
+        conns = [connection(0, 400, make=mux()), connection(300, 800, then_drop=False, make=mux(OTHER, cc=5))]
+        body = await self._body(conns)
+        self.assertEqual(800 * 188, len(body))
+        last = livetv._recent_streams[-1]
+        self.assertEqual(1, last["replays_joined"])
+        self.assertEqual((400 + 500 - 800) * 188, last["replay_bytes_skipped"])
+
     async def test_the_offset_either_way_and_across_the_33_bit_wrap(self):
         for clock in (-OTHER, WRAP - 200 * FRAME, 95467 * 90000):
             body = await self._body([connection(0, 400, make=mux(WRAP - 100 * FRAME)),

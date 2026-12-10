@@ -563,22 +563,22 @@ class _ReplaySplicer:
         held, self._hold, self._proving = bytes(self._hold), None, False
         # The frame each PID had open when the last connection broke may be
         # torn: its copy here is dropped only if its ES bytes are the ones that went out.
-        self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"", "skipped": 0,
+        self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"",
                      "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
                               for pid, k in self._last_frame.items()},
                      "held": {}, "held_at": {}, "count": 0}
         self._last_frame.clear()
-        out = self._mapped(held)
-        skipped = self._map["skipped"]
         self.health["replays_joined"] += 1
-        self.health["replay_bytes_skipped"] += skipped
+        out = self._mapped(held)
         self.health["_covered_seconds"] = (self.health.get("_covered_seconds", 0.0)
                                            + self._outage + self._carried)
         self._carried = 0.0
         shift = self._off if self._off < _TS_WRAP // 2 else self._off - _TS_WRAP
+        # Most of the replay is still to come: its frames are dropped as they
+        # arrive (_mapped), and counted in replay_bytes_skipped then.
         logger.info(f"[LiveTV] Raw stream for channel {self.channel_id}: rejoined on its frames "
-                    f"(the same frames {shift / 90000:+.3f}s away on this connection's clock), "
-                    f"{skipped / 1e6:.1f} MB the provider sent again skipped")
+                    f"(the same frames {shift / 90000:+.3f}s away on this connection's clock); "
+                    f"the frames already sent are dropped as they come")
         return out
 
     def _mapped(self, piece: bytes) -> bytes:
@@ -613,7 +613,7 @@ class _ReplaySplicer:
             elif p[1] & 0x40:
                 keep[pid] = True
             if not keep.get(pid, True):
-                m["skipped"] += 188
+                self._skipped(188)
                 continue
             if off:
                 if start:
@@ -646,10 +646,15 @@ class _ReplaySplicer:
         if (not ended and sent_es is not None and len(held_es) == sent_es[1]
                 and hashlib.blake2b(held_es, digest_size=16).digest() == sent_es[0]):
             self._frames[key] = (True, self._frames.get(key, (False, None))[1])   # it went out whole after all
-            self._map["skipped"] += 188 * len(pkts)
+            self._skipped(188 * len(pkts))
             return
         for p in pkts:
             self._emit(p, pid, out)
+
+    def _skipped(self, n: int) -> None:
+        """Bytes of a replay joined on its frames dropped: counted as they go,
+        since most of them arrive after the join."""
+        self.health["replay_bytes_skipped"] += n
 
     def _emit(self, p: bytearray, pid: int, out: bytearray) -> None:
         if p[3] & 0x10 and pid in self._frame_pids:
