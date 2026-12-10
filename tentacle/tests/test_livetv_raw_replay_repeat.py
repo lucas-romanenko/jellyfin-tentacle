@@ -131,7 +131,8 @@ class Splice(unittest.IsolatedAsyncioTestCase):
         got = packets(await self._body([connection(0, 100), connection(150, 200),
                                         connection(90, 250, then_drop=False)]))
         self.assertEqual(set(range(250)), set(got), "content was lost")
-        self.assertEqual(list(range(90, 250)), got[-160:])
+        # #949: 90-99 and 150-199 went out whole; 100-149 never did.
+        self.assertEqual(list(range(100, 150)) + list(range(200, 250)), got[-100:])
 
     async def test_what_precedes_the_first_frame_of_a_replay_is_not_dropped_if_never_sent(self):
         """0-99 sent, a gap, 120-199 sent (it starts on a frame); the next
@@ -212,10 +213,11 @@ class Splice(unittest.IsolatedAsyncioTestCase):
         want = b"".join(mixed(n) for n in [*range(300), *range(295, 298), *range(300, 400)])
         self.assertEqual(want, body)
 
-    async def test_a_replay_larger_than_the_hold_is_sent_whole(self):
+    async def test_a_replay_larger_than_the_hold_is_joined_on_its_frames(self):
+        """Too large to hold up to the join point, but its frames went out (#949)."""
         with patch.object(livetv, "_SPLICE_HOLD_BYTES", 188 * 50):
             got = packets(await self._body([connection(0, 100), connection(30, 200, then_drop=False)]))
-        self.assertEqual(list(range(100)) + list(range(30, 200)), got)
+        self.assertEqual(list(range(200)), got)
 
     async def test_a_stream_without_frame_starts_is_sent_whole(self):
         def plain(n):

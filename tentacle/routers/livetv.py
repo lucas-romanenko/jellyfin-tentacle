@@ -268,6 +268,17 @@ _SPLICE_HOLD_BYTES = 32 * 1024 * 1024   # the most of a replay held: half a clie
 _SPLICE_HOLD_SECONDS = 30.0             # the longest the output pauses for one
 _SPLICE_DECIDE_PACKETS = 2048           # the first frame start must come within this
 _SPLICE_INDEX_MAX = 16384               # frame starts remembered (minutes of a channel)
+# #949: a re-dial the panel sends to another edge group replays the same
+# frames muxed again on that group's clock (PTS/DTS and PCR a constant offset
+# away, its own continuity counters), so no packet is byte-identical and the
+# join above never proves. Such a replay is joined on its frames instead: at
+# least _SPLICE_PROOF_FRAMES frame starts whose ES bytes were sent, all at one
+# offset. Then a frame sent whole is dropped, the rest goes out on the clock
+# already sent, its counters continued. Anything less goes out as it came.
+_SPLICE_PROOF_FRAMES = 8
+_SPLICE_PROOF_PACKETS = 4 * 2048        # the proof must come within this
+_SPLICE_FRAMES_MAX = 65536              # frames remembered for it (minutes of a channel)
+_TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
 
 def _ts_frame_start(pkt) -> bool:
@@ -280,6 +291,40 @@ def _ts_frame_start(pkt) -> bool:
     return (i + 13 <= 188 and pkt[i:i + 3] == b"\x00\x00\x01"
             and (0xC0 <= pkt[i + 3] <= 0xEF or pkt[i + 3] == 0xBD)
             and pkt[i + 6] & 0xC0 == 0x80 and bool(pkt[i + 7] & 0x80))
+
+
+def _ts_read(b, at: int) -> int:
+    return (((b[at] >> 1) & 7) << 30 | b[at + 1] << 22 | (b[at + 2] >> 1) << 15
+            | b[at + 3] << 7 | b[at + 4] >> 1)
+
+
+def _ts_write(b, at: int, v: int) -> None:
+    b[at] = (b[at] & 0xF0) | ((v >> 29) & 0x0E) | 1
+    b[at + 1], b[at + 2] = (v >> 22) & 0xFF, ((v >> 14) & 0xFE) | 1
+    b[at + 3], b[at + 4] = (v >> 7) & 0xFF, ((v << 1) & 0xFE) | 1
+
+
+def _frame_info(pkt):
+    """A frame start's PID, decode time (DTS, else PTS), the hash of the ES
+    bytes after its PES header (None when too few to tell frames apart) and
+    where the PES header begins; None when its timestamps don't fit the packet."""
+    i = 4 + (1 + pkt[4] if pkt[3] & 0x20 else 0)
+    at = i + 14 if pkt[i + 7] & 0x40 else i + 9
+    if at + 5 > 188:
+        return None
+    es = bytes(pkt[i + 9 + pkt[i + 8]:188])
+    return (((pkt[1] & 0x1F) << 8 | pkt[2]), _ts_read(pkt, at),
+            hash(es) if len(es) >= 16 else None, i)
+
+
+def _es_bytes(pkt) -> bytes:
+    """The ES bytes a packet carries (after its PES header when it has one)."""
+    if not pkt[3] & 0x10:
+        return b""
+    j = 4 + (1 + pkt[4] if pkt[3] & 0x20 else 0)
+    if pkt[1] & 0x40 and pkt[j:j + 3] == b"\x00\x00\x01" and j + 9 <= 188:
+        j += 9 + pkt[j + 8]
+    return bytes(pkt[j:188])
 
 
 class _ReplaySplicer:
@@ -297,7 +342,9 @@ class _ReplaySplicer:
     ends before the join point after all it held was proven so is dropped
     too (#609). Anything else (a first frame never sent: a real gap or no
     replay; a replay that differs, is too large or too slow; a break before
-    anything was proven) releases what was held."""
+    anything was proven) releases what was held -- or, when what was held
+    may be the same frames on another clock, first tries to join it on
+    those (#949, _prove)."""
 
     def __init__(self, channel_id: int, health: dict):
         self.channel_id, self.health = channel_id, health
@@ -309,18 +356,69 @@ class _ReplaySplicer:
         self._breaks = deque([0])       # where a connection not joined began in the output
         self._hold = None               # the re-dialled connection's bytes while it is judged
         self._carried = 0.0             # outages of replays dropped unjoined, until one joins (#609)
+        # #949: what a join on frames needs to know about what went out.
+        self._cc: dict = {}             # PID -> its last continuity counter sent
+        # (PID, decode time) -> (sent whole: the next frame on its PID went out after it, its ES hash)
+        self._frames: dict = {}
+        self._payloads: dict = {}       # (PID, hash of its ES bytes) -> [decode time or None: more than one, frames]
+        self._frame_order = deque()     # ((PID, time), (PID, hash)), oldest first
+        self._last_frame: dict = {}     # PID -> its frame sent last in this unbroken output
+        self._frame_pids: set = set()   # PIDs that carry frames (their counters are continued)
+        self._es: dict = {}             # PID -> [hash, length] of the ES bytes sent of its last frame (to tell a torn one)
+        self._map = None                # a joined connection's clock offset and per-PID state
+        self._proving = self._tried = False
 
     def sent(self, data: bytes) -> None:
         """Whole packets that went out, in order."""
         base, ring, size = self.sent_total, self._ring, len(self._ring)
         p = base // 188
+        cc, frames, payloads, last, es = self._cc, self._frames, self._payloads, self._last_frame, self._es
         for i in range(0, len(data) - 187, 188):
             key = data[i:i + 188]
             ring[p % size] = hash(key)
             p += 1
-            if data[i + 1] & 0x40 and _ts_frame_start(key):
+            pid = (key[1] & 0x1F) << 8 | key[2]
+            if key[3] & 0x10:
+                cc[pid] = key[3] & 0x0F
+            fs = data[i + 1] & 0x40 and _ts_frame_start(key)
+            info = fs and _frame_info(key)
+            if info:
                 self._index[key] = base + i
                 self._order.append((base + i, key))
+                pid, t, h, _ = info
+                self._frame_pids.add(pid)
+                prev = last.get(pid)
+                if prev in frames:
+                    frames[prev] = (True, frames[prev][1])
+                last[pid] = (pid, t)
+                first = _es_bytes(key)
+                es[pid] = [hashlib.blake2b(first, digest_size=16), len(first)]
+                frames[(pid, t)] = (False, h)
+                pk = (pid, h) if h is not None else None
+                if pk is not None:
+                    seen = payloads.get(pk)
+                    if seen is None:
+                        payloads[pk] = [t, 1]
+                    else:
+                        seen[1] += 1
+                        if seen[0] != t:
+                            seen[0] = None
+                self._frame_order.append(((pid, t), pk))
+            elif fs:                    # timestamps past the packet's end: #368's index only
+                self._index[key] = base + i
+                self._order.append((base + i, key))
+                es.pop(pid, None)       # its open frame can't be told any more
+            elif pid in es:
+                more = _es_bytes(key)
+                es[pid][0].update(more)
+                es[pid][1] += len(more)
+        while len(self._frame_order) > _SPLICE_FRAMES_MAX:
+            fk, pk = self._frame_order.popleft()
+            frames.pop(fk, None)
+            if pk is not None and pk in payloads:
+                payloads[pk][1] -= 1
+                if not payloads[pk][1]:
+                    del payloads[pk]
         self.sent_total += len(data)
         # Older than a hold could reach back to: never a join point again.
         floor = self.sent_total - _SPLICE_HOLD_BYTES
@@ -336,12 +434,19 @@ class _ReplaySplicer:
         self._hold, self._scan, self._first, self._join = bytearray(), 0, None, None
         self._checked = 0               # held packets found equal to the ones sent there
         self._since, self._outage = now, outage
+        self._map, self._proving, self._tried = None, False, False
 
     def feed(self, piece: bytes, now: float) -> bytes:
         """The connection's next bytes; returns what goes out now."""
+        if self._map is not None:
+            return self._mapped(piece)
         if self._hold is None:
             return piece
         self._hold += piece
+        if self._proving:
+            if now - self._since > _SPLICE_HOLD_SECONDS:
+                return self._release(f"no join point within {_SPLICE_HOLD_SECONDS:.0f}s")
+            return self._prove()
         hold = self._hold
         if hold[:1] != b"G":
             return self._release("not MPEG-TS")
@@ -355,19 +460,19 @@ class _ReplaySplicer:
             sent_at = self._index.get(bytes(hold[n:n + 188]))
             if self._first is None:
                 if sent_at is None:
-                    return self._release("it starts with a frame not sent before: a gap, or no replay")
+                    return self._release("it starts with a frame not sent before: a gap, or no replay", frames=True)
                 # What came before that frame (tables, the end of the previous
                 # frame) is dropped too: it must have gone out right before it,
                 # not be cut off by an earlier connection's start (and below,
                 # be the very packets sent there).
                 if any(sent_at - n < b <= sent_at for b in self._breaks):
-                    return self._release("what precedes its first frame was not sent")
+                    return self._release("what precedes its first frame was not sent", frames=True)
                 self._first = (n, sent_at)
                 self._join = n + self.sent_total - sent_at
                 if self._join > _SPLICE_HOLD_BYTES:
-                    return self._release(f"a replay of {self._join / 1e6:.0f} MB is too large to hold")
+                    return self._release(f"a replay of {self._join / 1e6:.0f} MB is too large to hold", frames=True)
             elif sent_at != self._first[1] + n - self._first[0]:
-                return self._release("its frames are not where they were sent")
+                return self._release("its frames are not where they were sent", frames=True)
         if self._join is not None:
             # Every packet dropped must be the one sent at that place (#520):
             # held packet k was output packet sent_total/188 - join/188 + k.
@@ -377,7 +482,7 @@ class _ReplaySplicer:
             upto = min(len(hold), self._join) // 188
             for k in range(self._checked, upto):
                 if hash(bytes(hold[k * 188:k * 188 + 188])) != ring[(at + k) % size]:
-                    return self._release("the bytes before the join point differ")
+                    return self._release("the bytes before the join point differ", frames=True)
             self._checked = upto
         if self._join is not None and len(hold) >= self._join:
             out = bytes(hold[self._join:])
@@ -398,9 +503,16 @@ class _ReplaySplicer:
         """The connection ended while it was being judged. A proven replay
         (first frame sent, every whole packet the one sent there) brought
         nothing new: dropped (#609). Anything else goes out."""
+        if self._map is not None:
+            # A frame still held to its end: sent, it may be one repeat.
+            out = bytearray()
+            for pid in list(self._map["held"]):
+                self._settle(pid, out, ended=True)
+            self._map = None
+            return bytes(out)
         if self._hold is None:
             return b""
-        if self._join is None or self._checked != len(self._hold) // 188:
+        if self._proving or self._join is None or self._checked != len(self._hold) // 188:
             return self._release("the connection ended before the join point")
         # Its torn last packet never goes out either: only whole packets do.
         skipped, self._hold = self._checked * 188, None
@@ -412,7 +524,157 @@ class _ReplaySplicer:
                     f"{skipped / 1e6:.1f} MB the provider sent again skipped")
         return b""
 
-    def _release(self, why: str) -> bytes:
+    def _prove(self) -> bytes:
+        """#949: is what is held frames already sent, muxed on another clock?
+        Each frame start whose ES bytes were sent gives the offset between the
+        two clocks; _SPLICE_PROOF_FRAMES of them at one offset join it, two
+        offsets or none in time release it as it came."""
+        hold = self._hold
+        while self._scan + 188 <= len(hold):
+            n = self._scan
+            self._scan += 188
+            pkt = hold[n:n + 188]
+            if not (pkt[1] & 0x40 and _ts_frame_start(pkt)):
+                continue
+            info = _frame_info(pkt)
+            if not info:
+                continue
+            pid, t, h, _ = info
+            seen = self._payloads.get((pid, h)) if h is not None else None
+            sent_t = seen[0] if seen else None
+            if sent_t is None:
+                self._unmatched += 1
+                if self._unmatched >= 2 * max(_SPLICE_PROOF_FRAMES, self._matches):
+                    return self._release(self._why)     # mostly new frames: a gap, not a replay
+                continue
+            off = (sent_t - t) % _TS_WRAP
+            if self._off is None:
+                self._off = off
+            elif off != self._off:
+                return self._release("its frames match ones sent at other offsets")
+            self._matches += 1
+            if self._matches >= _SPLICE_PROOF_FRAMES:
+                return self._join_frames()
+        if len(hold) >= _SPLICE_PROOF_PACKETS * 188:
+            return self._release(self._why)
+        return b""
+
+    def _join_frames(self) -> bytes:
+        held, self._hold, self._proving = bytes(self._hold), None, False
+        # The frame each PID had open when the last connection broke may be
+        # torn: its copy here is dropped only if its ES bytes are the ones that went out.
+        self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"",
+                     "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
+                              for pid, k in self._last_frame.items()},
+                     "held": {}, "held_at": {}, "count": 0}
+        self._last_frame.clear()
+        self.health["replays_joined"] += 1
+        out = self._mapped(held)
+        self.health["_covered_seconds"] = (self.health.get("_covered_seconds", 0.0)
+                                           + self._outage + self._carried)
+        self._carried = 0.0
+        shift = self._off if self._off < _TS_WRAP // 2 else self._off - _TS_WRAP
+        # Most of the replay is still to come: its frames are dropped as they
+        # arrive (_mapped), and counted in replay_bytes_skipped then.
+        logger.info(f"[LiveTV] Raw stream for channel {self.channel_id}: rejoined on its frames "
+                    f"(the same frames {shift / 90000:+.3f}s away on this connection's clock); "
+                    f"the frames already sent are dropped as they come")
+        return out
+
+    def _mapped(self, piece: bytes) -> bytes:
+        """A connection joined on its frames: frames sent whole are dropped,
+        the rest goes out on the clock already sent, its counters continued."""
+        m = self._map
+        data = m["rest"] + piece
+        whole = len(data) - len(data) % 188
+        m["rest"] = data[whole:]
+        off, keep, held, opened = m["off"], m["keep"], m["held"], m["open"]
+        out = bytearray()
+        for n in range(0, whole, 188):
+            p = bytearray(data[n:n + 188])
+            if p[0] != 0x47:
+                out += p
+                continue
+            pid = (p[1] & 0x1F) << 8 | p[2]
+            if p[1] & 0x40 and pid in held:
+                self._settle(pid, out)
+            start = p[1] & 0x40 and _ts_frame_start(p) and _frame_info(p)
+            if start:
+                _, t, h, i = start
+                key = (pid, (t + off) % _TS_WRAP)
+                # Dropped only if this very frame went out whole: same time
+                # and same ES bytes (a clock that steps back later must not
+                # make new frames look sent).
+                went_whole, sent_h = self._frames.get(key, (False, None))
+                keep[pid] = not (went_whole and h is not None and h == sent_h)
+                if opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
+                    held[pid] = []      # the frame that may be torn: held to its end
+                    m["held_at"][pid] = m["count"]
+            elif p[1] & 0x40:
+                keep[pid] = True
+            if not keep.get(pid, True):
+                self._skipped(188)
+                continue
+            if off:
+                if start:
+                    _ts_write(p, i + 9, (_ts_read(p, i + 9) + off) % _TS_WRAP)
+                    if p[i + 7] & 0x40:
+                        _ts_write(p, i + 14, (_ts_read(p, i + 14) + off) % _TS_WRAP)
+                if p[3] & 0x20 and p[4] >= 7 and p[5] & 0x10:
+                    base = (p[6] << 25 | p[7] << 17 | p[8] << 9 | p[9] << 1 | p[10] >> 7)
+                    base = (base + off) % _TS_WRAP
+                    p[6], p[7], p[8], p[9] = base >> 25, (base >> 17) & 0xFF, (base >> 9) & 0xFF, (base >> 1) & 0xFF
+                    p[10] = (p[10] & 0x7F) | ((base & 1) << 7)
+            m["count"] += 1
+            if pid in held:
+                held[pid].append(p)
+            else:
+                self._emit(p, pid, out)
+            if m["held_at"]:
+                for other in [q for q, at in m["held_at"].items() if m["count"] - at > _SPLICE_PROOF_PACKETS]:
+                    self._settle(other, out, ended=True)    # its PID went quiet: out as it is
+        return bytes(out)
+
+    def _settle(self, pid: int, out: bytearray, ended: bool = False) -> None:
+        """The frame that may have been torn is complete here: dropped if its
+        ES bytes are the ones that went out of it (it was sent whole), else
+        sent again whole (a repeat of one frame, never a loss)."""
+        pkts = self._map["held"].pop(pid)
+        self._map["held_at"].pop(pid, None)
+        key, sent_es = self._map["open"].pop(pid)
+        held_es = b"".join(_es_bytes(p) for p in pkts)
+        if (not ended and sent_es is not None and len(held_es) == sent_es[1]
+                and hashlib.blake2b(held_es, digest_size=16).digest() == sent_es[0]):
+            self._frames[key] = (True, self._frames.get(key, (False, None))[1])   # it went out whole after all
+            self._skipped(188 * len(pkts))
+            return
+        for p in pkts:
+            self._emit(p, pid, out)
+
+    def _skipped(self, n: int) -> None:
+        """Bytes of a replay joined on its frames dropped: counted as they go,
+        since most of them arrive after the join."""
+        self.health["replay_bytes_skipped"] += n
+
+    def _emit(self, p: bytearray, pid: int, out: bytearray) -> None:
+        if p[3] & 0x10 and pid in self._frame_pids:
+            ccs = self._map["cc"]
+            cc = ccs.get(pid)
+            if cc is None:
+                last = self._cc.get(pid)
+                cc = (last + 1) & 0x0F if last is not None else p[3] & 0x0F
+            p[3] = (p[3] & 0xF0) | cc
+            ccs[pid] = (cc + 1) & 0x0F
+        out += p
+
+    def _release(self, why: str, frames: bool = False) -> bytes:
+        if frames and not self._tried:
+            # #949: maybe the same frames on another clock.
+            self._tried, self._proving, self._why = True, True, why
+            self._scan, self._off, self._matches, self._unmatched = 0, None, 0, 0
+            return self._prove()
+        self._proving = False
+        self._last_frame.clear()        # the frame each PID had open may be torn
         out, self._hold = bytes(self._hold), None
         self._carried = 0.0             # the waits before it were not covered
         self._breaks.append(self.sent_total)
