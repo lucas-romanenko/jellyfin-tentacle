@@ -835,7 +835,9 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   ints), applied only when it beats the timing as it came by 8 points AND
   stands 6 standard deviations above all other shifts (a matching subtitle
   measured 12, a wrong one 1.6). "Get another" remembers the wrong one.
-- **The player** (plugin): menus show only the person's languages; picking a
+- **The player** (plugin): menus show only the person's languages (once they
+  or the household chose some; a title with none of them keeps its tracks,
+  #1017); picking a
   track Tentacle hasn't read yet makes Jellyfin's extraction ask Tentacle
   (first in line, waits up to 20 min) and Jellyfin Web shows "Getting the
   subtitles ready (34%) — about 3 minutes left" until it appears (plugin.md).
