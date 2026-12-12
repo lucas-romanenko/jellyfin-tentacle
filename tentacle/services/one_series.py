@@ -426,7 +426,7 @@ def _save_user_data(db, jf, row, vod_item, arr_item, moved_rel: list, downloaded
     entries for services.duplicates.apply_pending_user_data. Raises when
     Jellyfin can't be read: then nothing is moved."""
     from services.duplicates import (_episodes, _path, _user_data, _has_user_data, merged_user_data,
-                                     _USER_DATA_FIELDS, _JF_TIMEOUT)
+                                     _USER_DATA_FIELDS, _JF_TIMEOUT, playlist_places)
     if arr_item is None:
         return []
     users = jf.get_user_ids()
@@ -477,6 +477,11 @@ def _save_user_data(db, jf, row, vod_item, arr_item, moved_rel: list, downloaded
             r = jf.session.post(f"{jf.url}/UserItems/{vod_item['Id']}/UserData", params={"userId": user_id},
                                 json=change, timeout=_JF_TIMEOUT)
             r.raise_for_status()
+    for item_id, places in playlist_places(jf, users, list(new_path)).items():
+        removed, kept = new_path[item_id]
+        entry = pending.setdefault((removed, kept), {"removed_path": removed, "kept_path": kept,
+                                                     "users": {}, "saved_at": now})
+        entry["playlists"] = entry.get("playlists", []) + places
     return list(pending.values())
 
 
@@ -729,7 +734,8 @@ def _one_folder_per_season(db, row, vod_dir: Path, stats) -> dict:
     jf = _jellyfin(db)
     saved, root, vod_item = {}, None, None
     if jf is not None:
-        from services.duplicates import _episodes, _path, _user_data, _has_user_data, _USER_DATA_FIELDS
+        from services.duplicates import (_episodes, _path, _user_data, _has_user_data, _USER_DATA_FIELDS,
+                                         playlist_places)
         try:
             vod_item, _ = _show_items(jf, row.tmdb_id, _base(row.strm_path), "")
             if vod_item is None:   # users' data couldn't be kept: once Jellyfin has the show
@@ -744,17 +750,17 @@ def _one_folder_per_season(db, row, vod_dir: Path, stats) -> dict:
             if users is None:
                 raise RuntimeError("could not list Jellyfin's users")
             moving = tuple(f"{root}/{d.name}/" for d in seconds)
-            for e in _episodes(jf, vod_item["Id"]):
+            movers = [e for e in _episodes(jf, vod_item["Id"]) if _path(e).startswith(moving)]
+            places = playlist_places(jf, users, [e["Id"] for e in movers])
+            for e in movers:
                 p = _path(e)
-                if not p.startswith(moving):
-                    continue
                 data = {}
                 for u in users:
                     d = _user_data(jf, u, e["Id"])
                     if _has_user_data(d):
                         data[u] = {k: d[k] for k in _USER_DATA_FIELDS if d.get(k)}
-                if data:
-                    saved[p] = data
+                if data or places.get(e["Id"]):
+                    saved[p] = (data, places.get(e["Id"]) or [])
         except Exception as e:
             stats["blocked"].append(f"{row.title}: Jellyfin couldn't be read to keep watched state ({e}); "
                                     f"its season folders are made one later")
@@ -769,11 +775,12 @@ def _one_folder_per_season(db, row, vod_dir: Path, stats) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     pending = []
     for old, new in merged["moved"]:
-        data = saved.get(jf_path(old))
-        if not data:
+        if jf_path(old) not in saved:
             continue
+        data, places = saved[jf_path(old)]
         kept = parked_to.get(str(parked_path(new)), new)
-        pending.append({"removed_path": jf_path(old), "kept_path": jf_path(kept), "users": data, "saved_at": now})
+        pending.append({"removed_path": jf_path(old), "kept_path": jf_path(kept), "users": data,
+                        "playlists": places, "saved_at": now})
     if pending:
         _record(db, row, [{"source": "sonarr", "path": row.sonarr_path},
                           {"source": row.source, "path": row.strm_path}],
@@ -791,7 +798,7 @@ def _carry_parked(db, row, parked: list) -> None:
     if jf is None:
         return
     from services.duplicates import (_episodes, _path, _user_data, _has_user_data, _USER_DATA_FIELDS,
-                                     start_pending_user_data_worker)
+                                     playlist_places, start_pending_user_data_worker)
     try:
         vod_item, _ = _show_items(jf, row.tmdb_id, _base(row.strm_path), "")
         if vod_item is None:
@@ -802,6 +809,9 @@ def _carry_parked(db, row, parked: list) -> None:
         users = jf.get_user_ids() or []
         now = datetime.now(timezone.utc).isoformat()
         pending = []
+        leaving = [by_path.get(f"{root}/{p.with_name(p.name[:-len(PARKED_SUFFIX)]).relative_to(local).as_posix()}")
+                   for p, _ in parked]
+        places = playlist_places(jf, users, [i["Id"] for i in leaving if i])
         for parked_file, download in parked:
             strm = parked_file.with_name(parked_file.name[:-len(PARKED_SUFFIX)])
             removed = f"{root}/{strm.relative_to(local).as_posix()}"
@@ -814,8 +824,9 @@ def _carry_parked(db, row, parked: list) -> None:
                 d = _user_data(jf, u, item["Id"])
                 if _has_user_data(d):
                     saved[u] = {k: d[k] for k in _USER_DATA_FIELDS if d.get(k)}
-            if saved:
-                pending.append({"removed_path": removed, "kept_path": kept, "users": saved, "saved_at": now})
+            if saved or places.get(item["Id"]):
+                pending.append({"removed_path": removed, "kept_path": kept, "users": saved,
+                                "playlists": places.get(item["Id"]) or [], "saved_at": now})
         if pending:
             _record(db, row, [{"source": "sonarr", "path": row.sonarr_path},
                               {"source": row.source, "path": row.strm_path}],

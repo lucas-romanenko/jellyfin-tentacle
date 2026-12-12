@@ -28,6 +28,10 @@ time (`_worker`):
   title an attempt; the worker waits RETRY_WAIT_S before the next title.
   A title that failed is read again when someone plays it after
   FAILED_RETRY_AFTER.
+- What's kept for a title Jellyfin no longer knows (an id changed by a
+  merged season folder or a parked stream, a title deleted or added again)
+  goes: its rows and fingerprints, when its job finds out and in a weekly
+  sweep (`prune`, #1016).
 - The plugin publishes them as Jellyfin media segments
   (`/Tentacle/Segments/Refresh` → its IMediaSegmentProvider reads
   `/api/segments/{item}`), so Jellyfin Web, the phone apps and the TV app
@@ -65,6 +69,8 @@ RETRY_WAIT_S = 120               # after a title that wasn't read, before the ne
 FAILED_RETRY_AFTER = timedelta(days=1)
 _BUSY = re.compile(r"\b503\b|Service Unavailable", re.I)
 READ_TIMEOUT_SECONDS = 3600
+PRUNE_BATCH = 100                # ids per Jellyfin question in the weekly sweep
+PRUNE_ALL_GUARD = 20             # Jellyfin knowing none of at least this many ids: another Jellyfin, prune nothing
 MAX_TRACKS = 3                   # audio tracks fingerprinted when no language tag says which one (#1006)
 # Video black is luma 16; 20 leaves room for compression noise. 32 counted a
 # night scene (luma ~24) as black: it became the end credits (#1006).
@@ -341,6 +347,85 @@ def work_out_season_alone(season_id: str) -> list:
         db.close()
 
 
+class _Gone(Exception):
+    """Jellyfin doesn't know the title any more."""
+
+
+def forget(db, item_ids) -> int:
+    """Everything kept for these Jellyfin items: their segments, read jobs and
+    fingerprint files (#1016). Returns how many items had something."""
+    ids = sorted(set(item_ids))
+    had = set()
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        had |= {r[0] for r in db.query(MediaSegment.jellyfin_item_id).filter(MediaSegment.jellyfin_item_id.in_(chunk))}
+        had |= {r[0] for r in db.query(SegmentJob.jellyfin_item_id).filter(SegmentJob.jellyfin_item_id.in_(chunk))}
+        db.query(MediaSegment).filter(MediaSegment.jellyfin_item_id.in_(chunk)).delete(synchronize_session=False)
+        db.query(SegmentJob).filter(SegmentJob.jellyfin_item_id.in_(chunk)).delete(synchronize_session=False)
+    db.commit()
+    for item_id in ids:
+        if not re.fullmatch(r"[0-9a-fA-F-]+", item_id):
+            continue                               # never a pattern of anyone else's files
+        for f in _dir().glob(f"{item_id}.*"):
+            f.unlink(missing_ok=True)
+            had.add(item_id)
+    return len(had)
+
+
+def _known_ids(db, ids: list) -> set:
+    """Which of these ids Jellyfin has; raises when it doesn't answer."""
+    import requests
+    from services.subtitles import _jellyfin
+    url, key = _jellyfin(db)
+    out = set()
+    for i in range(0, len(ids), PRUNE_BATCH):
+        r = requests.get(f"{url}/Items", params={"Ids": ",".join(ids[i:i + PRUNE_BATCH]), "EnableImages": "false",
+                                                 "EnableUserData": "false"},
+                         headers={"X-Emby-Token": key}, timeout=30)
+        r.raise_for_status()
+        out |= {(it.get("Id") or "").replace("-", "") for it in r.json().get("Items") or []}
+    return out
+
+
+def prune(db) -> int:
+    """The weekly sweep: forget every item Jellyfin doesn't know. Jellyfin not
+    set up or not answering, or knowing none of many (pointed at another
+    Jellyfin): nothing goes. Returns how many items were forgotten."""
+    from services.subtitles import _jellyfin
+    if not all(_jellyfin(db)):
+        return 0
+    ids = {r[0] for r in db.query(SegmentJob.jellyfin_item_id)} | {r[0] for r in db.query(MediaSegment.jellyfin_item_id)}
+    if _dir().is_dir():
+        ids |= {f.name.split(".")[0] for f in _dir().iterdir() if f.is_file()}
+    ids = sorted(i for i in ids if i and re.fullmatch(r"[0-9a-fA-F]{32}", i))
+    if not ids:
+        return 0
+    try:
+        known = _known_ids(db, ids)
+    except Exception as e:
+        logger.info(f"[Skip] sweep skipped: Jellyfin didn't answer ({type(e).__name__})")
+        return 0
+    gone = [i for i in ids if i.replace("-", "") not in known]
+    if not known and len(ids) >= PRUNE_ALL_GUARD:
+        logger.warning(f"[Skip] sweep skipped: Jellyfin knows none of {len(ids)} items (another Jellyfin?)")
+        return 0
+    n = forget(db, gone) if gone else 0
+    if n:
+        logger.info(f"[Skip] forgot {n} item(s) Jellyfin no longer has")
+    return n
+
+
+def prune_job() -> None:
+    """The scheduler's entry (its own session)."""
+    db = SessionLocal()
+    try:
+        prune(db)
+    except Exception as e:
+        logger.warning(f"[Skip] sweep failed: {e}")
+    finally:
+        db.close()
+
+
 async def run_job(job_id: int) -> list:
     """Read one title's ends; returns the items whose segments changed."""
     from services import subtitles as S
@@ -354,7 +439,9 @@ async def run_job(job_id: int) -> list:
         try:
             items = await asyncio.to_thread(S.jellyfin_items, db, [me])
             if not items:
-                raise RuntimeError("Jellyfin doesn't know this title any more")
+                if not all(S._jellyfin(db)):
+                    raise RuntimeError("Jellyfin isn't set up")
+                raise _Gone()
             item = items[0]
             media = S.local_path(item.get("Path") or "")
             if media is None:
@@ -400,6 +487,12 @@ async def run_job(job_id: int) -> list:
                      for r in db.query(MediaSegment).filter(MediaSegment.jellyfin_item_id == me).all()}
             logger.info(f"[Skip] {job.name or me}: " + (", ".join(f"{k} {a:.0f}-{b:.0f} s ({s})" for k, (a, b, s) in found.items())
                                                        or "nothing found yet (needs another episode to compare)"))
+        except _Gone:
+            db.rollback()
+            label = job.name or me
+            n = forget(db, [me])
+            logger.info(f"[Skip] {label}: Jellyfin doesn't know this title any more; "
+                        f"{'its times and fingerprints are removed' if n else 'nothing kept for it'}")
         except Exception as e:
             job.error = (str(e) or type(e).__name__)[:300]
             if _BUSY.search(job.error):

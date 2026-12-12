@@ -441,6 +441,7 @@ def carry_user_data(db, dup, record, keep: str) -> int:
     jf = JellyfinService(url, key)
     writes = 0
     saved = {}  # item id -> {user id: data}
+    places = {}  # item id -> its places in people's playlists (playlist_places)
     try:
         pairs, orphans, merged = _copy_pairs(jf, dup, record, keep)
         if not pairs and not orphans and not merged:
@@ -448,6 +449,8 @@ def carry_user_data(db, dup, record, keep: str) -> int:
         users = jf.get_user_ids()
         if users is None:
             raise RuntimeError("could not list Jellyfin's users")
+        if merged:
+            places = playlist_places(jf, users, [item_id for item_id, _, _ in merged])
         for user_id in users:
             if any(_has_user_data(_user_data(jf, user_id, i)) for i in orphans):
                 raise UserDataCarryError(
@@ -480,8 +483,9 @@ def carry_user_data(db, dup, record, keep: str) -> int:
     if writes:
         logger.info(f"Duplicate tmdb:{dup.tmdb_id}: carried {writes} user-data record(s) over to the kept copy")
     now = datetime.now(timezone.utc).isoformat()
-    pending = [{"removed_path": removed_path, "kept_path": kept_path, "users": saved[item_id], "saved_at": now}
-               for item_id, removed_path, kept_path in merged if saved.get(item_id)]
+    pending = [{"removed_path": removed_path, "kept_path": kept_path, "users": saved.get(item_id) or {},
+                "playlists": places.get(item_id) or [], "saved_at": now}
+               for item_id, removed_path, kept_path in merged if saved.get(item_id) or places.get(item_id)]
     if pending:
         # Committed now, before anything is deleted: once the copy is gone this
         # is the only record of it, and a failure after the delete (log commit,
@@ -495,6 +499,100 @@ def carry_user_data(db, dup, record, keep: str) -> int:
                     f"{sum(len(p['users']) for p in pending)} user(s)' watched state for the kept copy's "
                     f"new Jellyfin item")
     return writes
+
+
+def _paged(jf, path: str, params: dict) -> Optional[list]:
+    """Every row of a Jellyfin listing, or None when it can't be read."""
+    rows, start = [], 0
+    while True:
+        r = jf.session.get(f"{jf.url}{path}", params={**params, "StartIndex": start, "Limit": 1000},
+                           timeout=_JF_TIMEOUT)
+        if r.status_code >= 400:
+            return None
+        body = r.json() or {}
+        page = body.get("Items") or []
+        rows += page
+        start += len(page)
+        if not page or start >= (body.get("TotalRecordCount") or 0):
+            return rows
+
+
+def playlist_places(jf, users, item_ids) -> dict:
+    """Where these items sit in people's own playlists, before their files
+    move and Jellyfin gives them new ids (#1016): {item id: [{"playlist",
+    "users" (who can see it, to add as), "index"}]}. Tentacle's own playlists
+    are left out: its refresh rebuilds them. Best effort: a playlist that
+    can't be read is skipped, so a move never waits on this."""
+    from services.jellyfin import is_tentacle_playlist
+    want, out, seen = set(item_ids), {}, {}
+    if not want:
+        return out
+    for user_id in users:
+        try:
+            lists = _paged(jf, "/Items", {"IncludeItemTypes": "Playlist", "Recursive": "true", "UserId": user_id,
+                                          "Fields": "ProviderIds,ChildCount", "EnableUserData": "false"}) or []
+            for pl in lists:
+                pid = pl.get("Id")
+                if not pid or is_tentacle_playlist(pl) or pl.get("ChildCount") == 0:
+                    continue
+                if pid in seen:                    # shared with this user too: one more who may add to it
+                    for place in seen[pid]:
+                        place["users"].append(user_id)
+                    continue
+                entries = _paged(jf, f"/Playlists/{pid}/Items", {"UserId": user_id, "EnableUserData": "false",
+                                                                 "EnableImages": "false"})
+                if entries is None:
+                    continue
+                seen[pid] = []
+                for index, e in enumerate(entries):
+                    if e.get("Id") in want:
+                        place = {"playlist": pid, "users": [user_id], "index": index}
+                        out.setdefault(e["Id"], []).append(place)
+                        seen[pid].append(place)
+        except Exception as e:
+            logger.info(f"Playlists of user {user_id} not read before a move: {e}")
+    return out
+
+
+def put_in_playlists(jf, item_id: str, places: list) -> list:
+    """Add the item to each saved playlist place (where the old item was),
+    once; returns the places still to do (the playlist couldn't be read or
+    written yet). A playlist deleted meanwhile is done."""
+    left = []
+    for place in places:
+        pid, done = place["playlist"], False
+        for user_id in place.get("users") or []:
+            entries = _paged(jf, f"/Playlists/{pid}/Items", {"UserId": user_id, "EnableUserData": "false",
+                                                             "EnableImages": "false"})
+            if entries is None:
+                continue
+            if any(e.get("Id") == item_id for e in entries):
+                done = True
+                break
+            r = jf.session.post(f"{jf.url}/Playlists/{pid}/Items", params={"Ids": item_id, "UserId": user_id},
+                                timeout=_JF_TIMEOUT)
+            if r.status_code == 404:
+                done = True                        # the playlist is gone
+                break
+            if r.status_code >= 400:
+                continue                           # this user may not change it: the next one
+            done = True
+            index = place.get("index")
+            if index is None or index >= len(entries):
+                break                              # it was last: it is last again
+            after = _paged(jf, f"/Playlists/{pid}/Items", {"UserId": user_id, "EnableUserData": "false",
+                                                           "EnableImages": "false"}) or []
+            entry = next((e.get("PlaylistItemId") for e in after if e.get("Id") == item_id), None)
+            if entry:                               # its place back; the plugin moves as the owner (jellyfin.move_playlist_item)
+                try:
+                    jf.session.post(f"{jf.url}/Tentacle/Playlists/{pid}/Items/{entry}/Move/{index}",
+                                    params={"userId": user_id}, timeout=_JF_TIMEOUT)
+                except Exception as e:
+                    logger.info(f"Playlist {pid}: moved item not put back in its place: {e}")
+            break
+        if not done:
+            left.append(place)
+    return left
 
 
 _USER_DATA_FIELDS = ("Played", "PlayCount", "IsFavorite", "PlaybackPositionTicks", "LastPlayedDate")
@@ -552,6 +650,7 @@ def apply_pending_user_data(db) -> int:
             waiting += len(dup.pending_user_data)
             continue
         for entry in dup.pending_user_data:
+            entry = dict(entry)            # a copy: the JSON column sees the change on assignment
             target = next((i["Id"] for i in items if _path(i) == entry["kept_path"]), None)
             if target is None:
                 if entry.get("saved_at", "") < cutoff:
@@ -562,16 +661,25 @@ def apply_pending_user_data(db) -> int:
                 continue
             try:
                 writes = 0
-                for user_id, data in entry["users"].items():
+                for user_id, data in (entry.get("users") or {}).items():
                     change = merged_user_data(data, _user_data(jf, user_id, target))
                     if change:
                         r = jf.session.post(f"{jf.url}/UserItems/{target}/UserData", params={"userId": user_id},
                                             json=change, timeout=_JF_TIMEOUT)
                         r.raise_for_status()
                         writes += 1
-                logger.info(f"Duplicate tmdb:{dup.tmdb_id}: carried {writes} saved user-data record(s) over "
-                            f"to the kept copy's new item")
-            except Exception as e:  # the merge is monotonic: retrying it is safe
+                if writes:
+                    logger.info(f"Duplicate tmdb:{dup.tmdb_id}: carried {writes} saved user-data record(s) over "
+                                f"to the kept copy's new item")
+                if entry.get("playlists"):
+                    places = entry["playlists"]
+                    entry["playlists"] = put_in_playlists(jf, target, places)
+                    if len(entry["playlists"]) < len(places):
+                        logger.info(f"Duplicate tmdb:{dup.tmdb_id}: the kept copy's new item put back in "
+                                    f"{len(places) - len(entry['playlists'])} playlist(s)")
+                    if entry["playlists"] and entry.get("saved_at", "") >= cutoff:
+                        left.append(entry)         # a playlist not readable yet: next time
+            except Exception as e:  # the merge is monotonic, the playlist add checks first: retrying is safe
                 logger.warning(f"Duplicate tmdb:{dup.tmdb_id}: could not write the saved watched state: {e}")
                 left.append(entry)
         dup.pending_user_data = left or None

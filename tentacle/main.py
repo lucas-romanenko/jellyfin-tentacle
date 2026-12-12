@@ -973,6 +973,10 @@ def setup_scheduler(db):
     from services import subtitles as _subs
     scheduler.add_job(_subs.queue_added_job, IntervalTrigger(minutes=30), id="subtitles_added",
                       replace_existing=True, max_instances=1, coalesce=True)
+    # Skip intro: rows and fingerprints of items Jellyfin no longer has (services/segments.prune, #1016)
+    from services import segments as _seg
+    scheduler.add_job(_seg.prune_job, IntervalTrigger(days=7, start_date=datetime.now() + timedelta(hours=1)),
+                      id="segments_prune", replace_existing=True, max_instances=1, coalesce=True)
     from services import offline_convert as _offline_convert
     scheduler.add_job(_offline_convert.sweep_left_files, IntervalTrigger(minutes=_offline_convert.SWEEP_MINUTES,
                                                                          start_date=datetime.now() + timedelta(seconds=600)),
