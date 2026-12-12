@@ -255,7 +255,7 @@ class RecheckKnownBadIsPolite(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _check(self, db, media_type, kind, stream_id, url, provider):
+    def _check(self, db, media_type, kind, stream_id, url, provider, **kw):
         self.checked.append(stream_id)
         return None
 
@@ -273,7 +273,7 @@ class RecheckKnownBadIsPolite(unittest.TestCase):
         self.assertEqual([], self.checked)
 
     def test_stops_when_the_provider_goes_over_its_limit_during_the_run(self):
-        def check(db, media_type, kind, stream_id, url, provider):
+        def check(db, media_type, kind, stream_id, url, provider, **kw):
             self.checked.append(stream_id)
             self.sh._note_provider_busy()                    # this probe got a 509
             return None
