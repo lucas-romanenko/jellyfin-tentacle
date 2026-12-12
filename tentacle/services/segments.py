@@ -56,6 +56,11 @@ WATCHING, SEASON = 1, 2
 MAX_ATTEMPTS = 3
 NEAREST = 6                      # episodes each one is compared with
 AGREE_S = 3.0                    # two stretches whose edges are this close are the same one
+# An intro longer than this share of the episode, or one running into its
+# credits, is episodes that sound alike throughout (shorts under ~2 min,
+# whose fingerprinted opening is nearly all of them; a silent track): no
+# intro to tell, or Skip intro skips the episode (#1014).
+INTRO_SHARE_MAX = 0.5
 RETRY_WAIT_S = 120               # after a title that wasn't read, before the next one
 FAILED_RETRY_AFTER = timedelta(days=1)
 _BUSY = re.compile(r"\b503\b|Service Unavailable", re.I)
@@ -261,6 +266,14 @@ def _save(db, item_id: str, kind: str, span: Optional[tuple], source: str) -> bo
     return True
 
 
+def _drop(db, item_id: str, kind: str, source: str) -> bool:
+    """Take back a segment found by `source` (never the file's own chapter marks); True when one went."""
+    n = db.query(MediaSegment).filter(MediaSegment.jellyfin_item_id == item_id, MediaSegment.kind == kind,
+                                      MediaSegment.source == source).delete()
+    db.commit()
+    return n > 0
+
+
 def _vote(found: list) -> Optional[tuple]:
     """The stretch the most other episodes share: found [(other episode, (start, end))];
     among stretches as many share, the longest."""
@@ -305,7 +318,11 @@ def work_out_season(db, season_id: str) -> list:
             credits += [(other, span) for span in _best_pair(
                 tails[me], tails[other], lambda a, b: D.all_credits_between(a, float(j.tail_start_s or 0), b))]
         intro, cred = _vote(intros), _vote(credits)
+        duration = float(j.duration_s or 0)
         ch = False
+        if intro and ((cred and intro[1] > cred[0]) or (duration and intro[1] - intro[0] > duration * INTRO_SHARE_MAX)):
+            intro = None
+            ch |= _drop(db, me, "intro", "audio")      # one saved before this check (#1014)
         if intro:
             ch |= _save(db, me, "intro", intro, "audio")
         if cred:
