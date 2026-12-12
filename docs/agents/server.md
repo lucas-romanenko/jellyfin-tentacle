@@ -884,7 +884,10 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   roughly half of a 12-min film, a quarter or less of an episode. ffmpeg's
   seek opens the new range before it closes the old: the relay closes the
   older background read of the same title first (`_Download.superseded`),
-  so one provider connection. Fingerprints stay in `/data/cache/fingerprints`.
+  so one provider connection. Fingerprints stay in `/data/cache/fingerprints`;
+  an item Jellyfin no longer knows loses its rows and files when its job finds
+  out and in a weekly sweep (`prune`, guarded: Jellyfin not answering, or
+  knowing none of 20+ ids, deletes nothing; #1016).
 - **Season** (`work_out_season`, after each read, in a thread with its own
   session: on the event loop a 50-episode season held Tentacle 35 s, #998):
   each episode against its 6 nearest. Every pair gives one candidate per

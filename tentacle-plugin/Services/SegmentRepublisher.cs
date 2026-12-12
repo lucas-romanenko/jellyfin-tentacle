@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaSegments;
@@ -39,9 +38,9 @@ public sealed class SegmentRepublisher : IHostedService
         _logger = logger;
     }
 
-    /// <summary>An update that may have pruned the item's segments: an episode or film, real, MetadataImport.</summary>
+    /// <summary>An update that may have pruned the item's segments: an episode (the only kind Tentacle has segments for), real, MetadataImport.</summary>
     public static bool MayHaveLostSegments(BaseItem? item, ItemUpdateType reason)
-        => item is Episode or Movie
+        => item is Episode
            && !item.IsVirtualItem
            && !string.IsNullOrEmpty(item.Path)
            && reason.HasFlag(ItemUpdateType.MetadataImport);

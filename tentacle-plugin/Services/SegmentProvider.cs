@@ -2,7 +2,6 @@ using System.Net.Http;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Model;
@@ -26,6 +25,12 @@ public sealed class SegmentProvider : IMediaSegmentProvider
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly ILogger<SegmentProvider> _logger;
 
+    // Reads that failed since the last one that worked: Jellyfin's "Extract
+    // media segments" task asks for every episode, so Tentacle down would be
+    // one log line per episode (#1016). The first miss is logged, then one
+    // line when Tentacle answers again.
+    private static int _misses;
+
     public SegmentProvider(ILogger<SegmentProvider> logger)
     {
         _logger = logger;
@@ -34,8 +39,10 @@ public sealed class SegmentProvider : IMediaSegmentProvider
     /// <inheritdoc />
     public string Name => "Tentacle";
 
-    /// <inheritdoc />
-    public ValueTask<bool> Supports(BaseItem item) => ValueTask.FromResult(item is Episode or Movie);
+    /// <summary>Episodes only: Tentacle looks for intros and credits in episodes,
+    /// never in films (services/segments.py on_play), so asking for every film
+    /// is a wasted call each (#1016).</summary>
+    public ValueTask<bool> Supports(BaseItem item) => ValueTask.FromResult(item is Episode);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(MediaSegmentGenerationRequest request, CancellationToken cancellationToken)
@@ -49,11 +56,21 @@ public sealed class SegmentProvider : IMediaSegmentProvider
         try
         {
             var body = await Client.GetStringAsync($"{baseUrl}/api/segments/{request.ItemId:N}", cancellationToken).ConfigureAwait(false);
+            var missed = Interlocked.Exchange(ref _misses, 0);
+            if (missed > 0)
+            {
+                _logger.LogInformation("[Tentacle] Skip intro/credits times read from Tentacle again ({Missed} item(s) missed meanwhile)", missed);
+            }
+
             return Parse(request.ItemId, body);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogInformation("[Tentacle] Skip intro/credits times for {Item} not read from Tentacle: {Error}", request.ItemId, ex.Message);
+            if (Interlocked.Increment(ref _misses) == 1)
+            {
+                _logger.LogInformation("[Tentacle] Skip intro/credits times for {Item} not read from Tentacle: {Error} (further misses are counted, not logged, until it answers)", request.ItemId, ex.Message);
+            }
+
             return Array.Empty<MediaSegmentDto>();
         }
     }
