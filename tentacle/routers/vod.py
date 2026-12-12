@@ -773,6 +773,16 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
     raise HTTPException(502, "Too many redirects")
 
 
+def _note_dead(owner: str) -> None:
+    """Tell stream health (in a worker thread: it reads .strm files)."""
+    try:
+        _, kind, pid, sid = owner.split(":")
+        from services import stream_health
+        asyncio.get_running_loop().run_in_executor(None, stream_health.note_dead_at_play, int(pid), kind, int(sid))
+    except (ValueError, RuntimeError):
+        pass
+
+
 async def _open_with_retry(client, method, url, headers, guard, owner: str, player_left=None,
                            stopped=None) -> httpx.Response:
     """Open, waiting out a provider that is momentarily refusing (429/509,
@@ -797,6 +807,7 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
                 await resp.aclose()
                 logger.warning(f"[VOD] provider has no file for {owner} ({dead}): "
                                f"the title is listed but its file is gone")
+                _note_dead(owner)
                 raise HTTPException(404, "The provider has no file for this title")
             if resp.status_code in (200, 206):
                 return resp
@@ -925,6 +936,7 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
             if dead is not None:
                 logger.warning(f"[VOD] provider has no file for {owner} ({dead}): "
                                f"the title is listed but its file is gone")
+                _note_dead(owner)
                 return Response(status_code=404)
             passthrough = {k: v for k, v in resp.headers.items()
                            if k.lower() in ("content-length", "content-range", "accept-ranges", "content-type")}

@@ -23,3 +23,9 @@ Known gaps worth fixing (each is a feature: it waits for the maintainer's go).
   URL at re-dial, where an HLS recording waits it out for `_GONE_GRACE`
   (180 s; a panel blip answers 404 for seconds). 401/403 got their own
   grace (#646, `_DENIED_GRACE`); 404 on raw TS could take the same shape.
+- A dead file found at play (#1011's page; the relay's 404) is recorded as a
+  known-bad stream for films only (#1018, `stream_health.note_dead_at_play`):
+  an episode's .strm names the episode id, and finding it means reading every
+  episode file of the provider's shows. An episode index (or the series on
+  the relay's owner key) would cover episodes too; the duplicates rule
+  already skips a show while an episode exists only as a stream (#800).
