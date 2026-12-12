@@ -297,7 +297,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/offline/push` | user | offline.py:push_key (the server's VAPID public key) |
 | POST | `/api/offline/push` | user | offline.py:push_subscribe (`{endpoint, keys: {p256dh, auth}}`; 400 unless a browser push service's https address) |
 | DELETE | `/api/offline/push` | user | offline.py:push_unsubscribe |
-| GET | `/api/watch/prefs` | user | subtitles.py:my_prefs (their languages, mode, skip intro/credits, `own`, `kid`, the language list) |
+| GET | `/api/watch/prefs` | user | subtitles.py:my_prefs (their languages, mode, skip intro/credits, `own`, `menu_languages` (what the plugin cuts the subtitle menu to; empty until they or the household chose), `kid`, the language list) |
 | PUT | `/api/watch/prefs` | user | subtitles.py:save_my_prefs (also written to their Jellyfin user configuration; topic "watch" to their clients) |
 | POST | `/api/watch/prefs/reset` | user | subtitles.py:reset_my_prefs (back to the household's) |
 | GET | `/api/watch/defaults` | admin | subtitles.py:get_defaults (grown-ups' and kids' starting point) |
