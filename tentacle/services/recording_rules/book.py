@@ -245,11 +245,15 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
         # time; words: the same programme at about the same time). Seen live:
         # once the booked channel's listing had ended (the recording still in
         # its padding), the game's event-channel slot was booked as well.
+        # One exception: a slot still to come gives way to a regular
+        # channel's listing of the game (_slot_gives_way).
         held = _held_booking(rule, ev, existing)
+        opt = ev.options[ev.chosen] if ev.chosen is not None else ev.best
+        gives_way = held is not None and _slot_gives_way(rule, ev, opt, held, jf, timers, now)
         if held is not None:
             keep.add((held.pool_key, held.start))
-            continue
-        opt = ev.options[ev.chosen] if ev.chosen is not None else ev.best
+            if not gives_way:
+                continue
         a = opt.airing
         if a.from_event and _stale_slot(a, existing):
             continue
@@ -287,6 +291,22 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
                 summary["covered"] += 1
             elif jf is not None and timers is not None and (row.next_attempt_at is None or row.next_attempt_at <= now):
                 _book(db, jf, row, rule, now, summary)
+        if gives_way and row.state in ("booked", "covered"):
+            # The regular channel has it now: only then is the slot's timer
+            # cancelled. Never two timers for one game: when the slot's can't
+            # be cancelled, the new one is taken back and the slot stays.
+            why = f"{a.channel} has the game in its guide: recorded there, not on the event channel's slot"
+            if cancel(db, jf, held, "scan", why, now):
+                keep.discard((held.pool_key, held.start))
+                existing.pop((held.pool_key, held.start), None)
+                summary["cancelled"] += 1
+            elif row.state == "booked" and cancel(db, jf, row, "scan", "the event channel's slot couldn't be "
+                                                                      "cancelled: it stays the recording", now):
+                keep.discard(key)
+                existing.pop(key, None)
+                summary["booked"] -= 1
+                continue
+            summary["changed"] = True
         row.updated_at = now
         if before != (row.state, row.reason, row.stop, row.title, row.channel_name):
             summary["changed"] = True
@@ -331,6 +351,28 @@ def _stale_slot(a, existing: dict) -> bool:
                 and abs((a.start - b.start) - day) <= timedelta(hours=2) and b.state != "waiting":
             return True
     return False
+
+
+def _slot_gives_way(rule: P.Rule, ev: P.Event, opt, held: RecordingBooking, jf, timers,
+                    now: datetime) -> bool:
+    """A game booked on an event channel's slot moves to a regular channel's
+    listing of it that the guide has brought since, while the slot's
+    recording is still to come. The plan puts a regular channel first (its
+    name says what it carries; a slot's name is only what the provider means
+    to put there), but a booking held on to the first choice: seen 12 Dec,
+    the guide of the provider's regular channels had run out when the slot
+    "Golden Knights @ Maple Leafs" was booked, and the slot carried another
+    game for the first half hour. Only a booking Tentacle made gives way,
+    before its padding starts: never a recording that runs, a showing
+    skipped or a timer someone set."""
+    if rule.mode != "record" or ev.state != "record" or opt is None or opt.airing.from_event:
+        return False
+    if not held.from_event or held.state != "booked" or not held.jellyfin_timer_id:
+        return False
+    if jf is None or timers is None:
+        return False
+    starts = held.start - timedelta(seconds=held.pre_padding_seconds or 0)
+    return starts - TOLERANCE > now
 
 
 def _held_booking(rule: P.Rule, ev: P.Event, existing: dict) -> Optional[RecordingBooking]:

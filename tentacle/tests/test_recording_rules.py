@@ -537,6 +537,111 @@ class Booking(unittest.TestCase):
             self.assertEqual(1, len([w for w in self.jf.writes if w[0] == "POST"]))
             self.assertEqual(["ended"], [b.state for b in self.rows()])
 
+    # Seen on a live install (12 Dec): the guide of the provider's regular
+    # channels had run out, so the only listing of the game was an event
+    # channel's slot, which was booked; the slot then carried another game
+    # for the first half hour. A regular channel's listing that the guide
+    # brings before the slot's recording starts is recorded instead.
+
+    def _both_channels(self):
+        pt = mock.patch.object(B, "channel_ids", lambda db, entries=None: (
+            {"c5": "jf5", "c7": "jf7"}, {"jf5": "c5", "jf7": "c7"}))
+        pt.start()
+        self.addCleanup(pt.stop)
+
+    def _slot_then_guide(self):
+        """The slot booked at 18:00, while the guide has nothing else."""
+        self._both_channels()
+        self.slot = self._slot(at(23))
+        self.scan(now=at(18), items=[self.slot])
+        self.assertEqual([("c7", "booked")], [(b.pool_key, b.state) for b in self.rows()])
+
+    def test_a_booked_event_slot_gives_way_to_a_regular_channels_listing_of_the_game(self):
+        from models.database import RecordingBookingEvent
+        self._slot_then_guide()
+        self.scan(now=at(20), items=[self.game, self.slot])       # the guide is back: Sportsnet has the game
+        self.assertEqual([("c5", "booked")], [(b.pool_key, b.state) for b in self.rows()])
+        self.assertEqual(["jf5"], [t["ChannelId"] for t in self.jf.timers], "one timer, on the regular channel")
+        self.assertEqual(("POST", "p1"), (self.jf.writes[1][0], self.jf.writes[1][1]["ProgramId"]),
+                         "the regular channel is booked before the slot is cancelled")
+        self.assertEqual(("DELETE", "/LiveTv/Timers/t1"), self.jf.writes[2])
+        why = self.db.query(RecordingBookingEvent).filter(RecordingBookingEvent.action == "cancel").one().detail
+        self.assertIn("Sportsnet Ontario", why)
+        self.scan(now=at(20, 30), items=[self.game, self.slot])  # and stays put
+        self.assertEqual(3, len(self.jf.writes))
+
+    def test_a_booked_slot_with_no_other_listing_stays_as_it_is(self):
+        self._slot_then_guide()
+        self.scan(now=at(20), items=[self.slot])                  # still the only listing of the game
+        self.assertEqual(1, len(self.jf.writes), "the slot is never booked again over itself, nor cancelled")
+        self.assertEqual([("c7", "booked", "t1")],
+                         [(b.pool_key, b.state, b.jellyfin_timer_id) for b in self.rows()])
+
+    def test_a_slot_whose_padding_has_started_never_gives_way(self):
+        self._slot_then_guide()
+        self.scan(now=at(22, 56), items=[self.game, self.slot])   # its 5 minutes of padding run from 22:55
+        self.assertEqual([("c7", "booked")], [(b.pool_key, b.state) for b in self.rows()])
+        self.assertEqual(1, len(self.jf.writes))
+        self.jf.timers[0]["Status"] = "InProgress"
+        self.scan(now=at(23, 5), items=[self.game, self.slot])
+        self.assertEqual([("c7", "recording")], [(b.pool_key, b.state) for b in self.rows()])
+        self.assertEqual(1, len(self.jf.writes))
+
+    def test_the_slot_stays_until_the_regular_channel_can_be_booked(self):
+        self._slot_then_guide()
+        progs, self.jf.programmes = self.jf.programmes, [x for x in self.jf.programmes if x["Id"] != "p1"]
+        self.scan(now=at(20), items=[self.game, self.slot])       # not in Jellyfin's guide yet
+        self.assertEqual(1, len(self.jf.writes))
+        self.assertEqual(["jf7"], [t["ChannelId"] for t in self.jf.timers])
+        self.assertEqual({("c7", "booked"), ("c5", "waiting")}, {(b.pool_key, b.state) for b in self.rows()})
+        self.jf.programmes = progs                                # Jellyfin's next guide refresh
+        self.scan(now=at(20, 30), items=[self.game, self.slot])
+        self.assertEqual([("c5", "booked")], [(b.pool_key, b.state) for b in self.rows()])
+        self.assertEqual(["jf5"], [t["ChannelId"] for t in self.jf.timers])
+
+    def test_never_two_timers_when_the_slot_cant_be_cancelled(self):
+        self._slot_then_guide()
+        delete = self.jf.delete
+
+        def refuse_the_slot(path, **p):
+            if path.endswith("/t1"):
+                r = requests.Response()
+                r.status_code = 500
+                raise requests.HTTPError("500", response=r)
+            return delete(path, **p)
+        self.jf.delete = refuse_the_slot
+        self.scan(now=at(20), items=[self.game, self.slot])
+        self.assertEqual(["jf7"], [t["ChannelId"] for t in self.jf.timers], "the new timer is taken back")
+        self.assertEqual([("c7", "booked")], [(b.pool_key, b.state) for b in self.rows()])
+
+    def test_a_skipped_slot_doesnt_come_back_on_the_regular_channel(self):
+        self._slot_then_guide()
+        self.assertTrue(B.cancel(self.db, self.jf, self.rows()[0], "person", "Skipped", at(19), state="skipped"))
+        self.db.commit()
+        self.scan(now=at(20), items=[self.game, self.slot])
+        self.assertEqual([], self.jf.timers)
+        self.assertEqual([("c7", "skipped")], [(b.pool_key, b.state) for b in self.rows()])
+
+    def test_someones_own_timer_on_the_slot_is_never_touched(self):
+        self._both_channels()
+        slot = self._slot(at(23))
+        self.jf.timers.append({"Id": "mine", "ProgramId": "slot2423", "ChannelId": "jf7", "Status": "New",
+                               "StartDate": "2026-10-24T23:00:00.0000000Z", "EndDate": "2026-10-25T02:00:00.0000000Z"})
+        self.scan(now=at(18), items=[slot])
+        self.assertEqual([("c7", "covered")], [(b.pool_key, b.state) for b in self.rows()])
+        self.scan(now=at(20), items=[self.game, slot])
+        self.assertEqual(["mine"], [t["Id"] for t in self.jf.timers])
+        self.assertEqual([], self.jf.writes)
+
+    def test_a_rule_in_preview_moves_nothing(self):
+        self._slot_then_guide()
+        self.rule.mode = "preview"
+        self.db.commit()
+        n = len(self.jf.writes)
+        self.scan(now=at(18, 5), items=[self.slot])               # its own timer goes, as for any rule
+        self.scan(now=at(20), items=[self.game, self.slot])
+        self.assertNotIn("POST", [w[0] for w in self.jf.writes[n:]])
+
     def test_date_precision_doesnt_matter(self):
         self.assertTrue(B._same_start(B._parse("2026-10-24T23:00:00.0000000Z"), B._parse("2026-10-24T23:00:00.000Z")))
         self.assertTrue(B._same_start(B._parse("2026-10-24T23:00:00+00:00"), at(23)))
