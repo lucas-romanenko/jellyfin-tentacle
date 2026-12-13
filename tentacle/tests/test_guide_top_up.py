@@ -490,6 +490,33 @@ class GuideTopUp(unittest.TestCase):
         view = {p["id"]: p for p in provider_health.provider_view(self.db)}
         self.assertIsNone(view[self.pid]["guide_problem"])
 
+    def test_a_top_up_downloads_the_feed_again_not_the_copy_it_read_last_time(self):
+        # The top-up comes 6 h after a sync that worked; the feed is kept on
+        # disk for 8 h. Read from there, the top-up got the same feed whose
+        # guide was running out: on a live install the guide had ended and every
+        # other top-up re-read the same copy, so a fixed feed waited 12 h.
+        self.server.refuse = False
+        self.assertTrue(self.nightly_download())
+        self.assertEqual(1, self.server.requests)
+        cached = xmltv._get_cache_path(self.db.get(mdb.Provider, self.pid).epg_url)
+        six_hours_ago = (datetime.now() - timedelta(hours=6, minutes=5)).timestamp()
+        os.utime(cached, (six_hours_ago, six_hours_ago))
+        self.age_last_attempt(timedelta(hours=6, minutes=5))
+        self.db.query(mdb.EPGProgram).delete()
+        self.store_guide_ending(datetime.utcnow() - timedelta(hours=2))     # what it stored has run out
+
+        livetv.run_guide_top_up()
+
+        self.assertEqual(2, self.server.requests, "the top-up read its 6 h old copy instead of the feed")
+        self.assertGreater(self.guide_end(), datetime.utcnow() + timedelta(hours=30))
+
+    def test_the_nightly_sync_still_uses_a_copy_downloaded_minutes_ago(self):
+        # The disk copy is still what a sync started by hand or the nightly job reads.
+        self.server.refuse = False
+        self.assertTrue(self.nightly_download())
+        self.assertTrue(self.nightly_download())
+        self.assertEqual(1, self.server.requests)
+
     def test_a_guide_that_has_run_out_is_said_at_once(self):
         self.store_guide_ending(datetime.utcnow() - timedelta(hours=1))
         livetv.run_guide_top_up()                         # refused
