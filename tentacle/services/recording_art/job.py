@@ -45,6 +45,10 @@ bottom clear for progress bars) are drawn again a few per pass, while they
 are still Tentacle's: the poster, and the 16:9 card when Tentacle drew it.
 Matchup cards drawn without logos (before logos existed, or before a team's
 logo could be had) are drawn again with them, both shapes, the same way.
+A matchup card of one team (the listing named only one) is looked at again
+every TEAMS_RECHECK and drawn again with both once the team's schedule
+names the other (what.py; the scheduler's passes read schedules, cached
+by recording_rules/schedule.py, never one request per recording).
 
 A title folder of several recordings gets the newest recording's picture,
 or for games the league card, and follows the newest while the picture is
@@ -91,6 +95,7 @@ FRAME_RETRY = timedelta(minutes=5)      # a title card while it records: a frame
 KEPT_SOURCES = ("matchup", "league", "tmdb", "guide")   # pictures made while recording that stay when it ends
 FOLLOW_CHECKS = 30                      # live passes a finished recording's new item is looked for
 VIEWER_AGE = timedelta(hours=1)
+TEAMS_RECHECK = timedelta(hours=6)      # a one-team matchup card: its schedule asked again this much later
 RETRY_AFTER = timedelta(hours=1)
 ICON_BYTES = 8 * 1024 * 1024
 FIELDS = "Path,DateCreated,Overview,Genres,MediaSources,ParentId,ChannelInfo,ProviderIds"
@@ -99,6 +104,10 @@ _timer: Optional[threading.Timer] = None
 _timer_lock = threading.Lock()
 _last: dict = {"at": None, "summary": None, "blocked": None, "error": None}
 _viewer: dict = {"id": None, "at": None}
+_teams_checked: dict = {}               # item id → when its one-team card was last looked at
+# (league id, team id) → schedule.Schedule or None: how the passes read teams'
+# schedules (the scheduler's passes: schedule.schedule; tests: a fake; None: not read)
+schedule_of = None
 
 
 class Defer(Exception):
@@ -334,7 +343,16 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
 
 def subject_of(ctx: dict) -> W.Subject:
     return W.identify(ctx["name"], ctx["sub_title"], ctx["description"], ctx["channel"], ctx["category"],
-                      ctx["genres"], booking=ctx["booking"])
+                      ctx["genres"], booking=ctx["booking"], start=ctx.get("start") or ctx.get("created"),
+                      schedule_of=schedule_of)
+
+
+def _read_schedules() -> None:
+    """The scheduler's passes read teams' schedules (cached on disk)."""
+    global schedule_of
+    if schedule_of is None:
+        from services.recording_rules import schedule as S
+        schedule_of = S.schedule
 
 
 # ── The pictures, first that works ──────────────────────────────────────────
@@ -859,6 +877,7 @@ def upgrade_posters(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: 
             row.primary_shape, row.updated_at = POSTER, datetime.utcnow()
             if row.source == "matchup" and wide:
                 row.team_logos = 1 if team_logos(subject) else None
+                row.detail = subject.describe()[:250]
             n += 1
         except Exception as e:
             logger.warning(f"[Recording art] poster for “{item.get('Name')}”: {e}")
@@ -892,10 +911,61 @@ def upgrade_logos(db: Session, jf, items: dict, rows: dict, budget: Optional[lis
             primary, thumb = _set(jf, iid, wide, poster)
             row.primary_tag, row.thumb_tag = primary, thumb
             row.primary_shape, row.team_logos, row.updated_at = POSTER, 1, datetime.utcnow()
+            row.detail = subject.describe()[:250]
             n += 1
             logger.info(f"[Recording art] “{item.get('Name')}”: matchup drawn again with logos")
         except Exception as e:
             logger.warning(f"[Recording art] logos for “{item.get('Name')}”: {e}")
+        db.commit()
+    return n
+
+
+def _one_team(row: RecordingArtwork) -> bool:
+    """A matchup card that shows one team (its detail is what it shows:
+    "NHL: Philadelphia Flyers", against "NHL: A vs B" / "NHL: A @ B")."""
+    d = row.detail or ""
+    return row.source == "matchup" and ":" in d and " vs " not in d and " @ " not in d
+
+
+def upgrade_teams(db: Session, jf, items: dict, rows: dict, now: datetime, budget: Optional[list] = None,
+                  limit: int = POSTERS_PER_PASS) -> int:
+    """Matchup cards of one team: drawn again with both (both shapes) once
+    the team's schedule names the other, while both pictures are still the
+    ones Tentacle set; each looked at every TEAMS_RECHECK. Returns how many."""
+    n = 0
+    if schedule_of is None:
+        return n
+    for iid, row in rows.items():
+        if n >= limit:
+            break
+        item = items.get(iid)
+        if row.kind != "recording" or row.state != "set" or row.while_recording or not _one_team(row) \
+                or item is None or not _still_ours(row, item):
+            continue
+        last = _teams_checked.get(iid)
+        if last is not None and last + TEAMS_RECHECK > now:
+            continue
+        _teams_checked[iid] = now
+        try:
+            ctx = context(db, item)
+            subject = subject_of(ctx)
+            if subject.kind != "game" or len(subject.teams) != 2:
+                continue
+            fetch_logos(db, subject, budget)
+            wide, poster, _source = _cards(subject, ctx)
+            fresh = _item(jf, iid)
+            if fresh is None or not _still_ours(row, fresh):
+                continue    # a person changed it meanwhile: reconcile() leaves it
+            primary, thumb = _set(jf, iid, wide, poster)
+            row.primary_tag, row.thumb_tag = primary, thumb
+            row.primary_shape, row.updated_at = POSTER, datetime.utcnow()
+            row.team_logos = 1 if team_logos(subject) else None
+            row.detail = subject.describe()[:250]
+            n += 1
+            logger.info(f"[Recording art] “{item.get('Name')}”: matchup drawn again with both teams "
+                        f"({subject.describe()})")
+        except Exception as e:
+            logger.warning(f"[Recording art] teams for “{item.get('Name')}”: {e}")
         db.commit()
     return n
 
@@ -994,7 +1064,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
     now = now or datetime.utcnow()
     jf = jf if jf is not None else jellyfin_for(db)
     budget = [L.FETCHES_PER_PASS] if fetch_team_logos else None
-    out = {"set": 0, "theirs": 0, "left": 0, "posters": 0, "logos": 0, "folders": 0, "removed": 0, "waiting": 0,
+    out = {"set": 0, "theirs": 0, "left": 0, "posters": 0, "logos": 0, "teams": 0, "folders": 0, "removed": 0, "waiting": 0,
            "failed": 0, "finished": 0}
     if jf is None:
         _last.update(blocked="Jellyfin isn't connected")
@@ -1079,6 +1149,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
             db.commit()
         out["posters"] = upgrade_posters(db, jf, items, rows, tmdb=tmdb)
         out["logos"] = upgrade_logos(db, jf, items, rows, budget)
+        out["teams"] = upgrade_teams(db, jf, items, rows, now, budget)
         roots = set().union(*(lib.get("roots") or set() for lib in libs))
         out["folders"] = _folders(db, jf, folders, videos, rows, roots)
         db.commit()
@@ -1198,6 +1269,7 @@ def _tmdb_for(db: Session):
 
 def run_live_scheduled() -> None:
     """The scheduler's live pass, every LIVE_MINUTES."""
+    _read_schedules()
     db = SessionLocal()
     try:
         summary = live_pass(db, make_tmdb=lambda: _tmdb_for(db), fetch_team_logos=True)
@@ -1214,6 +1286,7 @@ def run_live_scheduled() -> None:
 
 def run_scheduled() -> None:
     """The scheduler's pass (and the one a setting change asks for)."""
+    _read_schedules()
     db = SessionLocal()
     try:
         tmdb = _tmdb_for(db) if enabled(db) else None

@@ -151,6 +151,75 @@ class Games(unittest.TestCase):
         s = self.game("Live: NHL Hockey", "", booking={"kind": "team", "league": "nhl", "team": "tor", "why": ""})
         self.assertEqual(["Toronto Maple Leafs"], self.names(s))
 
+    # ── the other team from the one team's schedule ─────────────────────────
+    def sched(self, team, *games, league="nhl"):
+        """schedule_of for one team's games: (start, opponent, home)."""
+        from services.recording_rules import schedule as S
+        s = S.Schedule(league, team, [S.Game(st, o, o or "?", h) for st, o, h in games], True)
+        return lambda lg, t: s if (lg, t) == (league, team) else None
+
+    def test_the_rules_team_and_its_schedule(self):
+        start = datetime(2026, 12, 16, 0, 0)
+        booking = {"kind": "team", "league": "nhl", "team": "tor", "why": ""}
+        # the Leafs at home to the Wild that night
+        s = W.identify("Live: NHL Hockey", "", "", booking=booking, start=start,
+                       schedule_of=self.sched("tor", (start + timedelta(minutes=10), "min", True)))
+        self.assertEqual(["Minnesota Wild", "Toronto Maple Leafs"], self.names(s))
+        self.assertTrue(s.at)
+        self.assertIn("schedule", s.why)
+        # away at the Wild
+        s = W.identify("Live: NHL Hockey", "", "", booking=booking, start=start,
+                       schedule_of=self.sched("tor", (start, "min", False)))
+        self.assertEqual(["Toronto Maple Leafs", "Minnesota Wild"], self.names(s))
+        self.assertTrue(s.at)
+        # home or away not known: "vs"
+        s = W.identify("Live: NHL Hockey", "", "", booking=booking, start=start,
+                       schedule_of=self.sched("tor", (start, "min", None)))
+        self.assertEqual(["Toronto Maple Leafs", "Minnesota Wild"], self.names(s))
+        self.assertFalse(s.at)
+
+    def test_the_arena_team_and_its_schedule(self):
+        start = datetime(2026, 12, 11, 0, 30)
+        s = W.identify("Live: NHL Hockey", "", "From the Wells Fargo Center in Philadelphia.", start=start,
+                       schedule_of=self.sched("phi", (start, "njd", True)))
+        self.assertEqual(["New Jersey Devils", "Philadelphia Flyers"], self.names(s))
+        self.assertTrue(s.at)
+        # the schedule says the Flyers are away that night: neither is sure, one team
+        s = W.identify("Live: NHL Hockey", "", "From the Wells Fargo Center in Philadelphia.", start=start,
+                       schedule_of=self.sched("phi", (start, "njd", False)))
+        self.assertEqual(["Philadelphia Flyers"], self.names(s))
+
+    def test_no_game_near_keeps_one_team(self):
+        start = datetime(2026, 12, 16, 0, 0)
+        booking = {"kind": "team", "league": "nhl", "team": "tor", "why": ""}
+        for games in ([(start + timedelta(hours=5), "min", True)],                  # not that night
+                      [(start, "min", True), (start + timedelta(hours=3), "chi", True)],   # two near
+                      [(start, None, True)],                                         # an opponent not in the list
+                      []):
+            s = W.identify("Live: NHL Hockey", "", "", booking=booking, start=start,
+                           schedule_of=self.sched("tor", *games))
+            self.assertEqual(["Toronto Maple Leafs"], self.names(s), games)
+        # no schedule, no start, a lookup that fails
+        self.assertEqual(1, len(W.identify("Live: NHL Hockey", booking=booking, start=start,
+                                           schedule_of=lambda lg, t: None).teams))
+        self.assertEqual(1, len(W.identify("Live: NHL Hockey", booking=booking,
+                                           schedule_of=self.sched("tor", (start, "min", True))).teams))
+
+        def broken(lg, t):
+            raise OSError("down")
+        self.assertEqual(1, len(W.identify("Live: NHL Hockey", booking=booking, start=start,
+                                           schedule_of=broken).teams))
+
+    def test_the_listings_opponent_wins_over_the_schedule(self):
+        start = datetime(2026, 12, 16, 0, 0)
+        booking = {"kind": "team", "league": "nhl", "team": "tor", "why": ""}
+        s = W.identify("Live: NHL Hockey: Maple Leafs vs. Canadiens", "", "", booking=booking, start=start,
+                       schedule_of=self.sched("tor", (start, "min", True)))
+        self.assertEqual(["Toronto Maple Leafs", "Montreal Canadiens"], self.names(s))
+        s = W.identify("Canadiens at Blackhawks", start=start,
+                       schedule_of=self.sched("mtl", (start, "tor", True)))
+        self.assertEqual(["Montreal Canadiens", "Chicago Blackhawks"], self.names(s))
+
     def test_not_games(self):
         for title, desc in [("AHL Hockey: Toronto Marlies at Belleville Senators", ""),
                             ("Kings of Leon Live", ""), ("Canada vs. Sweden", "Rugby sevens."),
@@ -386,6 +455,10 @@ class Base(unittest.TestCase):
         self.jf = FakeJellyfin()
         J._last.update(blocked=None, note=None)
         J._viewer.update(id=None, at=None)
+        J._teams_checked.clear()
+        lookup = mock.patch.object(J, "schedule_of", None)     # no schedules unless a test gives some
+        lookup.start()
+        self.addCleanup(lookup.stop)
 
     def run_pass(self, now=NOW, **kw):
         kw.setdefault("grabber", lambda chunk: None)   # no ffmpeg unless a test says so
@@ -775,6 +848,90 @@ class Safety(Base):
         self.assertEqual(["bytes=100-109", "bytes=0-0", "bytes=200-209"],
                          [c.kwargs["headers"]["Range"] for c in get.call_args_list[-3:]])
         self.assertEqual("http://jf:8096/Items/a/File", get.call_args_list[-1].args[0])
+
+
+class BothTeams(Base):
+    """A game the listing names one team of gets the other from that team's
+    schedule; one-team cards drawn before are drawn again with both."""
+
+    def schedule(self, team, start, opponent, home):
+        from services.recording_rules import schedule as S
+        s = S.Schedule("nhl", team, [S.Game(start, opponent, opponent, home)], True)
+        calls = []
+
+        def of(lg, t):
+            calls.append((lg, t))
+            return s if (lg, t) == ("nhl", team) else None
+        J.schedule_of = of
+        return calls
+
+    def flyers(self, iid="r1", created=NOW - timedelta(hours=4)):
+        self.jf.add(iid, "Live: NHL Hockey", created, minutes=180,
+                    overview="From the Wells Fargo Center in Philadelphia.")
+
+    def test_a_new_recording_gets_both_teams(self):
+        self.flyers()
+        self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        self.run_pass()
+        self.assertEqual(("matchup", "NHL: New Jersey Devils @ Philadelphia Flyers"),
+                         (self.row("r1").source, self.row("r1").detail))
+
+    def test_a_one_team_card_is_drawn_again_with_both(self):
+        self.flyers()
+        self.run_pass()                                   # before: no schedule read, one team
+        row = self.row("r1")
+        self.assertEqual("NHL: Philadelphia Flyers", row.detail)
+        before = self.jf.tags("r1")
+        self.jf.writes.clear()
+        self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        out = self.run_pass(now=NOW + timedelta(minutes=10))
+        self.assertEqual(1, out["teams"])
+        row = self.row("r1")
+        self.assertEqual("NHL: New Jersey Devils @ Philadelphia Flyers", row.detail)
+        self.assertEqual({("upload", "r1", "Primary"), ("upload", "r1", "Thumb")}, set(self.jf.writes))
+        tags = self.jf.tags("r1")
+        self.assertNotEqual(before, tags)
+        self.assertEqual((tags["Primary"], tags["Thumb"]), (row.primary_tag, row.thumb_tag))
+        self.assertEqual((800, 1200), _size(self.jf.image("r1", "Primary")))
+        self.assertEqual((1280, 720), _size(self.jf.image("r1", "Thumb")))
+        self.jf.writes.clear()
+        self.assertEqual(0, self.run_pass(now=NOW + timedelta(hours=8))["teams"])    # once
+        self.assertEqual([], self.jf.writes)
+
+    def test_no_game_then_stays_and_is_asked_again_later(self):
+        self.flyers()
+        self.run_pass()
+        self.jf.writes.clear()
+        calls = self.schedule("phi", NOW + timedelta(days=2), "njd", True)
+        # (the logos pass reads its subject too, from the schedule's copy in memory; count this pass's)
+        logos = mock.patch.object(J, "upgrade_logos", return_value=0)
+        logos.start()
+        self.addCleanup(logos.stop)
+        self.assertEqual(0, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.assertEqual("NHL: Philadelphia Flyers", self.row("r1").detail)
+        self.assertEqual([], self.jf.writes)
+        n = len(calls)
+        self.run_pass(now=NOW + timedelta(minutes=20))
+        self.assertEqual(n, len(calls))                   # not every pass
+        self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
+        self.assertGreater(len(calls), n)
+
+    def test_a_card_a_person_changed_is_left(self):
+        self.flyers()
+        self.run_pass()
+        self.jf.put("r1", "Primary", "person")
+        self.jf.writes.clear()
+        self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        self.run_pass(now=NOW + timedelta(minutes=10))
+        self.assertEqual([], self.jf.writes)
+        self.assertEqual("left", self.row("r1").state)
+
+    def test_two_team_cards_are_not_looked_at(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)
+        self.run_pass()
+        calls = self.schedule("mtl", NOW - timedelta(hours=4), "tor", True)
+        self.run_pass(now=NOW + timedelta(minutes=10))
+        self.assertEqual([], calls)
 
 
 class Posters(Base):
