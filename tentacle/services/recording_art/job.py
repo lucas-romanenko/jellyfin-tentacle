@@ -76,6 +76,7 @@ from services.recording_art import frames as F
 from services.recording_art import logos as L
 from services.recording_art import what as W
 from services.recording_rules import match as M
+from services.recording_rules import schedule as S
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ _timer: Optional[threading.Timer] = None
 _timer_lock = threading.Lock()
 _last: dict = {"at": None, "summary": None, "blocked": None, "error": None}
 _viewer: dict = {"id": None, "at": None}
-_teams_checked: dict = {}               # item id → when its one-team card was last looked at
+_teams_checked: dict = {}               # item id → when its one-team card was last looked at (None: never again)
 # (league id, team id) → schedule.Schedule or None: how the passes read teams'
 # schedules (the scheduler's passes: schedule.schedule; tests: a fake; None: not read)
 schedule_of = None
@@ -308,12 +309,14 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
     booking, the guide's programme. `created`: when it began recording,
     when known better than DateCreated (one still recording)."""
     name = item.get("Name") or ""
-    created = created or _parse(item.get("DateCreated")) or datetime.utcnow()
+    created = created or _parse(item.get("DateCreated"))
+    known = created is not None
+    created = created or datetime.utcnow()
     ticks = item.get("RunTimeTicks") or 0
     sources = item.get("MediaSources") or [{}]
     ctx = {"name": name, "description": item.get("Overview") or "", "sub_title": item.get("EpisodeTitle") or "",
            "channel": item.get("ChannelName") or "", "category": "", "genres": item.get("Genres") or [],
-           "created": created, "duration": ticks / 10_000_000 if ticks else 0.0,
+           "created": created, "created_known": known, "duration": ticks / 10_000_000 if ticks else 0.0,
            "size": int(sources[0].get("Size") or 0), "container": (item.get("Container") or sources[0].get("Container")
                                                                    or "").lower(),
            "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None}
@@ -342,16 +345,16 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
 
 
 def subject_of(ctx: dict) -> W.Subject:
+    # the game's time for the schedule: never "now" standing in for an unknown DateCreated
+    start = ctx.get("start") or (ctx.get("created") if ctx.get("created_known", True) else None)
     return W.identify(ctx["name"], ctx["sub_title"], ctx["description"], ctx["channel"], ctx["category"],
-                      ctx["genres"], booking=ctx["booking"], start=ctx.get("start") or ctx.get("created"),
-                      schedule_of=schedule_of)
+                      ctx["genres"], booking=ctx["booking"], start=start, schedule_of=schedule_of)
 
 
 def _read_schedules() -> None:
     """The scheduler's passes read teams' schedules (cached on disk)."""
     global schedule_of
     if schedule_of is None:
-        from services.recording_rules import schedule as S
         schedule_of = S.schedule
 
 
@@ -942,14 +945,17 @@ def upgrade_teams(db: Session, jf, items: dict, rows: dict, now: datetime, budge
         if row.kind != "recording" or row.state != "set" or row.while_recording or not _one_team(row) \
                 or item is None or not _still_ours(row, item):
             continue
-        last = _teams_checked.get(iid)
-        if last is not None and last + TEAMS_RECHECK > now:
-            continue
+        if iid in _teams_checked:
+            last = _teams_checked[iid]
+            if last is None or last + TEAMS_RECHECK > now:
+                continue
         _teams_checked[iid] = now
         try:
             ctx = context(db, item)
             subject = subject_of(ctx)
             if subject.kind != "game" or len(subject.teams) != 2:
+                if subject.kind != "game" or not S.supported((subject.league or {}).get("id")):
+                    _teams_checked[iid] = None   # no schedule will ever say: never again
                 continue
             fetch_logos(db, subject, budget)
             wide, poster, _source = _cards(subject, ctx)
@@ -961,6 +967,7 @@ def upgrade_teams(db: Session, jf, items: dict, rows: dict, now: datetime, budge
             row.primary_shape, row.updated_at = POSTER, datetime.utcnow()
             row.team_logos = 1 if team_logos(subject) else None
             row.detail = subject.describe()[:250]
+            _teams_checked.pop(iid, None)
             n += 1
             logger.info(f"[Recording art] “{item.get('Name')}”: matchup drawn again with both teams "
                         f"({subject.describe()})")

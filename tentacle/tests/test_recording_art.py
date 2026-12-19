@@ -926,6 +926,28 @@ class BothTeams(Base):
         self.assertEqual([], self.jf.writes)
         self.assertEqual("left", self.row("r1").state)
 
+    def test_an_unknown_recording_time_never_takes_tonights_game(self):
+        # no DateCreated: context() falls back to now, which must not pick the game on now
+        self.schedule("phi", datetime.utcnow(), "njd", True)
+        ctx = J.context(self.db, {"Name": "Live: NHL Hockey",
+                                  "Overview": "From the Wells Fargo Center in Philadelphia."})
+        self.assertEqual("NHL: Philadelphia Flyers", J.subject_of(ctx).describe())
+
+    def test_a_league_without_schedules_is_not_asked_again(self):
+        self.flyers()
+        self.run_pass()
+        calls = self.schedule("phi", NOW + timedelta(days=2), "njd", True)
+        logos = mock.patch.object(J, "upgrade_logos", return_value=0)
+        logos.start()
+        self.addCleanup(logos.stop)
+        sup = mock.patch.object(J.S, "supported", return_value=False)
+        sup.start()
+        self.addCleanup(sup.stop)
+        self.run_pass(now=NOW + timedelta(minutes=10))
+        n = len(calls)
+        self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
+        self.assertEqual(n, len(calls))
+
     def test_two_team_cards_are_not_looked_at(self):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)
         self.run_pass()
