@@ -640,10 +640,19 @@ def _still_ours(row: RecordingArtwork, item: dict) -> bool:
     return _tags(item) == (row.primary_tag, row.thumb_tag)
 
 
-def reconcile(db: Session, rows: dict, items: dict) -> int:
+def _still_ours_by_id(jf, row: RecordingArtwork) -> bool:
+    if jf is None:
+        return False
+    fresh = _item(jf, row.item_id)
+    return fresh is not None and _still_ours(row, fresh)
+
+
+def reconcile(db: Session, rows: dict, items: dict, jf=None) -> int:
     """Pictures Tentacle set that a person changed or removed since: left
     for good. Rows of items that are gone are dropped. Returns how many
-    changed."""
+    changed. After a picture is replaced, Jellyfin's library listing can
+    keep the old tags for a while (a read by id has the new ones), so a
+    listing that differs is asked again by id (`jf`) before it counts."""
     n = 0
     for iid, row in list(rows.items()):
         item = items.get(iid)
@@ -654,7 +663,7 @@ def reconcile(db: Session, rows: dict, items: dict) -> int:
             db.delete(row)
             rows.pop(iid)
             n += 1
-        elif row.state == "set" and not _still_ours(row, item):
+        elif row.state == "set" and not _still_ours(row, item) and not _still_ours_by_id(jf, row):
             row.state, row.updated_at = "left", datetime.utcnow()
             row.detail = "changed or removed in Jellyfin: left as it is"
             n += 1
@@ -1102,7 +1111,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
         videos, folders = list(videos.values()), list(folders.values())
         rows = {r.item_id: r for r in db.query(RecordingArtwork).all()}
         items = {_id(i.get("Id")): i for i in videos + folders}
-        out["left"] = reconcile(db, rows, items)
+        out["left"] = reconcile(db, rows, items, jf)
         db.commit()
         busy, now_on = _busy(jf, now)
         done = 0
