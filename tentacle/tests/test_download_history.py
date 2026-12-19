@@ -12,6 +12,7 @@ loses the record.
 Run from the tentacle/ directory:  python -m unittest tests.test_download_history
 """
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -35,6 +36,10 @@ class DownloadHistory(unittest.TestCase):
         self.addCleanup(engine.dispose)
         self.db = sessionmaker(bind=engine)()
         self.addCleanup(self.db.close)
+        # TMDB never asked: its built-in token would reach the real one wherever there's a network
+        tmdb = mock.patch("services.approvals._details", return_value={})
+        tmdb.start()
+        self.addCleanup(tmdb.stop)
         self.db.add_all([
             mdb.TentacleUser(id=1, jellyfin_user_id="jf-lucas", display_name="Lucas", is_admin=True),
             mdb.TentacleUser(id=2, jellyfin_user_id="jf-roman", display_name="Roman", request_mode="direct"),
