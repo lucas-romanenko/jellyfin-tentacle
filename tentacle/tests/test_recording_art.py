@@ -948,6 +948,44 @@ class BothTeams(Base):
         self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
         self.assertEqual(n, len(calls))
 
+    def test_the_redraw_keeps_the_team_the_card_shows(self):
+        # two same-named recordings at once share a booking lookup: read again, the
+        # listing can name the other recording's team; the card's own team wins
+        from services.recording_rules import schedule as S
+        self.flyers()
+        self.run_pass()
+        row = self.row("r1")
+        row.detail = "NHL: Montreal Canadiens"
+        self.db.commit()
+        at = NOW - timedelta(hours=4)
+        games = {"phi": S.Schedule("nhl", "phi", [S.Game(at, "njd", "njd", True)], True),
+                 "mtl": S.Schedule("nhl", "mtl", [S.Game(at, "bos", "bos", False)], True)}
+        J.schedule_of = lambda lg, t: games.get(t) if lg == "nhl" else None
+        self.assertEqual(1, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.assertEqual("NHL: Montreal Canadiens @ Boston Bruins", self.row("r1").detail)
+
+    def test_a_card_naming_no_known_team_is_not_asked_again(self):
+        self.flyers()
+        self.run_pass()
+        row = self.row("r1")
+        row.detail = "NHL: Springfield Isotopes"
+        self.db.commit()
+        calls = self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        logos = mock.patch.object(J, "upgrade_logos", return_value=0)
+        logos.start()
+        self.addCleanup(logos.stop)
+        self.assertEqual(0, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.assertEqual("NHL: Springfield Isotopes", self.row("r1").detail)
+        self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
+        self.assertEqual([], calls)
+
+    def test_shown_team_reads_a_one_team_detail(self):
+        s = J.W.shown_team("NHL: Montreal Canadiens")
+        self.assertEqual(("nhl", "mtl"), (s.league["id"], s.teams[0]["id"]))
+        for d in ("NHL: Montreal Canadiens @ Boston Bruins", "NHL: Montreal Canadiens vs Boston Bruins",
+                  "NHL: Springfield Isotopes", "Nowhere League: Montreal Canadiens", "", None):
+            self.assertIsNone(J.W.shown_team(d), d)
+
     def test_two_team_cards_are_not_looked_at(self):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)
         self.run_pass()

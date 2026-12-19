@@ -951,11 +951,20 @@ def upgrade_teams(db: Session, jf, items: dict, rows: dict, now: datetime, budge
                 continue
         _teams_checked[iid] = now
         try:
+            # the team the card shows is the one: the listing read again can name
+            # another (two same-named recordings at once share a booking lookup)
+            shown = W.shown_team(row.detail)
+            if shown is None or not S.supported(shown.league["id"]):
+                _teams_checked[iid] = None   # no schedule will ever say: never again
+                continue
             ctx = context(db, item)
             subject = subject_of(ctx)
-            if subject.kind != "game" or len(subject.teams) != 2:
-                if subject.kind != "game" or not S.supported((subject.league or {}).get("id")):
-                    _teams_checked[iid] = None   # no schedule will ever say: never again
+            if subject.kind != "game" or len(subject.teams) != 2 or subject.league["id"] != shown.league["id"] \
+                    or shown.teams[0]["id"] not in {t["id"] for t in subject.teams}:
+                start = ctx.get("start") or (ctx["created"] if ctx.get("created_known", True) else None)
+                shown.title = subject.title
+                subject = W.with_opponent(shown, ctx["description"], start, schedule_of)
+            if len(subject.teams) != 2:
                 continue
             fetch_logos(db, subject, budget)
             wide, poster, _source = _cards(subject, ctx)
