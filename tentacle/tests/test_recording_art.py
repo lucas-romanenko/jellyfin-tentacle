@@ -348,6 +348,7 @@ class FakeJellyfin:
         self.file_reads = []      # (id, start, length) through /Items/{id}/File
         self.sizes = {}
         self.gets = []
+        self.listing_tags = {}    # id -> tags only the library listing shows (Jellyfin's stale cache after a replace)
 
     def add(self, iid, name, created, minutes=60, parent=LIB, folder=False, overview="", container="ts",
             size=10_000_000):
@@ -417,7 +418,8 @@ class FakeJellyfin:
             if p.get("Ids"):
                 return {"Items": [self._view(i) for i in p["Ids"].split(",") if i in self.items]}
             folders = p.get("IsFolder") == "true"
-            return {"Items": [self._view(i) for i, it in self.items.items() if it["IsFolder"] == folders
+            return {"Items": [dict(self._view(i), **({"ImageTags": self.listing_tags[i]} if i in self.listing_tags else {}))
+                              for i, it in self.items.items() if it["IsFolder"] == folders
                               and it.get("Type") != "Recording"]}
         raise AssertionError(path)
 
@@ -926,6 +928,26 @@ class BothTeams(Base):
         self.assertEqual([], self.jf.writes)
         self.assertEqual("left", self.row("r1").state)
 
+    def test_a_redrawn_card_the_listing_still_shows_old_tags_for_stays_ours(self):
+        # after a picture is replaced, Jellyfin's library listing can keep the old
+        # tags for a while (every by-id read has the new ones): not a person's change
+        self.flyers()
+        self.run_pass()
+        old = self.jf.tags("r1")
+        self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        self.assertEqual(1, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.jf.listing_tags["r1"] = old
+        self.jf.writes.clear()
+        self.run_pass(now=NOW + timedelta(minutes=20))
+        self.assertEqual("set", self.row("r1").state)
+        self.assertEqual("NHL: New Jersey Devils @ Philadelphia Flyers", self.row("r1").detail)
+        self.assertEqual([], self.jf.writes)
+        # a person's change is still seen (both reads agree)
+        del self.jf.listing_tags["r1"]
+        self.jf.put("r1", "Primary", "person")
+        self.run_pass(now=NOW + timedelta(minutes=30))
+        self.assertEqual("left", self.row("r1").state)
+
     def test_an_unknown_recording_time_never_takes_tonights_game(self):
         # no DateCreated: context() falls back to now, which must not pick the game on now
         self.schedule("phi", datetime.utcnow(), "njd", True)
@@ -947,6 +969,44 @@ class BothTeams(Base):
         n = len(calls)
         self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
         self.assertEqual(n, len(calls))
+
+    def test_the_redraw_keeps_the_team_the_card_shows(self):
+        # two same-named recordings at once share a booking lookup: read again, the
+        # listing can name the other recording's team; the card's own team wins
+        from services.recording_rules import schedule as S
+        self.flyers()
+        self.run_pass()
+        row = self.row("r1")
+        row.detail = "NHL: Montreal Canadiens"
+        self.db.commit()
+        at = NOW - timedelta(hours=4)
+        games = {"phi": S.Schedule("nhl", "phi", [S.Game(at, "njd", "njd", True)], True),
+                 "mtl": S.Schedule("nhl", "mtl", [S.Game(at, "bos", "bos", False)], True)}
+        J.schedule_of = lambda lg, t: games.get(t) if lg == "nhl" else None
+        self.assertEqual(1, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.assertEqual("NHL: Montreal Canadiens @ Boston Bruins", self.row("r1").detail)
+
+    def test_a_card_naming_no_known_team_is_not_asked_again(self):
+        self.flyers()
+        self.run_pass()
+        row = self.row("r1")
+        row.detail = "NHL: Springfield Isotopes"
+        self.db.commit()
+        calls = self.schedule("phi", NOW - timedelta(hours=4), "njd", True)
+        logos = mock.patch.object(J, "upgrade_logos", return_value=0)
+        logos.start()
+        self.addCleanup(logos.stop)
+        self.assertEqual(0, self.run_pass(now=NOW + timedelta(minutes=10))["teams"])
+        self.assertEqual("NHL: Springfield Isotopes", self.row("r1").detail)
+        self.run_pass(now=NOW + J.TEAMS_RECHECK + timedelta(minutes=20))
+        self.assertEqual([], calls)
+
+    def test_shown_team_reads_a_one_team_detail(self):
+        s = J.W.shown_team("NHL: Montreal Canadiens")
+        self.assertEqual(("nhl", "mtl"), (s.league["id"], s.teams[0]["id"]))
+        for d in ("NHL: Montreal Canadiens @ Boston Bruins", "NHL: Montreal Canadiens vs Boston Bruins",
+                  "NHL: Springfield Isotopes", "Nowhere League: Montreal Canadiens", "", None):
+            self.assertIsNone(J.W.shown_team(d), d)
 
     def test_two_team_cards_are_not_looked_at(self):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)

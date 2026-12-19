@@ -295,10 +295,29 @@ def identify(title: str, sub_title: str = "", description: str = "", channel: st
     `schedule_of(league_id, team_id)` -> schedule.Schedule or None: the
     other team of a game the listing names one team of (module docstring)."""
     s = _identify(title, sub_title, description, channel, category, genres, booking)
-    if s.kind == "game" and len(s.teams) == 1:
-        home = M.venue_team(M.fold(description or ""), s.league)
-        s = _with_opponent(s, schedule_of, start, home)
-    return s
+    return with_opponent(s, description, start, schedule_of)
+
+
+def with_opponent(s: Subject, description: str, start, schedule_of) -> Subject:
+    """A game of one team: the other from its schedule (module docstring);
+    anything else as it is."""
+    if s.kind != "game" or len(s.teams) != 1:
+        return s
+    home = M.venue_team(M.fold(description or ""), s.league)
+    return _with_opponent(s, schedule_of, start, home)
+
+
+def shown_team(detail: str) -> Optional[Subject]:
+    """The one-team game a card's describe() names ("NHL: Montreal
+    Canadiens"), None when it names no single known team."""
+    league_name, _, name = (detail or "").partition(": ")
+    if not name or " vs " in name or " @ " in name:
+        return None
+    for lg in LG.leagues():
+        if lg["name"] == league_name:
+            t = next((t for t in lg.get("teams") or [] if t["name"] == name), None)
+            return Subject("game", "", lg, [t], why="the team its card shows") if t else None
+    return None
 
 
 def _identify(title: str, sub_title: str = "", description: str = "", channel: str = "",
