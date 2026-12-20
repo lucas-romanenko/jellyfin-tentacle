@@ -861,6 +861,9 @@ class _StreamSlots:
         self._protect_logged_at = -1e9
         self._protect_unlogged = 0
         self._enforcing: "set[asyncio.Task]" = set()
+        # When each owner's recent pulls began (UTC), #1035: a recording whose
+        # Jellyfin timer went while it ran is told from one that never ran.
+        self.pull_starts: "dict[str, list[datetime]]" = {}
 
     @property
     def active(self) -> int:
@@ -979,7 +982,18 @@ class _StreamSlots:
         lease.provider_id = provider_id
         self._next_id += 1
         self.leases[lease.id] = lease
+        if owner:
+            starts = self.pull_starts.setdefault(owner, [])
+            starts.append(datetime.utcnow())
+            del starts[:-20]
         return lease
+
+    def pulled(self, owner: str, since: datetime) -> bool:
+        """This owner is being pulled now, or a pull of it began at or after
+        `since` (UTC). Safe from worker threads."""
+        if any(l.owner == owner and not l.preempted for l in list(self.leases.values())):
+            return True
+        return any(t >= since for t in list(self.pull_starts.get(owner, ())))
 
     # Several providers (#704): each account carries its own number of
     # streams (provider_limit), within the overall ceiling (limit). A pull
