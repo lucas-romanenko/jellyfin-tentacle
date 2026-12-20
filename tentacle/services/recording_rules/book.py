@@ -506,10 +506,12 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict) -> None:
         elif row.start - pre > now:
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone before its start")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "Its Jellyfin recording went away; booking it again", None
-        elif row.state == "recording" and row.stop <= now:
+        elif row.stop <= now and (row.state == "recording" or _pulled(row, pre)):
             # A guide refresh deletes the timer once its programme has left the
             # guide (Jellyfin's RefreshTimers), while the recording runs on
-            # through its post-padding: "Recorded" at the padded end.
+            # through its post-padding: "Recorded" at the padded end. Jellyfin
+            # may still have called the timer "New" (#1035): then Tentacle's own
+            # pull of the channel in the window says it ran.
             continue
         else:
             row.state, row.reason = "ended", "Stopped before its end in Jellyfin"
@@ -519,6 +521,23 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict) -> None:
     # "lost" rows are booked again by _apply (they're like new).
     for row in db.query(RecordingBooking).filter(RecordingBooking.state == "lost").all():
         row.state = "waiting"
+
+
+# A pull that began this long before the padded start still counts as the recording's.
+PULL_SLACK = timedelta(minutes=10)
+
+
+def _pulled(row: RecordingBooking, pre: timedelta) -> bool:
+    """Tentacle pulled this booking's channel during its window (or is now)."""
+    key = row.pool_key or ""
+    if not (key[:1] == "c" and key[1:].isdigit()):
+        return False
+    try:
+        from routers.livetv import _stream_slots
+        return _stream_slots.pulled(f"channel:{int(key[1:])}", row.start - pre - PULL_SLACK)
+    except Exception as e:   # never stop the scan over it
+        logger.debug(f"[Recordings] pull check: {e}")
+        return False
 
 
 def _cancel_orphans(db: Session, jf, recording_rule_ids: set, now: datetime, summary: dict) -> None:
