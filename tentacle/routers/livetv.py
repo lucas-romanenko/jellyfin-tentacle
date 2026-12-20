@@ -277,7 +277,7 @@ _SPLICE_INDEX_MAX = 16384               # frame starts remembered (minutes of a 
 # already sent, its counters continued. Anything less goes out as it came.
 _SPLICE_PROOF_FRAMES = 8
 _SPLICE_PROOF_PACKETS = 4 * 2048        # the proof must come within this
-_SPLICE_FRAMES_MAX = 65536              # frames remembered for it (minutes of a channel)
+_SPLICE_FRAMES_MAX = 16384              # frames remembered for it (~3.5 min of video + audio; replays reach ~20 s)
 _TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
 
