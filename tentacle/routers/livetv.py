@@ -317,6 +317,11 @@ def _frame_info(pkt):
             hash(es) if len(es) >= 16 else None, i)
 
 
+def _ts_after(a: int, b: int) -> bool:
+    """Decode time a is later than b (33-bit timestamps that wrap)."""
+    return 0 < (a - b) % _TS_WRAP < _TS_WRAP // 2
+
+
 def _es_bytes(pkt) -> bytes:
     """The ES bytes a packet carries (after its PES header when it has one)."""
     if not pkt[3] & 0x10:
@@ -566,7 +571,10 @@ class _ReplaySplicer:
         self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"",
                      "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
                               for pid, k in self._last_frame.items()},
-                     "held": {}, "held_at": {}, "count": 0}
+                     "held": {}, "held_at": {}, "count": 0,
+                     # PIDs whose clock stepped back on this connection (a loop):
+                     # nothing more is dropped on them.
+                     "done": set(), "seen": {}}
         self._last_frame.clear()
         self.health["replays_joined"] += 1
         out = self._mapped(held)
@@ -607,6 +615,18 @@ class _ReplaySplicer:
                 # make new frames look sent).
                 went_whole, sent_h = self._frames.get(key, (False, None))
                 keep[pid] = not (went_whole and h is not None and h == sent_h)
+                # A frame is dropped only if this PID sent this decode time
+                # with these ES bytes. On one connection decode times only go
+                # forward, so it can meet them again only if its clock steps
+                # back: the provider loops (a slate restarted with the same
+                # timestamps). That is new output, not the replay: from there
+                # nothing more is dropped on the PID.
+                done, seen = m["done"], m["seen"]
+                if pid not in done and pid in seen and not _ts_after(key[1], seen[pid]):
+                    done.add(pid)
+                if pid in done:
+                    keep[pid] = True
+                seen[pid] = key[1]
                 if opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
                     held[pid] = []      # the frame that may be torn: held to its end
                     m["held_at"][pid] = m["count"]

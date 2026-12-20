@@ -288,5 +288,85 @@ class OtherClock(unittest.IsolatedAsyncioTestCase):
                 self.assertOnOneClock(got, f"seed {seed}")
 
 
+class LoopAfterJoin(unittest.TestCase):
+    """After a join on frames, dropping ends where the replay ends: at the last
+    frame sent before the break, or when the connection's clock steps back (a
+    looping slate). Frames the provider sends again after that go out."""
+
+    def _splicer(self, upto: int):
+        import routers.livetv as livetv
+        sp = livetv._ReplaySplicer(1, {"replays_joined": 0, "replay_bytes_skipped": 0})
+        sp.sent(b"".join(mux()(n) for n in range(4 * upto)))
+        sp.begin(0.0, 0.0)
+        return sp
+
+    @staticmethod
+    def _units(body: bytes) -> Counter:
+        return Counter((u, k) for _, u, k, *_ in read(body))
+
+    def test_a_loop_after_the_replay_reached_the_break_goes_out(self):
+        sp = self._splicer(3000)
+        b = mux(OTHER, 5)
+        out = sp.feed(b"".join(b(n) for n in range(4 * 2700, 4 * 3300)), 0.1)
+        self.assertIsNotNone(sp._map, "joined on frames")
+        self.assertEqual({(u, k) for u in range(3000, 3300) for k in range(4)}, set(self._units(out)))
+        loop = b"".join(b(n) for n in range(4 * 3300))
+        again = b"".join(sp.feed(loop, 1.0 + i) for i in range(3))
+        self.assertEqual(3 * len(loop), len(again), "every looped byte goes out")
+        self.assertEqual({(u, k): 3 for u in range(3300) for k in range(4)}, dict(self._units(again)))
+
+    def test_a_loop_before_the_replay_reached_the_break_goes_out(self):
+        sp = self._splicer(3000)
+        b = mux(OTHER, 5)
+        out = sp.feed(b"".join(b(n) for n in range(4 * 2700, 4 * 2900)), 0.1)
+        self.assertIsNotNone(sp._map, "joined on frames")
+        self.assertEqual(b"", out, "the replay itself is dropped")
+        loop = b"".join(b(n) for n in range(4 * 2900))
+        again = sp.feed(loop, 1.0) + sp.feed(loop, 2.0)
+        self.assertEqual(2 * len(loop), len(again), "the restarted clock ends the dropping")
+
+    def test_the_replay_itself_is_still_dropped(self):
+        sp = self._splicer(3000)
+        b = mux(OTHER, 5)
+        out = sp.feed(b"".join(b(n) for n in range(4 * 2700, 4 * 3000)), 0.1)
+        out += sp.feed(b"".join(b(n) for n in range(4 * 3000, 4 * 3100)), 0.2)
+        self.assertEqual({(u, k) for u in range(3000, 3100) for k in range(4)}, set(self._units(out)))
+        self.assertEqual(1, max(self._units(out).values()), "nothing repeated")
+
+    def test_a_frame_sent_again_at_the_same_time_ends_the_dropping(self):
+        """A one-frame loop: the very frame just seen comes again with the
+        same decode time. It goes out (a repeat), it is not a lost frame."""
+        sp = self._splicer(3000)
+        b = mux(OTHER, 5)
+        self.assertEqual(b"", sp.feed(b"".join(b(n) for n in range(4 * 2700, 4 * 2900)), 0.1))
+        again = sp.feed(b"".join(b(n) for n in range(4 * 2899, 4 * 2901)), 1.0)
+        self.assertEqual({(u, k) for u in (2899, 2900) for k in range(4)}, set(self._units(again)))
+
+    def test_random_joins_then_loops_lose_nothing_of_the_loop(self):
+        rng = random.Random(1029)
+        groups = [(OTHER, 5), (-OTHER, 11), (WRAP - 3 * OTHER, 2), (0, 7)]
+        for seed in range(500):
+            upto = rng.randint(200, 1200)
+            sp = self._splicer(upto)
+            b = mux(*rng.choice(groups))
+            start = upto - rng.randint(45, 180)
+            reach = rng.randint(start + 45, upto + 150)
+            sp.feed(b"".join(b(n) for n in range(4 * start, 4 * reach)), 0.1)
+            if sp._map is None:
+                continue                # not joined on frames: nothing is dropped anyway
+            lo = rng.randint(0, start)
+            hi = rng.randint(lo + 1, reach)
+            loop = b"".join(b(n) for n in range(4 * lo, 4 * hi))
+            pieces, at = [], 0
+            while at < len(loop):
+                k = rng.randint(1, 9000)
+                pieces.append(sp.feed(loop[at:at + k], 1.0))
+                at += k
+            got = self._units(b"".join(pieces))
+            want = {(u, k) for u in range(lo, hi) for k in range(4)}
+            # A frame still held at the end of what was fed is not out yet.
+            self.assertLessEqual(len(want - set(got)), 4, f"seed {seed}: looped frames dropped")
+
+
 if __name__ == "__main__":
     unittest.main()
