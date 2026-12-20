@@ -79,6 +79,14 @@ def set_premiere(jf, item_id: str, start: datetime) -> Optional[bool]:
     return bool(body.get("set")) if status == 200 else None
 
 
+NO_DURATION = "ffprobe gave no duration"     # a plugin before #1033 stopped there
+
+
+def _length(seconds) -> str:
+    """A probed length, or "no length" when ffprobe gave none (#1033)."""
+    return "no length" if seconds is None else _hours(seconds)
+
+
 def _hours(seconds) -> str:
     s = int(seconds or 0)
     return f"{s // 3600} h {s % 3600 // 60:02d} min" if s >= 3600 else f"{s // 60} min"
@@ -105,6 +113,9 @@ def _due(row: Optional[RecordingCheck], now: datetime) -> bool:
         return True         # far shorter than its window, from a plugin before #924 (a clock that went back): once more
     if row.state == "not_fixed" and row.wall is not None and row.wall < 60 and not row.attempts:
         return True         # judged by v1.42's 1 s window (#900, #931): once more
+    if (row.state == "failed" and row.detail == NO_DURATION and row.attempts == MAX_ATTEMPTS
+            and not (row.updated_at and row.updated_at + RETRY_AFTER > now)):
+        return True         # given up by a plugin before #1033 (no duration: now copied): once more
     if row.state in DONE:
         return False
     return (row.attempts or 0) < MAX_ATTEMPTS and not (row.updated_at and row.updated_at + RETRY_AFTER > now)
@@ -133,14 +144,15 @@ def check(db: Session, jf, item: dict, row: Optional[RecordingCheck], now: datet
     elif state in ("no_window", "ok"):
         row.attempts = (row.attempts or 0) + 1
     elif state == "retimed":
-        msg = (f"Recording “{name}”: its clock jumped ({_hours(row.duration)} for {_hours(row.wall)} recorded); "
+        msg = (f"Recording “{name}”: its clock jumped ({_length(row.duration)} for {_hours(row.wall)} recorded); "
                f"copied with continuous timestamps, now {_hours(row.after)}")
         logger.info(f"[Recording check] {msg}")
         log_activity(db, "livetv_recording_retimed", msg, {"item_id": row.item_id, "duration": row.duration,
                                                             "wall": row.wall, "after": row.after})
     elif state == "not_fixed":
         row.attempts = (row.attempts or 0) + 1       # asked again at most once (#931)
-        msg = (f"Recording “{name}” shows as {_hours(row.duration)} for {_hours(row.wall)} recorded, and a copy "
+        shows = "shows no length" if row.duration is None else f"shows as {_hours(row.duration)}"
+        msg = (f"Recording “{name}” {shows} for {_hours(row.wall)} recorded, and a copy "
                f"with continuous timestamps didn't fix it: left as it was")
         logger.warning(f"[Recording check] {msg}")
         log_activity(db, "livetv_recording_not_fixed", msg, {"item_id": row.item_id})
