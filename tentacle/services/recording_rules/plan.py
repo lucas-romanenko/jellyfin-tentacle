@@ -204,7 +204,7 @@ def rerun(rule: Rule, o: Option, schedule: Optional[S.Schedule]) -> Optional[str
         return None
     a = o.airing
     if rule.kind == "team":
-        why = S.verdict(schedule, a.start, o.opponents)
+        why = S.verdict(schedule, a.start, o.opponents, M.is_live_title(a.title))
         if why:
             return why
     if a.previously_shown and not M.is_live_title(a.title):
@@ -357,7 +357,8 @@ def _same_matchup(rule: Rule, events: list, recorded: tuple, schedule: Optional[
         regular = any(not a.from_event for a in listings)
         before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and g[1] & opponents
                   and (g[2] or not regular)]
-        if before and not _exempt(rule, listings) and not S.confirms(schedule, start, opponents):
+        if before and not _exempt(rule, listings) and not S.confirms(schedule, start, opponents,
+                                                                       any(M.is_live_title(a.title) for a in listings)):
             if ev is not None:
                 g_start, g_opp, _ = before[-1]
                 me, them = S._the(rule.league, rule.team), S._the(rule.league, sorted(g_opp & opponents)[0])
