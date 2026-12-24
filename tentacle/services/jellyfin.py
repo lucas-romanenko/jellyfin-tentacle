@@ -2430,6 +2430,15 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
             except Exception as e:
                 counts["errors"] += 1
                 logger.debug(f"[{log_prefix}] Tag push failed for '{row.title}': {e}")
+    if only is None:
+        # What the add-only rule above can't take off: a stream still tagged
+        # as a download that was deleted.
+        try:
+            from services import stale_download_tags
+            counts["written"] += stale_download_tags.drop(db, jf)
+        except Exception as e:
+            counts["errors"] += 1
+            logger.warning(f"[{log_prefix}] Checking for stale download tags failed: {e}")
     return counts
 
 
