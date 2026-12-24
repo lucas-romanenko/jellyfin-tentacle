@@ -1143,6 +1143,9 @@ class _StreamSlots:
         self._protect_logged_at = -1e9
         self._protect_unlogged = 0
         self._enforcing: "set[asyncio.Task]" = set()
+        # When each owner's recent pulls began (UTC), #1035: a recording whose
+        # Jellyfin timer went while it ran is told from one that never ran.
+        self.pull_starts: "dict[str, list[datetime]]" = {}
 
     @property
     def active(self) -> int:
@@ -1261,7 +1264,18 @@ class _StreamSlots:
         lease.provider_id = provider_id
         self._next_id += 1
         self.leases[lease.id] = lease
+        if owner:
+            starts = self.pull_starts.setdefault(owner, [])
+            starts.append(datetime.utcnow())
+            del starts[:-20]
         return lease
+
+    def pulled(self, owner: str, since: datetime) -> bool:
+        """This owner is being pulled now, or a pull of it began at or after
+        `since` (UTC). Safe from worker threads."""
+        if any(l.owner == owner and not l.preempted for l in list(self.leases.values())):
+            return True
+        return any(t >= since for t in list(self.pull_starts.get(owner, ())))
 
     # Several providers (#704): each account carries its own number of
     # streams (provider_limit), within the overall ceiling (limit). A pull
@@ -4516,17 +4530,18 @@ def sync_epg(provider_id: int, db: Session = Depends(get_db)):
     return {"success": True, "message": f"EPG sync started for {len(all_channels)} channels ({enabled_count} enabled)"}
 
 
-def _run_epg_sync_background(provider_data: dict, attempts: int = 3):
+def _run_epg_sync_background(provider_data: dict, attempts: int = 3, fresh: bool = False):
     """Background EPG sync — stream-parses full XMLTV, keeps programs for ALL provider channels.
     Every download's outcome is remembered for the guide retry (run_guide_top_up);
-    a sync with nothing to download (no channels, no guide URL) is not one."""
-    ok = _sync_epg_once(provider_data, attempts)
+    a sync with nothing to download (no channels, no guide URL) is not one.
+    fresh: download the feed even when its disk copy (8 h) is still kept."""
+    ok = _sync_epg_once(provider_data, attempts, fresh)
     if ok is not None:
         _note_epg_attempt(provider_data["id"], bool(ok))
     return bool(ok)
 
 
-def _sync_epg_once(provider_data: dict, attempts: int = 3):
+def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
     """One guide sync of one provider (see _run_epg_sync_background): up to
     `attempts` downloads, 30 s and 60 s apart. None: nothing to download."""
     pid = provider_data["id"]
@@ -4599,7 +4614,7 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3):
                         channel_ids=epg_ids,
                         user_agent=provider_data["user_agent"],
                         on_progress=on_progress,
-                        force_download=attempt > 1,
+                        force_download=fresh or attempt > 1,
                         resolve_channels=_resolve,
                     )
                     if programs:
@@ -4806,7 +4821,10 @@ _GUIDE_RETRY_AFTER = (timedelta(minutes=5), timedelta(minutes=15), timedelta(min
 # A Retry-After longer than this is read as this: the guide must not wait a day.
 _GUIDE_RETRY_AFTER_MAX = timedelta(hours=6)
 # After a sync that worked: what it could get is stored, another one within
-# this long would read the same feed (8 h disk cache) or a barely newer one.
+# this long would get the same feed or a barely newer one. A top-up downloads
+# the feed (fresh=True): read from the 8 h disk copy, the top-up 6 h after a
+# sync re-read the same feed whose guide was running out, and a guide that had
+# ended waited 12 h for a provider's fixed feed instead of 6.
 _GUIDE_RESYNC_AFTER = timedelta(hours=6)
 GUIDE_ALERT_AFTER = timedelta(hours=6)
 # Each provider's last guide sync in the setting _GUIDE_TOP_UP_KEY:
@@ -5115,7 +5133,7 @@ def run_guide_top_up() -> None:
             logger.info(f"[LiveTV] The guide of '{provider.name}' {reason}: syncing it again")
             _set_sync_status(provider.id, {"phase": "epg", "status": "running", "progress": 0,
                                            "message": f"The guide {reason}: syncing it again..."})
-            if _run_epg_sync_background(_epg_provider_data(provider, rows), attempts=1):
+            if _run_epg_sync_background(_epg_provider_data(provider, rows), attempts=1, fresh=True):
                 synced = True
         if synced:
             start_jellyfin_guide_refresh(db)

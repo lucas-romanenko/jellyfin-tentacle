@@ -45,6 +45,11 @@ _wanted_lock = threading.Lock()
 # cached; searches started in Radarr/Sonarr themselves are noticed through
 # their command lists (see _watch_arr_searches) and refresh it at once.
 UNRELEASED_TTL = 60
+# How long a request waits for another one's read of the wanted lists before
+# it answers with the lists it last had. Every waiting request holds the pooled
+# connection its sign-in took: waiting out a slow Radarr/Sonarr read let polls
+# take the whole pool, and every route failed until the read ended (#1020).
+_WANTED_WAIT = 5.0
 SEARCHING_LIMIT = 20
 # Queue ids seen on the previous poll. When one disappears a download finished
 # (or was removed), so the wanted lists are re-read rather than showing that
@@ -774,18 +779,25 @@ def _get_wanted(db: Session) -> dict:
     cached = _fresh_wanted()
     if cached is not None:
         return cached
-    with _wanted_lock:
+    if not _wanted_lock.acquire(timeout=_WANTED_WAIT):
+        # Another request's read is slow: answer with what was read last (it
+        # stays when a change drops the cache) rather than wait it out.
+        return _unreleased_cache.get("last") or {"unreleased": [], "searching": []}
+    try:
         cached = _fresh_wanted()  # fetched by the request we waited for
         if cached is not None:
             return cached
         gen = _unreleased_cache.get("gen", 0)
         result = _fetch_wanted(db)
+        _unreleased_cache["last"] = result
         # Counted from when the lists were read, not from when the fetch
         # started: a fetch slower than the TTL was stored already expired.
         if _unreleased_cache.get("gen", 0) == gen:
             _unreleased_cache["data"] = result
             _unreleased_cache["ts"] = time.time()
         return result
+    finally:
+        _wanted_lock.release()
 
 
 def _wanted_part(app: str, fetch) -> dict:

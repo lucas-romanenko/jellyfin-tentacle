@@ -587,7 +587,7 @@ class JellyfinService:
 
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
-                          file_name: str = None) -> Optional[dict]:
+                          file_name: str = None, with_path: bool = False) -> Optional[dict]:
         """Find a Jellyfin item by TMDB ID, with title+year fallback.
 
         Jellyfin has no server-side filter for a specific provider ID value.
@@ -599,7 +599,7 @@ class JellyfinService:
         the replaced file's item, which Jellyfin removes on its next scan, and
         a VOD copy of the same film shares its TMDB id.
         """
-        items = self._fetch_all_items(media_type, with_path=bool(file_name))
+        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name))
         tmdb_str = str(tmdb_id)
 
         def same_file(item):

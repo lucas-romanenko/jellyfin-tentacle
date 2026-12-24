@@ -54,7 +54,7 @@ class _Base(unittest.TestCase):
 
     def verdicts(self, table):
         """check_stream stand-in: `table` maps a stream id to True/False/None."""
-        def check(db, media_type, kind, stream_id, url, provider):
+        def check(db, media_type, kind, stream_id, url, provider, **kw):
             self.probed.append(stream_id)
             return table.get(stream_id)
         return mock.patch.object(sh, "check_stream", check)
@@ -181,7 +181,7 @@ class AfterTheSyncRepointsIt(unittest.TestCase):
                 out = sh.remove_dead_stream(inner.db, e.id, "admin")
                 self.assertFalse(out["ok"])
                 self.assertTrue(Path(r.strm_path).exists())
-                with mock.patch.object(sh, "check_stream", lambda db, mt, kind, sid, url, prov: sid == 1102), \
+                with mock.patch.object(sh, "check_stream", lambda db, mt, kind, sid, url, prov, **kw: sid == 1102), \
                         mock.patch.object(sh, "_live_streams_active", lambda: False):
                     sh.recheck_known_bad(inner.db)
                 self.assertEqual(inner.db.query(StreamHealth).count(), 0)

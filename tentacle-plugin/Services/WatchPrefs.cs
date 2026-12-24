@@ -20,7 +20,7 @@ public static class WatchPrefs
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(4) };
 
     /// <summary>One person's choices.</summary>
-    /// <param name="Languages">ISO 639-2/B codes, first = their main language.</param>
+    /// <param name="Languages">ISO 639-2/B codes the subtitle menu is cut to, first = their main language; empty while nobody chose (the menu is left as it is).</param>
     /// <param name="SubtitleMode">off | always | foreign.</param>
     /// <param name="SkipIntro">button | auto | off.</param>
     /// <param name="SkipCredits">button | auto | off.</param>
@@ -85,6 +85,14 @@ public static class WatchPrefs
         if (!root.TryGetProperty("subtitle_languages", out var langs) || langs.ValueKind != JsonValueKind.Array)
         {
             return null;
+        }
+
+        // What the menu is cut to: empty while nobody (they or the household)
+        // chose languages, then the menu is left as Jellyfin lists it (#1017).
+        // An older server doesn't send it: its subtitle_languages, as before.
+        if (root.TryGetProperty("menu_languages", out var menu) && menu.ValueKind == JsonValueKind.Array)
+        {
+            langs = menu;
         }
 
         string Text(string name, string fallback)

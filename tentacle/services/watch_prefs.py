@@ -141,6 +141,12 @@ def for_person(db, user: TentacleUser) -> dict:
         out[field] = v if v else start[field]
         own[field] = bool(v)
     out["own"] = own
+    # What the player's subtitle menu is cut to (the plugin): their own
+    # languages, or the household's an admin set. Empty while both are only
+    # the built-in English: most people never set a subtitle language in
+    # Jellyfin, and cutting to English hid every other track (#1017).
+    chosen = "subtitle_languages" in chosen_defaults(db, kids=bool(user.kids_level))
+    out["menu_languages"] = list(out["subtitle_languages"]) if (langs or chosen) else []
     return out
 
 

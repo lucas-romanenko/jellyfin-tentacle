@@ -22,11 +22,12 @@ Services/DeletedUserPlaylists.cs        On UserDeletedEventArgs: removes data/pl
 Services/LiveTvProbePatch.cs            Harmony prefix on LiveStreamHelper.AddMediaInfoWithProbe: a Tentacle channel's first open skips Jellyfin's fixed 3 s wait before the probe (jellyfin-notes.md "How long a live channel takes to start")
 Services/VodSubtitleExtractionPatch.cs  Harmony prefix on SubtitleEncoder.ExtractSubtitlesForFile, Tentacle VOD inputs only: first asks Tentacle for its copies of the .srt tracks (GET /api/subtitles/{source}/embedded?wait=1200, then /stream/{n}.srt, as the person SubtitleCallerFilter remembered for that media source) and writes them into Jellyfin's subtitle cache; only when Tentacle has none does Jellyfin read the file: the same ffmpeg writes <n>.partial.<ext>, renamed into the cache only after exit 0 with no input error ("Stream ends prematurely")
 Services/SubtitleCallerFilter.cs  remembers the caller's token per media source on PlaybackInfo and /Videos/.../Subtitles (Jellyfin extracts every text track in the background at PlaybackInfo, outside any request: no HttpContext there)
-Services/SubtitleMenuFilter.cs  PlaybackInfo + UserLibrary.GetItem: subtitle streams cut to the caller's languages (WatchPrefs), one per language and kind (plain/SDH/forced), files beside the title before tracks inside, plain titles ("English SDH"; Localized* set to words the title contains so Jellyfin's DisplayTitle adds only the format), DefaultSubtitleStreamIndex moved to the stand-in; a play POSTs /api/subtitles/playing/{item} (once per person and title per 30 min)
+Services/SubtitleMenuFilter.cs  PlaybackInfo + UserLibrary.GetItem: subtitle streams cut to the caller's `menu_languages` (WatchPrefs; empty while neither they nor the household chose: left as is; a title with none of them: left as is, #1017), one per language and kind (plain/SDH/forced), files beside the title before tracks inside, plain titles ("English SDH"; Localized* set to words the title contains so Jellyfin's DisplayTitle adds only the format), DefaultSubtitleStreamIndex moved to the stand-in; a play POSTs /api/subtitles/playing/{item} (once per person and title per 30 min)
 Services/WatchPrefs.cs  each person's subtitle/skip choices from /api/watch/prefs (caller's token), kept 10 min, dropped by Notify topic "watch"
 Api/SubtitlesController.cs  /TentacleSubs/* for tentacle-subs.js
-Services/SegmentProvider.cs  IMediaSegmentProvider "Tentacle" (registered as a singleton): Episode/Movie; reads GET /api/segments/{item} (Intro / Outro, ms → ticks)
+Services/SegmentProvider.cs  IMediaSegmentProvider "Tentacle" (registered as a singleton): episodes only (Tentacle never makes film segments, #1016; a failed read logged once per outage); reads GET /api/segments/{item} (Intro / Outro, ms → ticks)
 Api/SegmentsController.cs  POST /Tentacle/Segments/Refresh (admin key): IMediaSegmentManager.RunSegmentPluginProviders(item, library options, overwrite) per item
+Services/SegmentRepublisher.cs  ItemUpdated (MetadataImport) on an Episode/Movie left with no segments: RunSegmentPluginProviders again, one at a time in the background (Jellyfin deletes an item's segments when its file's mtime changes, e.g. a rewritten .strm; Tentacle's times didn't change so it never calls Refresh, #1014)
 Inject/tentacle-subs.js  Jellyfin Web: the person's skip choice → localStorage "<user>-segmentTypeAction__Intro|Outro" (AskToSkip/Skip/None: Jellyfin Web keeps media segment actions per device), format words off the subtitle menu, "Subtitles wrong? Get another", the "Getting the subtitles ready (34%)…" note after a pick, Jellyfin's "Skip Outro" button relabelled "Skip credits"
 Services/VodProbeOncePatch.cs           Harmony prefix on MediaSourceManager.GetPlaybackMediaSources: a Tentacle VOD item that already has a video stream, probed at the address its .strm holds now, is not re-probed at every PlaybackInfo (a re-pointed .strm is, #775) (Jellyfin probes every .strm at every play; ~3.4 s per provider film start)
 HomeScreen/                             HomeScreenManager (per-user home config from the server, awaited and shared per user)
@@ -117,8 +118,10 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   refresh as it stops (#900). A window that means over 60 Mbit/s is
   `no_window`, never a copy. A probed length that means over 60 Mbit/s
   for the file's own bytes is a clock that went back (#924: a 4 h game
-  probes as seconds) and is copied too; short for its window alone isn't
-  (split parts, late starts). On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
+  probes as seconds) and is copied too, and so is no duration at all
+  (#1033: a clock that stepped back twice probes `duration=N/A`; a file
+  ffmpeg can't read fails at the copy, a copy without a duration is never
+  swapped in); short for its window alone isn't (split parts, late starts). On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
   -c copy -f mpegts`, nice 19, one at a time) writes `.<name>.retime.tmp`
   beside it; the copy replaces it (one rename, mtime kept) only when its
   length fits the window and its bytes, it has 95 % of the bytes and the file didn't

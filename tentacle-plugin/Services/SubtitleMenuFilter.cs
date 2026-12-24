@@ -26,7 +26,9 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// reading Jellyfin would start again. Names are plain ("English",
 /// "English SDH"). The default track Jellyfin picked by the person's
 /// language and mode is kept, or moved to the entry that stands for it.
-/// Nothing changes when Tentacle can't say what the person reads.
+/// Nothing changes when Tentacle can't say what the person reads, while
+/// neither they nor the household chose languages, or when the title has
+/// no subtitle in their languages (#1017).
 ///
 /// A play (PlaybackInfo) also tells Tentacle the person started the title
 /// (<c>/api/subtitles/playing</c>): it gets that title's subtitles ready
@@ -183,10 +185,12 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             keep.Add(s);
         }
 
-        // A file whose tracks name no language: keep those rather than show nothing.
+        // None of their languages (a film with only Lithuanian subtitles, a
+        // dub with only French ones): the tracks it has, as Jellyfin listed
+        // them, rather than an empty menu (#1017). The cut is for long lists.
         if (keep.Count == 0)
         {
-            keep.AddRange(subs.Where(s => Languages.Normalize(s.Language).Length == 0));
+            return 0;
         }
 
         var removed = subs.Where(s => !keep.Contains(s)).ToList();

@@ -14,7 +14,7 @@ from services.sonarr import (scan_sonarr_library, SonarrService, holds_series_do
                              release_vod_series_download)
 from services.duplicates import droppable_duplicates
 from services.nfo import update_nfo_tags, write_series_nfo, refresh_arr_nfo
-from services import media_files
+from services import late_imports, media_files
 from services.tagger import tentacle_owned_tags
 from services.logstream import emit_library_event
 
@@ -437,8 +437,10 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
             else:
                 logger.warning(
                     f"[Sonarr webhook] '{title}' (tmdb:{tmdb_id}) not found in Jellyfin "
-                    f"after {max_attempts} attempts — tags will be pushed on next scheduled scan"
+                    f"after {max_attempts} attempts — still looking while Jellyfin scans"
                 )
+                if event_type == "Download":
+                    late_imports.wait_for("series", tmdb_id, title)
 
         # Add item directly to matching playlists — no Jellyfin tag query needed
         try:

@@ -13,8 +13,14 @@ write games:
     Live: NHL Hockey  +  "TOR @ MTL" or "From the Bell Centre" in the description
 
 Team names and codes come from the recording rules' leagues.json and are
-compared folded (accents, case), as the rules do. Pure: no database, no
-network.
+compared folded (accents, case), as the rules do.
+
+When the listing names only one team ("Live: NHL Hockey", the rule's team
+or the one whose arena it is from), the other one and who is at home come
+from that team's schedule (recording_rules/schedule.py) for the game near
+the recording's start, when the caller gives a way to read schedules
+(`schedule_of`); with no game near, or none known, the card keeps the one
+team. Pure: no database, no network (the caller's `schedule_of` reads).
 """
 import re
 from dataclasses import dataclass, field
@@ -22,6 +28,7 @@ from typing import Optional
 
 from services.recording_rules import leagues as LG
 from services.recording_rules import match as M
+from services.recording_rules.schedule import GAME_NEAR
 
 
 @dataclass
@@ -244,11 +251,77 @@ def _film(category: str, genres: list) -> bool:
     return bool(words & {"movie", "movies", "film", "films", "feature film", "cinema"})
 
 
+def _with_opponent(s: Subject, schedule_of, start, home: Optional[dict]) -> Subject:
+    """A game the listing names one team of: the other from that team's
+    schedule, the one game of theirs within GAME_NEAR of `start`, home and
+    away as the schedule says. Unchanged when the schedule can't say, or
+    when it says the team plays away from the arena the listing is from
+    (`home`)."""
+    if s.kind != "game" or len(s.teams) != 1 or start is None or schedule_of is None:
+        return s
+    team = s.teams[0]
+    try:
+        sched = schedule_of(s.league["id"], team["id"])
+    except Exception:
+        return s
+    near = [g for g in (getattr(sched, "games", None) or []) if abs(g.start - start) <= GAME_NEAR]
+    if len(near) != 1:
+        return s        # no game then, or two (a doubleheader): not ours to pick
+    g = near[0]
+    other = LG.team(s.league["id"], g.opponent) if g.opponent else None
+    if other is None or other["id"] == team["id"]:
+        return s
+    at_home = g.home
+    if home is not None and home["id"] == team["id"]:
+        if at_home is False:
+            return s    # the listing is from their arena, the schedule says away: neither is sure
+        at_home = True
+    if at_home is True:
+        teams, at = [other, team], True
+    elif at_home is False:
+        teams, at = [team, other], True
+    else:
+        teams, at = [team, other], False
+    return Subject("game", s.title, s.league, teams, at=at, year=s.year, film=s.film,
+                   why=f"{s.why}; {other['name']} from {team['name']}'s schedule")
+
+
 def identify(title: str, sub_title: str = "", description: str = "", channel: str = "",
-             category: str = "", genres: Optional[list] = None, booking: Optional[dict] = None) -> Subject:
+             category: str = "", genres: Optional[list] = None, booking: Optional[dict] = None,
+             start=None, schedule_of=None) -> Subject:
     """What a recording is. `booking`: what Tentacle's recording rule knew
     when it booked it: {"kind": "team"|"series"|"keywords", "league":
-    "nhl", "team": "mtl", "why": "..."}."""
+    "nhl", "team": "mtl", "why": "..."}. `start` (naive UTC) and
+    `schedule_of(league_id, team_id)` -> schedule.Schedule or None: the
+    other team of a game the listing names one team of (module docstring)."""
+    s = _identify(title, sub_title, description, channel, category, genres, booking)
+    return with_opponent(s, description, start, schedule_of)
+
+
+def with_opponent(s: Subject, description: str, start, schedule_of) -> Subject:
+    """A game of one team: the other from its schedule (module docstring);
+    anything else as it is."""
+    if s.kind != "game" or len(s.teams) != 1:
+        return s
+    home = M.venue_team(M.fold(description or ""), s.league)
+    return _with_opponent(s, schedule_of, start, home)
+
+
+def shown_team(detail: str) -> Optional[Subject]:
+    """The one-team game a card's describe() names ("NHL: Montreal
+    Canadiens"), None when it names no single known team."""
+    league_name, _, name = (detail or "").partition(": ")
+    if not name or " vs " in name or " @ " in name:
+        return None
+    for lg in LG.leagues():
+        if lg["name"] == league_name:
+            t = next((t for t in lg.get("teams") or [] if t["name"] == name), None)
+            return Subject("game", "", lg, [t], why="the team its card shows") if t else None
+    return None
+
+
+def _identify(title: str, sub_title: str = "", description: str = "", channel: str = "",
+              category: str = "", genres: Optional[list] = None, booking: Optional[dict] = None) -> Subject:
     listing = M.Listing(title=title or "", sub_title=sub_title or "", description=description or "",
                         category=category or "", channel=channel or "")
     plain, year = clean_title(title)

@@ -835,7 +835,9 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   ints), applied only when it beats the timing as it came by 8 points AND
   stands 6 standard deviations above all other shifts (a matching subtitle
   measured 12, a wrong one 1.6). "Get another" remembers the wrong one.
-- **The player** (plugin): menus show only the person's languages; picking a
+- **The player** (plugin): menus show only the person's languages (once they
+  or the household chose some; a title with none of them keeps its tracks,
+  #1017); picking a
   track Tentacle hasn't read yet makes Jellyfin's extraction ask Tentacle
   (first in line, waits up to 20 min) and Jellyfin Web shows "Getting the
   subtitles ready (34%) — about 3 minutes left" until it appears (plugin.md).
@@ -884,7 +886,10 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   roughly half of a 12-min film, a quarter or less of an episode. ffmpeg's
   seek opens the new range before it closes the old: the relay closes the
   older background read of the same title first (`_Download.superseded`),
-  so one provider connection. Fingerprints stay in `/data/cache/fingerprints`.
+  so one provider connection. Fingerprints stay in `/data/cache/fingerprints`;
+  an item Jellyfin no longer knows loses its rows and files when its job finds
+  out and in a weekly sweep (`prune`, guarded: Jellyfin not answering, or
+  knowing none of 20+ ids, deletes nothing; #1016).
 - **Season** (`work_out_season`, after each read, in a thread with its own
   session: on the event loop a 50-episode season held Tentacle 35 s, #998):
   each episode against its 6 nearest. Every pair gives one candidate per
@@ -2028,7 +2033,8 @@ recording, never on live bytes (Lucas, 30 Oct 2026).
   premiere_set, attempts). `failed`/`no_space` are tried again after 6 h,
   3 times. A `no_window` without a wall (from a plugin before #900) is
   asked once more, and so is an `ok` far shorter than its window from a
-  plugin before #924 (a clock that went back). Activity: `livetv_recording_retimed` ("Recording fixed"),
+  plugin before #924 (a clock that went back), and a `failed` "ffprobe gave
+  no duration" a plugin before #1033 gave up on (3 tries). Activity: `livetv_recording_retimed` ("Recording fixed"),
   `livetv_recording_not_fixed` (a problem).
 
 ## YouTube per person (`services/youtube/follows.py`, `routers/my_youtube.py`, dashboard `static/js/myyoutube.js`)

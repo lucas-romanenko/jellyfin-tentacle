@@ -285,6 +285,49 @@ class TheStart(Base):
         self.assertEqual([ID], self.jf.retimes)
         self.assertEqual(("no_window", 0.0), (self.row().state, self.row().wall))
 
+    # #1033: a plugin from before gave up on a recording ffprobe couldn't time; a newer one copies it.
+
+    def test_a_given_up_no_duration_failure_is_asked_once_more(self):
+        from models.database import RecordingCheck
+        self.jf.add(ID, "Live: NHL Hockey", NOW - timedelta(hours=5))
+        self.db.add(RecordingCheck(item_id=ID, state="failed", wall=12801.0, attempts=RC.MAX_ATTEMPTS,
+                                   detail="ffprobe gave no duration", premiere_set=1,
+                                   created_at=NOW - timedelta(days=2), updated_at=NOW - timedelta(days=1)))
+        self.db.commit()
+        self.jf.answers[ID] = (200, {"state": "failed", "wall": 12801.0, "error": "ffprobe gave no duration"})
+        self.run_pass()
+        self.run_pass(now=NOW + timedelta(days=1))
+        self.assertEqual([ID], self.jf.retimes)          # once, not for ever with an older plugin
+        self.assertEqual(RC.MAX_ATTEMPTS + 1, self.row().attempts)
+
+    def test_another_given_up_failure_is_not_asked_again(self):
+        from models.database import RecordingCheck
+        self.jf.add(ID, "Live: NHL Hockey", NOW - timedelta(hours=5))
+        self.db.add(RecordingCheck(item_id=ID, state="failed", wall=12801.0, attempts=RC.MAX_ATTEMPTS,
+                                   detail="ffmpeg exited 1: boom", premiere_set=1,
+                                   created_at=NOW - timedelta(days=2), updated_at=NOW - timedelta(days=1)))
+        self.db.commit()
+        self.run_pass()
+        self.assertEqual([], self.jf.retimes)
+
+    def test_a_recording_with_no_duration_retimed_says_so(self):
+        self.jf.add(ID, "Live: NHL Hockey", NOW - timedelta(hours=5))
+        self.jf.answers[ID] = (200, {"state": "retimed", "duration": None, "wall": 12801.0, "after": 13135.0})
+        self.run_pass()
+        (event, msg), = self.activity()
+        self.assertEqual("livetv_recording_retimed", event)
+        self.assertIn("no length for 3 h 33 min recorded", msg)
+        self.assertNotIn("0 min for", msg)
+        self.assertIn("now 3 h 38 min", msg)
+
+    def test_a_recording_with_no_duration_not_fixed_says_so(self):
+        self.jf.add(ID, "Live: NHL Hockey", NOW - timedelta(hours=5))
+        self.jf.answers[ID] = (200, {"state": "not_fixed", "duration": None, "wall": 12801.0, "after": None})
+        self.run_pass()
+        (event, msg), = self.activity()
+        self.assertEqual("livetv_recording_not_fixed", event)
+        self.assertIn("shows no length for 3 h 33 min recorded", msg)
+
     def test_an_ok_far_shorter_than_its_window_is_asked_once_more(self):
         # #924: a plugin from before marked a clock that went back "ok" (333 s in 11610 s)
         from models.database import RecordingCheck
@@ -459,18 +502,27 @@ class TheWindowOnAFile(unittest.TestCase):
                                 str(d / "out"), str(d / "h.csproj")], capture_output=True, text=True, timeout=600,
                                env=cls.env)
         assert built.returncode == 0, built.stdout[-3000:]
-        (d / "ffprobe").write_text(f"#!/bin/sh\ncat '{d / 'probed'}' 2>/dev/null || echo 8262.0\n")
-        (d / "ffmpeg").write_text(f"#!/bin/sh\ntouch '{d / 'ffmpeg-ran'}'\nexit 1\n")
+        # the copy (".….retime.tmp") probes as `probed-after` when there is one
+        (d / "ffprobe").write_text(
+            f"#!/bin/sh\nfor a; do f=$a; done\n"
+            f"case $f in *.retime.tmp) [ -f '{d / 'probed-after'}' ] && exec cat '{d / 'probed-after'}';; esac\n"
+            f"cat '{d / 'probed'}' 2>/dev/null || echo 8262.0\n")
+        # fails, unless `copy-size` says how big a copy to write (the last argument)
+        (d / "ffmpeg").write_text(
+            f"#!/bin/sh\ntouch '{d / 'ffmpeg-ran'}'\nfor a; do f=$a; done\n"
+            f"[ -f '{d / 'copy-size'}' ] || exit 1\ntruncate -s \"$(cat '{d / 'copy-size'}')\" \"$f\"\n")
         for tool in ("ffprobe", "ffmpeg"):
             (d / tool).chmod(0o755)
 
-    def check(self, name, created, start=None, size=8_262_474_792, probed=None):
+    def check(self, name, created, start=None, size=8_262_474_792, probed=None, after=None, copy_size=None):
         """(state, wall) for a recording `name` last written an hour ago;
-        `created` and `start` from its last write; ffprobe says `probed` s (8262 s)."""
+        `created` and `start` from its last write; ffprobe says `probed` s (8262 s),
+        `after` s for the copy; ffmpeg writes a `copy_size` byte copy (else fails)."""
         rec = self.dir / name
-        if probed is not None:
-            (self.dir / "probed").write_text(f"{probed}\n")
-            self.addCleanup(lambda: (self.dir / "probed").unlink(missing_ok=True))
+        for file, value in (("probed", probed), ("probed-after", after), ("copy-size", copy_size)):
+            if value is not None:
+                (self.dir / file).write_text(f"{value}\n")
+                self.addCleanup((self.dir / file).unlink, missing_ok=True)
         with open(rec, "wb") as f:
             f.truncate(size)         # sparse: no real bytes
         self.addCleanup(rec.unlink)
@@ -585,6 +637,32 @@ class TheWindowOnAFile(unittest.TestCase):
                               start=lambda w: w - timedelta(seconds=600), size=20_304, probed=0.02)
         self.assertEqual("ok", state)
         self.assertFalse(self.ran_ffmpeg())
+
+    # #1033 (Rob, 20 Dec 2026): a 3.6 h game (11.65 GB) whose clock stepped back twice probed
+    # duration=N/A, and the check stopped at "ffprobe gave no duration" (failed, retried for
+    # nothing). The same copy fixed it: 13135 s for a 12801 s window, 99.999 % of the bytes.
+    # Sizes here are scaled down (the check wants size + 2 GB free beside the file).
+
+    def test_no_duration_is_copied_and_the_good_copy_swapped_in(self):
+        state, wall = self.check("Live  NHL Hockey.ts", lambda w: w - timedelta(seconds=1),
+                                 start=lambda w: w - timedelta(seconds=12801), size=50_000_000,
+                                 probed="N/A", after=13135.0, copy_size=49_999_500)
+        self.assertEqual(("retimed", 12801.0), (state, wall))
+        self.assertTrue(self.ran_ffmpeg())
+
+    def test_no_duration_and_a_copy_without_one_is_left(self):
+        state, _ = self.check("Live  NHL Hockey.ts", lambda w: w - timedelta(seconds=1),
+                              start=lambda w: w - timedelta(seconds=12801), size=50_000_000,
+                              probed="N/A", after="N/A", copy_size=49_999_500)
+        self.assertEqual("not_fixed", state)
+        self.assertTrue(self.ran_ffmpeg())
+        self.assertFalse(any(self.dir.glob(".*.retime.tmp")))       # no copy left behind
+
+    def test_no_duration_and_a_file_ffmpeg_cannot_read_fails(self):
+        state, _ = self.check("Live  NHL Hockey.ts", lambda w: w - timedelta(seconds=1),
+                              start=lambda w: w - timedelta(seconds=12801), size=50_000_000, probed="N/A")
+        self.assertEqual("failed", state)                            # the fake ffmpeg fails, but it ran
+        self.assertTrue(self.ran_ffmpeg())
 
 
 if __name__ == "__main__":

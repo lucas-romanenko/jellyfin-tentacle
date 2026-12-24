@@ -21,7 +21,10 @@ of theirs then".
 
 What a listing is, against the schedule (`verdict`):
   - a game of the team within GAME_NEAR of it, against an opponent it
-    names (or any, when it names none): the game.
+    names (or any, when it names none): the game. A listing not marked
+    live counts only up to GAME_LATE after the game's start (overtime, a
+    late join); later than that the same night it is a replay ("rerun:
+    the Maple Leafs played the Ducks at 7 pm").
   - it names an opponent the team played earlier, and no game against them
     is near: a rerun ("Canadiens played the Blackhawks on Fri 23 Oct").
   - it names another opponent than the one the team plays then: a rerun.
@@ -74,6 +77,10 @@ EUROLEAGUE = "euroleague"
 QUERIES = {True: ("", "?seasontype=3"), False: ("", "?fixture=true")}
 
 GAME_NEAR = timedelta(hours=4)          # a listing this close to a game's start is that game
+# ... but one not marked live that starts more than this after the game does
+# is a replay later that night (seen 13 Dec: "NHL Hockey" 4 h after the
+# Leafs' 7 pm game, both listings with no opponent, recorded twice)
+GAME_LATE = timedelta(hours=1)
 PLAYED_BACK = timedelta(days=21)        # soccer: a listing of a game this recent with no fixture is a rerun
 # EuroLeague clubs meet in their domestic leagues too (Real Madrid and
 # Barcelona in the ACB): games its schedule doesn't have
@@ -125,16 +132,35 @@ def _day(dt: datetime) -> str:
     return f"{local:%a} {local.day} {local:%b}"
 
 
-def verdict(s: Optional[Schedule], start: datetime, opponents: list) -> Optional[str]:
+def _near(g: Game, start: datetime, live: bool) -> bool:
+    """A listing at `start` can be game `g`: from GAME_NEAR before its start
+    (a pre-game show, an early slot) to GAME_NEAR after it when the listing
+    is marked live (joined in progress), else GAME_LATE after it."""
+    return g.start - GAME_NEAR <= start <= g.start + (GAME_NEAR if live else GAME_LATE)
+
+
+def _time(dt: datetime) -> str:
+    """ "7 pm", "7:30 pm" where the server is."""
+    local = dt.replace(tzinfo=timezone.utc).astimezone()
+    clock = f"{local.hour % 12 or 12}" + (f":{local:%M}" if local.minute else "")
+    return f"{clock} {'am' if local.hour < 12 else 'pm'}"
+
+
+def verdict(s: Optional[Schedule], start: datetime, opponents: list, live: bool = False) -> Optional[str]:
     """None: a game of the team then (or nothing known against it); else why
-    the listing at `start` naming `opponents` (leagues.json ids) is no game
-    of theirs then."""
+    the listing at `start` naming `opponents` (leagues.json ids), `live` when
+    its title says so, is no game of theirs then."""
     if s is None or not s.games:
         return None
     me = _the(s.league, s.team)
-    near = [g for g in s.games if abs(g.start - start) <= GAME_NEAR]
+    near = [g for g in s.games if _near(g, start, live)]
     if near and (not opponents or any(g.opponent in opponents for g in near)):
         return None
+    earlier = [g for g in s.games if g.start + GAME_LATE < start <= g.start + GAME_NEAR
+               and (not opponents or g.opponent in opponents)]
+    if earlier and not near:
+        g = earlier[-1]
+        return f"rerun: {me} played {_the(s.league, g.opponent, g.opponent_name)} at {_time(g.start)}"
     if opponents:
         played = [g for g in s.games if g.opponent in opponents and g.start < start - GAME_NEAR
                   and (s.complete or start - g.start <= PLAYED_BACK_OF.get(s.league, PLAYED_BACK))]
@@ -154,9 +180,9 @@ def verdict(s: Optional[Schedule], start: datetime, opponents: list) -> Optional
     return f"rerun: no {_short(s.league, s.team)} game then{after}"
 
 
-def confirms(s: Optional[Schedule], start: datetime, opponents) -> bool:
+def confirms(s: Optional[Schedule], start: datetime, opponents, live: bool = False) -> bool:
     """The schedule has a game of the team against one of `opponents` then."""
-    return s is not None and any(abs(g.start - start) <= GAME_NEAR and g.opponent in opponents for g in s.games)
+    return s is not None and any(_near(g, start, live) and g.opponent in opponents for g in s.games)
 
 
 # ── Fetching ────────────────────────────────────────────────────────────────

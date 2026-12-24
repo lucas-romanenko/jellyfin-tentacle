@@ -135,6 +135,23 @@ def _direct_url(url: str, kind, stream_id, provider) -> str:
     return url
 
 
+_PAGE_MAX_BYTES = 1 << 20
+_TOTAL_RE = re.compile(r"/\s*(\d+)\s*$")
+
+
+def _is_page(headers) -> bool:
+    """An HTML answer too small to be a film: what a provider sends for a
+    file it still lists but no longer has (#1011; the relay's
+    routers/vod._not_the_file judges it the same way)."""
+    ctype = (headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype not in ("text/html", "application/xhtml+xml"):
+        return False
+    length = (headers.get("content-length") or "").strip()
+    total = _TOTAL_RE.search(headers.get("content-range") or "")
+    size = int(total.group(1)) if total else (int(length) if length.isdigit() else None)
+    return size is None or size < _PAGE_MAX_BYTES
+
+
 def _probe_url(url: str, user_agent: str) -> bool | None:
     """Streamed range-GET reachability check. True = alive, False = definitively
     dead (HTTP error status / empty body), None = inconclusive."""
@@ -142,6 +159,8 @@ def _probe_url(url: str, user_agent: str) -> bool | None:
         with requests.get(url, headers={"Range": "bytes=0-65535", "User-Agent": user_agent},
                           timeout=(10, 15), stream=True, allow_redirects=True) as r:
             if r.status_code in (200, 206):
+                if _is_page(getattr(r, "headers", None) or {}):
+                    return False        # #1011: listed, but the file is gone
                 for chunk in r.iter_content(65536):
                     return len(chunk) > 0
                 return False
@@ -157,8 +176,11 @@ def _probe_url(url: str, user_agent: str) -> bool | None:
         return None
 
 
-def check_stream(db, media_type: str, kind: str, stream_id: int, url: str, provider: Provider) -> bool | None:
-    """True = alive, False = dead, None = couldn't determine."""
+def check_stream(db, media_type: str, kind: str, stream_id: int, url: str, provider: Provider,
+                 listed_is_alive: bool = True) -> bool | None:
+    """True = alive, False = dead, None = couldn't determine.
+    `listed_is_alive=False`: a film its catalog still lists is opened too --
+    a known-bad entry's recheck, since a listed film's file can be gone (#1011)."""
     user_agent = (provider.user_agent if provider else None) or "TiviMate/4.7.0 (Linux; Android 12)"
     # Movies: catalog check is authoritative and cheap
     if kind == "movie" and provider and provider.provider_type == "xtream":
@@ -181,7 +203,8 @@ def check_stream(db, media_type: str, kind: str, stream_id: int, url: str, provi
                     )
                 elif "info" in data:
                     # Providers signal "unknown vod_id" with an empty info block.
-                    return bool(data["info"])
+                    if not data["info"] or listed_is_alive:
+                        return bool(data["info"])
                 else:
                     # Not a get_vod_info answer at all (empty body, error JSON):
                     # fall through to the reachability probe rather than
@@ -331,7 +354,7 @@ def recheck_known_bad(db, limit: int = 0) -> dict:
         item = db.query(model).filter(model.tmdb_id == entry.tmdb_id).first()
         provider = providers.get(item.provider_id) if item else None
         rechecked += 1
-        alive = check_stream(db, entry.media_type, kind, stream_id, url, provider)
+        alive = check_stream(db, entry.media_type, kind, stream_id, url, provider, listed_is_alive=False)
         entry.last_checked_at = datetime.utcnow()
         if alive is True:
             cleared.append(entry.title)
@@ -515,3 +538,37 @@ def remove_dead_stream(db, entry_id: int, user_name: str = None) -> dict:
     db.delete(entry)
     db.commit()
     return {"ok": True, "title": label}
+
+
+_noted_dead: dict = {}                 # (provider id, kind, stream id) -> when the relay last noted it
+_NOTE_AGAIN_SECONDS = 3600
+
+
+def note_dead_at_play(provider_id: int, kind: str, stream_id: int) -> bool:
+    """The relay found this title's file gone (#1011: listed, but the
+    provider answers a page). The catalog check can't see that, so record it
+    as known bad here, as a sweep's dead verdict is: the duplicates rule
+    then never deletes a download in its favour, and the weekly recheck
+    opens the file before clearing it. Films only (a film's .strm names its
+    stream id; an episode's would need every episode file read). True when
+    an entry was written."""
+    key = (provider_id, kind, stream_id)
+    now = time.monotonic()
+    if kind != "movie" or now - _noted_dead.get(key, -1e9) < _NOTE_AGAIN_SECONDS:
+        return False
+    _noted_dead[key] = now
+    db = SessionLocal()
+    try:
+        for m in db.query(Movie).filter(Movie.provider_id == provider_id, Movie.strm_path.isnot(None)).all():
+            url = _read_strm(m.strm_path)
+            if url and _parse_stream_id(url) == ("movie", stream_id):
+                _mark_bad(db, "movie", m.tmdb_id, m.title, None, m.strm_path, url)
+                logger.info(f"[Stream health] {m.title}: its file is gone at the provider (found at play); "
+                            f"known bad until a recheck opens it")
+                return True
+        return False
+    except Exception as e:
+        logger.warning(f"[Stream health] couldn't note a dead file at play ({type(e).__name__}: {e})")
+        return False
+    finally:
+        db.close()

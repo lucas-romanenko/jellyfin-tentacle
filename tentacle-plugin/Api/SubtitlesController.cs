@@ -28,7 +28,7 @@ public class SubtitlesController : ControllerBase
         _logger = logger;
     }
 
-    private string? Url(string path)
+    private string? SubtitleUrl(string path)
     {
         var baseUrl = Plugin.Instance?.Configuration?.TentacleUrl?.TrimEnd('/');
         if (string.IsNullOrEmpty(baseUrl))
@@ -42,7 +42,7 @@ public class SubtitlesController : ControllerBase
 
     private async Task<ActionResult> Forward(HttpClient client, HttpMethod method, string path, string? body = null)
     {
-        var url = Url(path);
+        var url = SubtitleUrl(path);
         if (url is null)
         {
             return StatusCode(503, new { detail = "Tentacle isn't set up in the plugin" });

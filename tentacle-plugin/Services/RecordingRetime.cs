@@ -15,7 +15,8 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// see <see cref="Began"/>, to its last write). Far over it, ffmpeg copies the file
 /// (<c>-fflags +genpts+discardcorrupt -c copy</c>: its MPEG-TS input carries on across a
 /// timestamp jump instead of keeping it) into a hidden temp file next to it. Far too short for
-/// its own bytes (the clock went back, #924) is copied the same way. The copy takes the
+/// its own bytes (the clock went back, #924) or no duration at all (it went back further, #1033)
+/// is copied the same way. The copy takes the
 /// recording's place (one rename) only when its length fits the window and its bytes, it
 /// kept nearly every byte and the recording didn't change meanwhile; otherwise the copy is
 /// deleted and the recording stays as it was.
@@ -205,13 +206,11 @@ public static class RecordingRetime
             return new Outcome("no_window", Wall: Math.Max(0, wall));
         }
 
+        // No duration at all is a clock that went back further still (#1033: a 3.6 h game whose
+        // clock stepped back twice probes duration=N/A): copied the same way. A file ffmpeg
+        // can't read fails at the copy, and a copy without a duration is never swapped in.
         var duration = await Probe(ffprobe, path, cancellationToken).ConfigureAwait(false);
-        if (duration is null)
-        {
-            return new Outcome("failed", Wall: wall, Error: "ffprobe gave no duration");
-        }
-
-        if (!TooLong(duration.Value, wall) && !TooShort(duration.Value, size))
+        if (duration is { } probed && !TooLong(probed, wall) && !TooShort(probed, size))
         {
             return new Outcome("ok", duration, wall);
         }
@@ -225,8 +224,8 @@ public static class RecordingRetime
         var temp = TempPath(path);
         DeleteQuietly(temp);
         logger?.LogInformation(
-            "[Tentacle] Recording {Path}: probed {Duration:F0} s in a {Wall:F0} s window, copying it with continuous timestamps{Dry}",
-            path, duration, wall, dryRun ? " (dry run)" : string.Empty);
+            "[Tentacle] Recording {Path}: probed {Duration} s in a {Wall:F0} s window, copying it with continuous timestamps{Dry}",
+            path, duration?.ToString("F0", CultureInfo.InvariantCulture) ?? "no duration", wall, dryRun ? " (dry run)" : string.Empty);
         var swapped = false;
         try
         {
@@ -263,7 +262,9 @@ public static class RecordingRetime
             File.SetLastWriteTimeUtc(temp, written);
             File.Move(temp, path, overwrite: true);
             swapped = true;
-            logger?.LogInformation("[Tentacle] Recording {Path}: retimed, {Duration:F0} s → {After:F0} s", path, duration, after);
+            logger?.LogInformation(
+                "[Tentacle] Recording {Path}: retimed, {Duration} s → {After:F0} s",
+                path, duration?.ToString("F0", CultureInfo.InvariantCulture) ?? "no duration", after);
             return new Outcome("retimed", duration, wall, after);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

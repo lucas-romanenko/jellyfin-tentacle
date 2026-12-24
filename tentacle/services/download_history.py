@@ -100,11 +100,15 @@ def _any_rows(db: Session, model, tmdb_ids: set) -> dict:
 
 
 def _removed_at(db: Session, h: DownloadHistory) -> Optional[datetime]:
-    """When it was deleted, from the deletion log (by title), if it says."""
+    """When it was deleted, from the deletion log (by title and kind: a film
+    and a series of one name are two titles, #1016; rows logged before the
+    log had a kind match either), if it says."""
     if not h.title:
         return None
+    from sqlalchemy import or_
     row = (db.query(DeletionLog.created_at)
-           .filter(DeletionLog.name == h.title, DeletionLog.created_at >= h.created_at)
+           .filter(DeletionLog.name == h.title, DeletionLog.created_at >= h.created_at,
+                   or_(DeletionLog.media_type.is_(None), DeletionLog.media_type == h.media_type))
            .order_by(DeletionLog.created_at).first())
     return row[0] if row else None
 
