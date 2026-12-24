@@ -317,6 +317,10 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   It then releases the VOD row itself (films `release_vod_download`, #549;
   series `release_vod_series_download`, #617) and deletes the request, so
   it doesn't depend on the webhook coming in time or at all.
+- A show's `downloaded_at` (what "Downloaded TV" sorts by): the Download
+  webhook, and each Sonarr scan from Sonarr's import history in one call
+  (`_import_dates`: a year back after a start, then what is new), so a missed
+  webhook doesn't leave an old date. Never moved back.
 - **Duplicates rule** (#872, `services/duplicates_auto.py`): setting
   `duplicates_rule` = off (default, also on upgrade) / download / stream;
   a 15-min job, nothing while off. It decides each pending duplicate
