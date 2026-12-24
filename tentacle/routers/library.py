@@ -735,6 +735,7 @@ def delete_download(
     jf_url = get_setting(db, "jellyfin_url", "")
     jf_key = get_setting(db, "jellyfin_api_key", "")
     jf_item_id = _validate_jellyfin_item_id(jellyfin_item_id) if jellyfin_item_id else None
+    jf_path = None      # the item's path as Jellyfin sees it
     jf = None
     if jf_url and jf_key:
         jf = JellyfinService(jf_url, jf_key, user.jellyfin_user_id)
@@ -761,9 +762,12 @@ def delete_download(
                     f"Delete-download tmdb:{tmdb_id}: supplied Jellyfin id {jf_item_id} is not "
                     f"that {jf_type.lower()} — ignoring it (user={user.display_name})")
                 jf_item_id = None
+            else:
+                jf_path = supplied.get("Path")
         if not jf_item_id:
-            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type)
+            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type, with_path=True)
             jf_item_id = jf_item["Id"] if jf_item else None
+            jf_path = jf_item.get("Path") if jf_item else None
 
     # Delete from Radarr/Sonarr (removes files from disk). Track whether the
     # backend that owns the files was attempted and whether it actually succeeded
@@ -808,8 +812,17 @@ def delete_download(
 
     # Delete from Jellyfin
     jf_deleted = False
+    jf_result = "item not found"
     if jf_item_id and jf_url and jf_key:
         jf_deleted = jf.delete_item(jf_item_id)
+        jf_result = "yes" if jf_deleted else "refused"
+        # DELETE /Items also deletes the files, which Jellyfin refuses when its
+        # media folders are read-only. Radarr/Sonarr has removed them already:
+        # tell Jellyfin the path is gone, and it drops the item within a minute
+        # or so. Without that it stayed on Home until the next library scan (#910).
+        if not jf_deleted and jf_path and (radarr_deleted or sonarr_deleted):
+            if jf.notify_media_updated([jf_path], "Deleted"):
+                jf_result = "refused, told that the files are gone"
 
     # Delete from Tentacle DB (+ duplicate tombstones — deliberate delete is a
     # clean slate, the title may legitimately re-import from VOD later)
@@ -828,7 +841,7 @@ def delete_download(
     log_deletion(db, kind="download-delete", name=title, media_type=media_type, reason="manual",
                  user_name=user.display_name,
                  detail=f"{arr_name} delete (files removed): {'yes' if (radarr_deleted or sonarr_deleted) else 'not configured'}; "
-                        f"Jellyfin delete: {'yes' if jf_deleted else 'item not found'}")
+                        f"Jellyfin delete: {jf_result}")
 
     emit_library_event(f"{media_type}_removed", {
         "tmdb_id": tmdb_id, "title": title, "media_type": media_type,
@@ -845,7 +858,7 @@ def delete_download(
     logger.info(
         f"Delete-download tmdb:{tmdb_id} ({media_type}): "
         f"radarr={radarr_deleted}, sonarr={sonarr_deleted}, "
-        f"jellyfin={jf_deleted}, user={user.display_name}"
+        f"jellyfin={jf_deleted} ({jf_result}), user={user.display_name}"
     )
 
     # jf_deleted may be False if the item wasn't found in Jellyfin (already gone) —
