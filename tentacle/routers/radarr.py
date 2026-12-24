@@ -18,7 +18,7 @@ from models.database import get_db, Provider, Movie, ListItem, ListSubscription,
 from services.radarr import (scan_radarr_library, RadarrService, download_loss_looks_like_an_outage, download_kind,
                              downloaded_movie_rows, release_vod_download)
 from services.nfo import update_nfo_tags, write_movie_nfo, make_folder_name, refresh_arr_nfo
-from services import media_files
+from services import late_imports, media_files
 from services.media_files import arr_parent
 from services.duplicates import droppable_duplicates
 from services.tagger import tentacle_owned_tags
@@ -571,9 +571,14 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                         if file_name and attempt == max_attempts - 1:
                             # Never listed under that file name (another layout):
                             # the TMDB match, as before.
+                            # Not a stream of the same film, though: that is the
+                            # VOD copy, and tagging it as the download left the
+                            # real one out.
                             jf_item = jf.search_by_tmdb_id(
-                                tmdb_id, "Movie", title=movie_title, year=movie_year
+                                tmdb_id, "Movie", title=movie_title, year=movie_year, with_path=True
                             )
+                            if late_imports.is_other_stream(jf_item, file_name):
+                                jf_item = None
                             break
                         if attempt < max_attempts - 1:
                             wait = 15 * (attempt + 1)  # 15s, 30s, 45s, 60s
@@ -625,8 +630,10 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                     else:
                         logger.warning(
                             f"[Radarr webhook] '{title}' (tmdb:{tmdb_id}) not found in Jellyfin "
-                            f"after {max_attempts} attempts — tags will be pushed on next scheduled scan"
+                            f"after {max_attempts} attempts — still looking while Jellyfin scans"
                         )
+                        if event_type == "Download":
+                            late_imports.wait_for("movie", tmdb_id, title)
             except requests.HTTPError as e:
                 # Jellyfin refused a read or write of the item (e.g. it was just
                 # removed). The tags and playlists catch up on the next scan;
@@ -645,7 +652,8 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                     logger.info(f"[Radarr webhook] Added '{title}' to {result.get('added_to', 0)} playlist(s)")
                 else:
                     # Item not in Jellyfin yet — skip playlist update.
-                    # Nightly sync will pick it up once Jellyfin has indexed it.
+                    # services.late_imports (or the nightly sync) adds it once
+                    # Jellyfin has indexed it.
                     # Never do a full playlist rebuild from a webhook — clearing
                     # and re-querying all playlists can drop items whose tags
                     # haven't been indexed yet, causing content to disappear.
