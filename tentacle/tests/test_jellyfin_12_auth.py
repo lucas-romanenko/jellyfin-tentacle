@@ -76,7 +76,7 @@ class TestTalksToJellyfin12(unittest.TestCase):
         self.addCleanup(self.jf.close)
 
     def test_the_header_is_the_one_jellyfin_12_takes(self):
-        self.assertEqual({"Authorization": f'MediaBrowser Token="{TOKEN}"'}, jf_headers(TOKEN))
+        self.assertEqual(f'MediaBrowser Token="{TOKEN}"', jf_headers(TOKEN)["Authorization"])
         self.assertEqual(f'MediaBrowser Token="{TOKEN}"', jf_auth_value(TOKEN))
         self.assertEqual({}, jf_headers(""))
         self.assertEqual({}, jf_headers(None))
@@ -84,7 +84,7 @@ class TestTalksToJellyfin12(unittest.TestCase):
     def test_jellyfin_service_is_let_in(self):
         svc = JellyfinService(self.jf.url, TOKEN)
         self.assertEqual("jf12", (svc._get("/System/Info") or {}).get("ServerName"))
-        self.assertNotIn("X-Emby-Token", self.jf.seen[-1][2])
+        self.assertIn("Authorization", self.jf.seen[-1][2])
 
     def test_a_plugin_callers_token_is_verified(self):
         from routers import auth
@@ -96,11 +96,14 @@ class TestTalksToJellyfin12(unittest.TestCase):
         auth.get_setting = lambda db, k, d=None: self.jf.url if k == "jellyfin_url" else d
         self.addCleanup(setattr, auth, "get_setting", orig)
         auth._token_cache.pop(TOKEN, None)
+        self.addCleanup(auth._token_cache.pop, TOKEN, None)
+        self.addCleanup(auth._token_profiles.pop, "abcdef", None)
         self.assertEqual("abcdef", auth._resolve_token_user(DB(), TOKEN))
 
 
 class TestNoLegacyAuthTowardJellyfin(unittest.TestCase):
-    """Nothing in the server or the plugin's web code sends the legacy forms to Jellyfin."""
+    """Nothing in the server or the plugin's web code sends only the legacy forms to Jellyfin
+    (services/jellyfin_auth.py adds X-Emby-Token next to Authorization, on purpose)."""
 
     def test_server_never_sends_x_emby_token(self):
         hits = []
@@ -120,7 +123,9 @@ class TestNoLegacyAuthTowardJellyfin(unittest.TestCase):
             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
                 # Jellyfin's own routes start with a capital (/Items, /Videos, ...);
                 # Tentacle's own are /api/... and keep ?api_key=.
-                if "'X-Emby-Token'" in line or (re.search(r"'/(Items|Videos|Audio)/", line) and "api_key=" in line):
+                if re.search(r"""['"]X-Emby-Token['"]\s*:""", line) or (
+                        re.search(r"""['"]/[A-Z][A-Za-z]+/""", line) and re.search(r"[?&]api_key=", line)
+                        and "/api/" not in line):
                     hits.append(f"{p.relative_to(REPO)}:{n}")
         self.assertEqual([], hits)
 

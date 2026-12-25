@@ -9,8 +9,8 @@ The code wins where they differ.
   authorization off by default, and then answers 401 to the `X-Emby-Token`
   header and the `?api_key=` query. Only `Authorization: MediaBrowser
   Token="<t>"` and `?ApiKey=<t>` work on both 10.11 and 12 (measured on fresh
-  12.4 and 10.11.11). Server code uses `services/jellyfin_auth.jf_headers()`
-  for every call to Jellyfin (`test_jellyfin_12_auth` fails on an
+  12.4 and 10.11.11). Server code uses `services/jellyfin_auth.jf_headers()` (Authorization, plus X-Emby-Token for 10.11 behind a redirect: requests drops Authorization on a cross-host redirect)
+  for every call to Jellyfin (`test_jellyfin_12_auth` fails on any other
   `X-Emby-Token` in tentacle/ or in the plugin's web code); a URL that must
   carry the token uses `ApiKey=`. Tentacle's OWN routes still take `?api_key=`
   from the plugin and the TV app: that's Tentacle's API, not Jellyfin's.

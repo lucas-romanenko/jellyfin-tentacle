@@ -17,5 +17,11 @@ def jf_auth_value(token: Optional[str]) -> str:
 
 
 def jf_headers(token: Optional[str]) -> dict:
-    """Headers that let `token` in on Jellyfin 10.11 and 12 alike ({} without one)."""
-    return {"Authorization": jf_auth_value(token)} if token else {}
+    """Headers that let `token` in on Jellyfin 10.11 and 12 alike ({} without one).
+
+    Jellyfin 12 reads the Authorization header. X-Emby-Token goes along with it
+    (both together are let in on 12.4 and 10.11.11, measured) because `requests`
+    drops Authorization when a redirect changes host, port or scheme, and never
+    drops X-Emby-Token: a Jellyfin address that redirects keeps working on 10.11
+    as it always did."""
+    return {"Authorization": jf_auth_value(token), "X-Emby-Token": token} if token else {}

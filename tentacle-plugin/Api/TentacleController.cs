@@ -4,6 +4,7 @@ using System.Linq;
 using System.Globalization;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Tentacle.HomeScreen;
+using Jellyfin.Plugin.Tentacle.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
@@ -753,10 +754,8 @@ public class TentacleController : ControllerBase
     [Authorize(Policy = "RequiresElevation")]
     public async Task<ActionResult> GetHomeConfig([FromQuery] Guid userId)
     {
-        var req = HttpContext.Request;
-        var apiKey = req.Query["api_key"].FirstOrDefault()
-                     ?? req.Headers["X-Emby-Token"].FirstOrDefault()
-                     ?? "";
+        // Any form Jellyfin let the caller in with, the Authorization header included (Jellyfin 12, #1013)
+        var apiKey = PluginKeysClient.ExtractToken(HttpContext.Request);
         var config = await _homeScreenManager.GetHomeConfigAsync(userId, apiKey, HttpContext.RequestAborted).ConfigureAwait(false);
         if (config == null)
         {
