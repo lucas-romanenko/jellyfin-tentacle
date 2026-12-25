@@ -2743,12 +2743,11 @@ def _follow_renumbered_movies(db: Session, client, provider: Provider, index: "_
             ref = ref_of(st)
             if ref is not None and ref != have:
                 targets.setdefault(ref, st)
-        if len(targets) != 1:
-            continue
-        (ref, st), = targets.items()
-        if met_by.get(ref) != {tid} or not may_restore(st, tid):
-            continue
-        found[tid] = (have, ref, st)
+        # Listed twice (another version, another category): the first of its own
+        # streams, as for a new film; the one marked last time while it is listed.
+        own = [(ref, st) for ref, st in targets.items() if met_by.get(ref) == {tid} and may_restore(st, tid)]
+        if own:
+            found[tid] = [(have, ref, st) for ref, st in own]
 
     now = datetime.utcnow()
     rows = {r.tmdb_id: r for r in db.query(Movie).filter(Movie.provider_id == provider.id,
@@ -2757,6 +2756,12 @@ def _follow_renumbered_movies(db: Session, client, provider: Provider, index: "_
     for i in range(0, len(ids), 500):
         for r in db.query(Movie).filter(Movie.provider_id == provider.id, Movie.tmdb_id.in_(ids[i:i + 500])):
             rows[r.tmdb_id] = r
+    def mark_of(hit):
+        (have, ref, _) = hit
+        return f"{have[0]}:{have[1]}->{ref[0]}:{ref[1]}"
+
+    found = {tid: next((h for h in hits if tid in rows and rows[tid].renumbered_to == mark_of(h)), hits[0])
+             for tid, hits in found.items()}
     confirmed = {}
     for tid, record in rows.items():
         hit = found.get(tid)
@@ -2764,7 +2769,7 @@ def _follow_renumbered_movies(db: Session, client, provider: Provider, index: "_
             record.renumbered_to = record.renumbered_since = None
             continue
         have, ref, st = hit
-        mark = f"{have[0]}:{have[1]}->{ref[0]}:{ref[1]}"
+        mark = mark_of(hit)
         if record.renumbered_to != mark or record.renumbered_since is None:
             record.renumbered_to, record.renumbered_since = mark, now
             logger.info(f"[Sync] '{record.title}': its .strm plays stream {have[1]}, now listed as another "
