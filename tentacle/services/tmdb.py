@@ -105,7 +105,8 @@ class TMDBService:
         self._tl = threading.local()
         # Discover sets fail_fast: once TMDB can't be reached (or doesn't
         # answer), the rest of that page load reads the cache only, instead of
-        # waiting out a timeout per section (#273). Nothing else sets it.
+        # waiting out a timeout per section (#273). Nothing else sets it
+        # (a library scan: for_scan()).
         self.fail_fast = False
         self._offline = False
 
@@ -1077,3 +1078,21 @@ class TMDBService:
         if not path:
             return None
         return f"{TMDB_IMAGE_BASE}/{size}{path}"
+
+
+def for_scan(tmdb: "TMDBService", lookup, *args):
+    """A lookup made during a library scan (Sonarr, Radarr), None when TMDB
+    can't be reached. The scan needs TMDB for details only: ended by one
+    failed lookup, a webhook's scan lost the download it was for (no date,
+    tags, playlists or notification), whichever title the lookup was about.
+    What is missing is looked up by the next scan. Once unreachable, this scan
+    reads the cache only: a first one has a lookup for every title, each with
+    its own timeout."""
+    try:
+        return lookup(*args)
+    except TMDBConnectionError as e:
+        tmdb._tl.failed = True          # lookup_failed(): not "no such title" (#795)
+        if not tmdb._offline:
+            tmdb._offline = True
+            logger.warning(f"This library scan goes on without TMDB: {str(e)[:150]}")
+        return None
