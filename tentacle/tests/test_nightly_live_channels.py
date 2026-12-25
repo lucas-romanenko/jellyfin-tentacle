@@ -102,7 +102,7 @@ class _Base(unittest.TestCase):
         # provider's status "running" (only the background wrapper ends it)
         livetv._sync_status.clear()
         self.addCleanup(livetv._sync_status.clear)
-        p = mock.patch("services.provider_activity.recording_protected", lambda db: False)
+        p = mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: False)
         p.start()
         self.addCleanup(p.stop)
 
@@ -165,7 +165,7 @@ class RefreshLiveChannels(_Base):
         self.assertEqual("running", livetv._get_sync_status(self.pid)["phase"])
 
     def test_it_stands_aside_for_a_protected_recording(self):
-        with mock.patch("services.provider_activity.recording_protected", lambda db: True):
+        with mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: True):
             self.assertEqual([], discovery.refresh_live_channels(self.db))
         self.assertEqual([], _Client.asked)
 
@@ -216,7 +216,7 @@ class NamesChanged(_Base):
         self.assertIn("Live TV channel refresh nightly: 2 names changed", self.msgs())
 
     def test_nothing_read_nothing_said(self):
-        with mock.patch("services.provider_activity.recording_protected", lambda db: True):
+        with mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: True):
             discovery.refresh_live_channels(self.db, run="08:00")
         self.assertFalse(any("names changed" in m or "name changed" in m for m in self.msgs()))
 
@@ -267,7 +267,7 @@ class TheMorningRefresh(_Base):
         self.assertEqual((8, 0), main.MORNING_CHANNEL_REFRESH)
 
     def test_a_protected_recording_no_request_no_guide_refresh(self):
-        with mock.patch("services.provider_activity.recording_protected", lambda db: True):
+        with mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: True):
             self.assertEqual([("channels", True, "08:00")], self.run_morning())
         self.assertEqual([], _Client.asked)
 

@@ -79,7 +79,7 @@ class Arrival(Case):
         from routers.providers import fetch_categories
         cats = [[{"category_id": "1", "category_name": "Netflix"}], [], {"1": 5}, {}]
         with mock.patch("routers.providers.fetch_provider_categories", lambda p: cats), \
-                mock.patch("services.provider_activity.refuse_while_recording", lambda db, what: None):
+                mock.patch("services.provider_activity.refuse_while_recording", lambda db, what, provider=None: None):
             fetch_categories(self.p.id, self.db)
             cats[0] = cats[0] + [{"category_id": "2", "category_name": "Apple TV+"}]
             fetch_categories(self.p.id, self.db)

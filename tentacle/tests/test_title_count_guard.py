@@ -83,7 +83,7 @@ class FetchCategoriesKeepsTheCount(NightlyHarness):
         cats = [{"category_id": "1", "category_name": "CAT 1"}, {"category_id": "2", "category_name": "CAT 2"}]
         with mock.patch.object(providers, "fetch_provider_categories",
                                lambda p: (cats, [], vod_counts, {})), \
-                mock.patch("services.provider_activity.refuse_while_recording", lambda db, what: None):
+                mock.patch("services.provider_activity.refuse_while_recording", lambda db, what, provider=None: None):
             providers.fetch_categories(self.provider.id, db=self.db)
         self.db.expire_all()
         return {c.category_id: c.title_count for c in self.db.query(ProviderCategory)}
