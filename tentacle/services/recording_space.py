@@ -43,7 +43,12 @@ from services.recording_art import job as J
 logger = logging.getLogger(__name__)
 
 PASS_MINUTES = 15
+# Jellyfin resets a finished recording's DateCreated to its last write: the end
+# of its padded window, give or take seconds. A second past it is still that booking's.
+CLOSED_LATE = timedelta(minutes=5)
 SETTLE = timedelta(minutes=10)      # begun less than this ago: still recording as far as anyone can tell
+ZONES = timedelta(hours=14)         # the furthest a server's clock is from UTC
+BEGAN_WITH = timedelta(minutes=2)
 LIMIT_SETTING = "recordings_limit_gb"
 DAYS_SETTING = "recordings_limit_days"
 GB = 1000 ** 3                      # as disks and Jellyfin's clients count
@@ -133,6 +138,19 @@ def _playing(jf) -> set:
     return {J._id((s.get("NowPlayingItem") or {}).get("Id")) for s in sessions if s.get("NowPlayingItem")}
 
 
+def _is_running(name: str, created: datetime, timer_name: str, began: datetime) -> bool:
+    """Is this the file the running timer writes? While it records, Jellyfin's
+    DateCreated is the server's local time stamped as UTC (#931): up to 14 h
+    off, by whole quarters. By name within that, or, when the guide renamed the
+    programme meanwhile, begun with the timer to the minute."""
+    off = created - began
+    if off < -ZONES - BEGAN_WITH:
+        return False
+    quarter = timedelta(minutes=15)
+    return name == timer_name or (off <= ZONES + BEGAN_WITH
+                                  and abs(off - round(off / quarter) * quarter) <= BEGAN_WITH)
+
+
 def read(db: Session, jf, now: datetime) -> list:
     """Every recording, with why it's kept. Raises Unreadable."""
     try:
@@ -174,10 +192,15 @@ def read(db: Session, jf, now: datetime) -> list:
         raise Unreadable(f"Jellyfin's favourites ({type(e).__name__}: {e})"[:200])
 
     rules = {r.id: r for r in db.query(RecordingRule).all()}
+    # the rule each was found to come from before: a recording renamed since
+    # (or whose DateCreated moved) stays that rule's, and stays kept
+    known = {r.item_id: r.rule_id for r in db.query(RecordingSize).filter(RecordingSize.rule_id.isnot(None)).all()}
     recs = []
     for iid, it, size, created in items:
-        b = J._booking_of(db, it.get("Name") or "", created)
-        rec = Rec(iid, it.get("Name") or "Recording", created, size, rule_id=b.rule_id if b is not None else None)
+        name = it.get("Name") or ""
+        b = J._booking_of(db, name, created) or J._booking_of(db, name, created - CLOSED_LATE)
+        rec = Rec(iid, it.get("Name") or "Recording", created, size,
+                  rule_id=b.rule_id if b is not None else known.get(iid))
         name = J.M.fold(J.M.strip_prefix(it.get("Name")))
         # its show's folders up to the library: a favourite show keeps its recordings
         chain, p, seen = [iid], J._id(it.get("ParentId")), set()
@@ -191,7 +214,7 @@ def read(db: Session, jf, now: datetime) -> list:
         elif iid in playing:
             rec.kept = "playing"
         elif ((b is not None and b.state == "recording") or created + SETTLE > now
-              or any(n == name and created >= s - timedelta(minutes=2) for n, s in now_on)):
+              or any(_is_running(name, created, n, s) for n, s in now_on)):
             rec.kept = "recording"
         elif resume.get(iid):
             rec.kept, rec.detail = "watching", ", ".join(sorted(set(resume[iid])))
