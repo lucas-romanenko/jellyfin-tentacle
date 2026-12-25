@@ -240,10 +240,10 @@ class XtreamClient:
             raise ProviderConnectionError(self.username, str(e))
 
     def get_vod_streams(self, category_id: str) -> list:
-        return self._get(f"get_vod_streams&category_id={category_id}")
+        return _usable_entries(self._get(f"get_vod_streams&category_id={category_id}"), "stream_id", category_id)
 
     def get_series_list(self, category_id: str) -> list:
-        return self._get(f"get_series&category_id={category_id}")
+        return _usable_entries(self._get(f"get_series&category_id={category_id}"), "series_id", category_id)
 
     def get_series_info(self, series_id: str) -> dict:
         r = self._request(f"{self.base}&action=get_series_info&series_id={series_id}")
@@ -259,6 +259,42 @@ class XtreamClient:
         if self.vod_links is not None:
             return self.vod_links.episode(episode_id, container)
         return f"{self.server}/series/{quote_cred(self.username)}/{quote_cred(self.password)}/{episode_id}.{container}"
+
+
+def _panel_id(value):
+    """A panel's id (12, "12", 12.0) as it goes into a link, or None when it is not one."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str):
+        value = value.strip()
+    return value if re.fullmatch(r"[0-9]+", str(value)) else None
+
+
+def _container_of(item: dict) -> str:
+    """A film's or episode's file type; "mp4" when the panel gives none or null."""
+    return str(item.get("container_extension") or "").strip(". ") or "mp4"
+
+
+def _usable_entries(items: list, id_key: str, category_id="") -> list:
+    """A panel's listing without the entries nothing can play (not an object, no
+    numeric id), and with names as text. One such entry failed the whole run:
+    no film and no show of any category after it was imported."""
+    usable = []
+    for item in items:
+        number = _panel_id(item.get(id_key)) if isinstance(item, dict) else None
+        if number is None:
+            continue
+        item[id_key] = number
+        name = item.get("name")
+        # A panel may send 1917 as a number, or half of a cut emoji
+        item["name"] = str("" if name is None else name).encode("utf-8", "replace").decode("utf-8")
+        if id_key == "stream_id":
+            item["container_extension"] = _container_of(item)
+        usable.append(item)
+    if len(usable) < len(items):
+        logger.warning(f"[Sync] Category {category_id}: {len(items) - len(usable)} of {len(items)} "
+                       f"entries skipped: the provider gave them no usable {id_key}")
+    return usable
 
 
 def vod_links_for(db: Session, provider: Provider):
@@ -987,9 +1023,12 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
         for ep in eps:
             if not isinstance(ep, dict):
                 continue
-            ep_id = ep.get("id")
+            ep_id = _panel_id(ep.get("id"))
+            if ep_id is None:
+                slots.unknown(show_dir)   # an id we can't read: can't tell what is gone
+                continue
             ep_num = ep.get("episode_num", 0)
-            container = ep.get("container_extension", "mp4")
+            container = _container_of(ep)
             try:
                 code = f" S{season_int:02d}E{int(ep_num):02d}"
             except (TypeError, ValueError):
@@ -1015,10 +1054,7 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
                 _write_strm(strm_file, expected)
                 chown_path(strm_file)
                 logger.info(f"[Sync] Rewrote {strm_file.name}: stream address changed")
-            try:
-                slots.offer(strm_file, int(ep_id), expected)
-            except (TypeError, ValueError):
-                slots.unknown(show_dir)   # an id we can't read: can't tell what is gone
+            slots.offer(strm_file, int(ep_id), expected)
     if own:
         slots.settle(client)
     return ep_count
@@ -3623,8 +3659,8 @@ def _episode_refs(client, episodes) -> set:
         if isinstance(eps, list) and eps and isinstance(eps[0], list):
             eps = eps[0]
         for ep in eps if isinstance(eps, list) else []:
-            if isinstance(ep, dict) and ep.get("id") is not None:
-                ref = _play_ref(client.episode_stream_url(ep.get("id"), ep.get("container_extension", "mp4")))
+            if isinstance(ep, dict) and _panel_id(ep.get("id")) is not None:
+                ref = _play_ref(client.episode_stream_url(_panel_id(ep["id"]), _container_of(ep)))
                 if ref is not None:
                     refs.add(ref)
     return refs
