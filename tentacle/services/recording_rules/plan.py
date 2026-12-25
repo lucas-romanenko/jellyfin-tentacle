@@ -9,7 +9,9 @@ before an event channel's slot, a "Live:" listing before one without. A
 later listing of the same programme is a replay: skipped, unless the first
 showing can't be recorded (no connection free), then it's the later showing.
 A keyword rule groups listings by the programme itself (title and
-description) the same way.
+description) the same way, and a later showing of a "Live:" programme it
+recorded in the last MATCHUP_WINDOW is a replay too, once the first has
+left the guide.
 
 A rerun of a game is never recorded: a team rule's listing is checked
 against the team's real schedule (schedule.py: an old game, or none of
@@ -110,6 +112,7 @@ class Recorded:
     channel_raw: str = ""
     from_event: bool = False
     category: str = ""
+    ok: bool = True                     # keyword rules: it surely recorded
 
 
 @dataclass
@@ -333,7 +336,44 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
         events.append(ev)
     if rule.kind == "team" and rule.skip_replays and rule.league not in _SERIES_LEAGUES:
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
+    if rule.kind == "keywords" and rule.skip_replays and recorded:
+        events = _replays_of_recorded(events, recorded, reruns)
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
+
+
+def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
+    """A keyword rule's events left once a replay of a programme it recorded
+    is taken out (to `reruns`), for a first showing that has left the guide
+    (#917). A listing without "Live:" is a replay when the rule's last
+    booking of the same programme (title without "Live:", and description)
+    REPLAY_AFTER to MATCHUP_WINDOW before it surely recorded, and a "Live:"
+    showing of it is among those bookings. The last one decides: a game
+    that stopped early, waited or failed gets its replay as the second
+    chance (a tournament's games share one title and description), and once
+    that replay has recorded, the next is a replay again. A listing with no
+    description ("NHL Hockey") or a guide that never writes "Live:" can't
+    tell a replay from the next game, so those still record; and a listing
+    the rule booked already (a second chance) isn't undone."""
+    out = set()
+    for ev in events if recorded else ():
+        if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
+            continue
+        ids = {M.identity(o.airing.title, o.airing.description) for o in ev.options
+               if M.fold(o.airing.description).strip()}
+        if not ids:
+            continue
+        mine = [r for r in recorded if M.identity(r.title, r.description) in ids]
+        if any(abs(r.start - o.airing.start) <= GAME_WINDOW for r in mine for o in ev.options):
+            continue    # booked already, maybe moved a little since
+        start = ev.best.airing.start
+        last = [r for r in mine if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW]
+        prev = max(last, key=lambda r: r.start) if last else None
+        if prev is not None and prev.ok and any(M.is_live_title(r.title) for r in last):
+            where = f" on {prev.channel_raw}" if prev.channel_raw else ""
+            why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
+            reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+            out.add(id(ev))
+    return [e for e in events if id(e) not in out]
 
 
 def _exempt(rule: Rule, listings: list) -> bool:

@@ -450,7 +450,9 @@ def preview_rule(body: RuleBody, request: Request, db: Session = Depends(get_db)
     games = S.for_rules([rule] + others_rules)
     # what the saved rule recorded: the same game again is a rerun
     saved = db.get(RecordingRule, body.id) if body.id else None
-    mine = [P.Rule(id=saved.id, name=saved.name, mode=saved.mode or "preview")] if saved else []
+    # (only while its kind stays: another kind's history means other things)
+    mine = [P.Rule(id=saved.id, name=saved.name, kind=body.kind, mode=saved.mode or "preview")] \
+        if saved and (saved.kind or "team") == body.kind else []
     done = book.recorded(db, mine + others_rules, now)
     pl = P.plan_rule(rule, items, now, games.get((rule.league, rule.team)), done.get(body.id, ()) if saved else ())
     others = [P.plan_rule(r, items, now, games.get((r.league, r.team)), done.get(r.id, ())) for r in others_rules]
@@ -500,6 +502,7 @@ def run_rules(request: Request, db: Session = Depends(get_db)):
 # ── What will record, and what did ──────────────────────────────────────────
 
 def _booking_json(b: RecordingBooking, rules: dict) -> dict:
+    from services.recording_rules import book
     r = rules.get(b.rule_id)
     return {
         "id": b.id, "rule_id": b.rule_id, "rule": r.name if r else None,
@@ -508,6 +511,7 @@ def _booking_json(b: RecordingBooking, rules: dict) -> dict:
         "start": b.start.isoformat() + "Z", "stop": b.stop.isoformat() + "Z",
         "pre_padding_minutes": (b.pre_padding_seconds or 0) // 60, "post_padding_minutes": (b.post_padding_seconds or 0) // 60,
         "state": b.state, "reason": b.reason, "why": b.why, "from_event": bool(b.from_event),
+        "recorded": book.surely_recorded(b) if b.state == "ended" else None,
         "jellyfin_timer_id": b.jellyfin_timer_id, "jellyfin_channel_id": b.jellyfin_channel_id,
         "jellyfin_program_id": b.jellyfin_program_id,
     }

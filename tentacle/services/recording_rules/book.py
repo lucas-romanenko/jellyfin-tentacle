@@ -73,19 +73,45 @@ def load_rules(db: Session, only_active: bool = True) -> list:
 RECORDED = ("booked", "recording", "ended", "covered")
 
 
+STOPPED_EARLY = "Stopped before its end in Jellyfin"
+RECORDED_REASON = "Recorded"
+NOT_SEEN = "Ended; Tentacle didn't see it record"
+SET_THERE = "Recorded by Jellyfin (set there)"
+
+
+def surely_recorded(b: RecordingBooking) -> bool:
+    """Seen recording (or Jellyfin's own timer): not ended early, not ended
+    unseen."""
+    return b.state in ("booked", "recording", "covered") or (
+        b.state == "ended" and b.reason in (RECORDED_REASON, SET_THERE))
+
+
 def recorded(db: Session, rules: list, now: datetime) -> dict:
-    """rule id → [plan.Recorded] of its team games since MATCHUP_WINDOW ago."""
-    team = {r.id: r for r in rules if r.kind == "team"}
-    if not team:
+    """rule id → [plan.Recorded]: a team rule's games since MATCHUP_WINDOW
+    ago; a keyword rule's bookings then (#917: a later showing of a "Live:"
+    programme it recorded is a replay once the first has left the guide),
+    each with `ok` (it surely recorded; a row that stopped early, waited or
+    was skipped makes its replay the second chance)."""
+    mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
+    if not mine:
         return {}
     since = now - P.MATCHUP_WINDOW - P.TEAM_WINDOW
     out: dict = {}
-    for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(team)),
+    for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(mine)),
                                                RecordingBooking.start >= since).order_by(RecordingBooking.start):
-        if b.state in RECORDED or (b.state == "preview" and team[b.rule_id].mode != "record"):
-            out.setdefault(b.rule_id, []).append(P.Recorded(
-                b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
-                bool(b.from_event)))
+        rule = mine[b.rule_id]
+        if rule.kind == "keywords":
+            if b.state == "preview":
+                continue    # its row goes once the listing leaves the guide
+            # skipped: someone said no to the programme, its replay too
+            ok = b.start <= now and (surely_recorded(b) or b.state == "skipped")
+        elif b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
+            ok = True
+        else:
+            continue
+        out.setdefault(b.rule_id, []).append(P.Recorded(
+            b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
+            bool(b.from_event), ok=ok))
     return out
 
 
@@ -334,6 +360,15 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
     for key, row in list(existing.items()):
         if key in keep:
             continue
+        if rule.kind == "keywords" and row.state in ("waiting", "failed", "lost") and row.stop <= now:
+            # (#917) kept as not recorded: a replay of a programme the rule
+            # last missed is its second chance, not a replay of an earlier one
+            # with the same title and description (a tournament's games)
+            if row.state != "failed" or not (row.reason or "").startswith("Not recorded"):
+                cause = (row.reason or "no connection was free").split(";")[0].removeprefix("Waiting: ")
+                row.state, row.reason = "failed", f"Not recorded: {cause}"[:250]
+                summary["changed"] = True
+            continue
         if row.state in ("preview", "waiting", "failed", "lost") and row.stop > now - timedelta(hours=1):
             db.delete(row)
             summary["changed"] = True
@@ -356,7 +391,8 @@ def _stale_slot(a, existing: dict) -> bool:
     day = timedelta(hours=24)
     for b in existing.values():
         if b.pool_key == a.pool_key and (b.title or "") == (a.title or "") \
-                and abs((a.start - b.start) - day) <= timedelta(hours=2) and b.state != "waiting":
+                and abs((a.start - b.start) - day) <= timedelta(hours=2) and b.state != "waiting" \
+                and not (b.state == "failed" and (b.reason or "").startswith("Not recorded")):
             return True
     return False
 
@@ -548,7 +584,7 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         before = row.state
         if row.state == "covered":
             if row.stop + post <= now:
-                row.state, row.reason = "ended", "Recorded by Jellyfin (set there)"
+                row.state, row.reason = "ended", SET_THERE
             elif _covering(timers, row.jellyfin_channel_id, row.start, set()) is None:
                 row.state, row.reason = "waiting", "The recording set in Jellyfin was cancelled"
             continue
@@ -564,13 +600,28 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         if t is not None:
             if t.get("Status") == "InProgress":
                 row.state, row.reason = "recording", "Recording now"
+            elif t.get("Status") == "New" and row.start - pre <= now and (
+                    row.state == "recording" or _pulled(db, row, pre)):
+                # Jellyfin can call a running timer "New" (#1035): its channel
+                # pulled says it runs, kept on the row (the pull list is lost
+                # on a restart)
+                row.state, row.reason = "recording", "Recording now"
             elif t.get("Status") == "New":
                 row.state = "booked"
                 if row.reason != "Set to record in Jellyfin":
                     row.reason = "Set to record in Jellyfin"
+            if row.state != before:
+                row.updated_at = now
+                summary["changed"] = True
             continue
         if row.stop + post <= now:
-            row.state, row.reason = "ended", "Recorded"
+            # Seen recording (by a scan, or its channel pulled) or not: a
+            # booking that went from booked to ended and whose channel surely
+            # never opened
+            # (Jellyfin unreachable throughout, then its timer gone) may have
+            # recorded nothing, and a keyword rule's replay of it still records.
+            seen = before == "recording" or _pull_seen(db, row, pre) is not False
+            row.state, row.reason = "ended", (RECORDED_REASON if seen else NOT_SEEN)
         elif row.start - pre > now or (row.state == "booked" and not _pulled(db, row, pre) and _moved_away(row, items)):
             # (the second: a game put back in its last half hour. Its timer went
             # between two scans, nothing was recorded, and "ended" would have
@@ -586,14 +637,20 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone and the channel never opened")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "The channel didn't open; booking it again", None
         elif row.stop <= now and (row.state == "recording" or _pulled(db, row, pre)):
+            # (its channel pulled: kept as "recording", the pull list is lost
+            # on a restart before the padded end)
+            row.state, row.reason = "recording", "Recording now"
             # A guide refresh deletes the timer once its programme has left the
             # guide (Jellyfin's RefreshTimers), while the recording runs on
             # through its post-padding: "Recorded" at the padded end. Jellyfin
             # may still have called the timer "New" (#1035): then Tentacle's own
             # pull of the channel in the window says it ran.
+            if row.state != before:
+                row.updated_at = now
+                summary["changed"] = True
             continue
         else:
-            row.state, row.reason = "ended", "Stopped before its end in Jellyfin"
+            row.state, row.reason = "ended", STOPPED_EARLY
         if row.state != before:
             row.updated_at = now
             summary["changed"] = True
@@ -697,7 +754,7 @@ def run_scan() -> Optional[dict]:
     db = SessionLocal()
     try:
         if db.query(RecordingRule).filter(RecordingRule.active == True).count() == 0 and \
-                db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "preview", "waiting"))).count() == 0:  # noqa: E712
+                db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "recording", "covered", "preview", "waiting"))).count() == 0:  # noqa: E712
             return None
         return scan(db)
     except Exception as e:
