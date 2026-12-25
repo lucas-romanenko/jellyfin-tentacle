@@ -3230,10 +3230,18 @@ async function ytLoadTraffic() {
     set('yt-api-key', el => { el.value = t.api_key || ''; });
     set('yt-proxy', el => { el.value = t.proxy || ''; });
     ytShowTraffic(t);
-  } catch { /* the rest of the page does not depend on it */ }
+  } catch { /* the rest of the page does not depend on it; Save refuses until it loads */ }
 }
 
 async function ytSaveTraffic() {
+  // Every field is sent: without the saved values on screen, an empty proxy
+  // or key would replace the saved one (and YouTube would see the home address).
+  if (!_ytTraffic) {
+    await ytLoadTraffic();
+    toast(_ytTraffic ? 'The saved settings are loaded now. Check them, then Save again.'
+                     : 'The saved settings could not be loaded, so nothing was saved. Try again in a moment.', 'error', 8000);
+    return;
+  }
   const body = {
     background_checks: document.getElementById('yt-bg-checks')
       ? !!document.getElementById('yt-bg-checks').checked : (_ytTraffic ? _ytTraffic.background_checks !== false : true),
