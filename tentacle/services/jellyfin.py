@@ -1464,7 +1464,7 @@ class JellyfinService:
         """
         params = {
             "Recursive": "true",
-            "Fields": "ProviderIds,Tags,Genres,CommunityRating",
+            "Fields": "ProviderIds,Tags,Genres,CommunityRating,Path",
         }
         if user_id:
             params["UserId"] = user_id
