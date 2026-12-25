@@ -759,8 +759,16 @@ function _liveLimitsRow(p) {
         <input type="number" min="0" max="50" class="form-input" value="${p.live_max_streams ?? ''}" placeholder="6"
           aria-label="Streams at once (${escapeAttr(p.name)})" onchange="saveProviderLiveNumber(${p.id}, 'live_max_streams', this)">
       </label>
-      <span class="form-hint" style="margin:0">${account} Live TV, recordings and films share them.</span>
+      <span class="form-hint" style="margin:0">${account} Live TV, recordings and films share them.${_protectNote(p)}</span>
     </div>`;
+}
+
+// Recording protection (livetv_protect_recordings) holds the account to its
+// recording while one runs, whatever "Streams at once" says (#923).
+function _protectNote(p) {
+  if (!p.protect_recordings || p.live_max_streams === 1) return '';  // empty or 0: the default (6)
+  return ' Recording protection is on: while something records on this account, only the recording uses it'
+    + ' (the livetv_protect_recordings setting, see the Live TV docs).';
 }
 
 function _liveNumbersRow(p) {

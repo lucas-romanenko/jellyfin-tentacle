@@ -1041,7 +1041,8 @@ _HANDOVER_WAIT_SECONDS = 20.0
 # nightly sync) put a running HLS recording into a 509 storm of 30 s to
 # 3 min. A connection limit cannot express that -- "2" still lets a film
 # open next to a recording. With protection on, while a recording is being
-# pulled:
+# pulled -- on that recording's account only (#923: the same server host and
+# username, else the same provider row; another account is left alone):
 #   * a NEW upstream for a viewer ("live") or a film ("vod") is refused
 #     with 503 -- except a viewer of a channel that is already being pulled,
 #     who attaches to that pull (_SharedUpstream) and costs the provider
@@ -1072,8 +1073,21 @@ class RecordingProtected(Exception):
 # seconds must not flood the log); the rest are counted.
 _PROTECT_LOG_EVERY = 60.0
 PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is on "
-                            "(livetv_protect_recordings): no other provider connection is opened "
-                            "until it ends. Channels already being recorded can still be watched.")
+                            "(livetv_protect_recordings): no other connection is opened on its "
+                            "provider account until it ends. Channels already being recorded can "
+                            "still be watched.")
+
+
+def _one_account(pid_a, account_a, pid_b, account_b) -> bool:
+    """Two pulls are on one provider account, for recording protection
+    (#923): the same (server host, username) when both are known, else the
+    same provider row. A pull that names no provider counts as on every
+    account (protection then reaches as far as it always did)."""
+    if (pid_a is None and account_a is None) or (pid_b is None and account_b is None):
+        return True
+    if account_a is not None and account_b is not None:
+        return account_a == account_b
+    return pid_a is not None and pid_a == pid_b
 
 
 class _Lease:
@@ -1152,9 +1166,14 @@ class _StreamSlots:
     def active(self) -> int:
         return len(self.leases)
 
-    def recording_active(self) -> bool:
-        """A recording is being pulled right now. Safe from worker threads."""
-        return any(l.kind == "recording" and not l.preempted for l in list(self.leases.values()))
+    def recording_active(self, provider_id: "int | None" = None, account: "tuple | None" = None) -> bool:
+        """A recording is being pulled right now -- on this provider account
+        when one is given (#923: protection holds only the account that
+        records), on any account when not. Safe from worker threads."""
+        everywhere = provider_id is None and account is None
+        return any(l.kind == "recording" and not l.preempted
+                   and (everywhere or _one_account(l.provider_id, l.account, provider_id, account))
+                   for l in list(self.leases.values()))
 
     def set_protect(self, on: bool) -> None:
         """Apply the current setting. Turned on while a recording runs, it
@@ -1172,21 +1191,29 @@ class _StreamSlots:
         if now - self._protect_logged_at >= _PROTECT_LOG_EVERY:
             more = f" ({self._protect_unlogged} more refused since the last message)" if self._protect_unlogged else ""
             logger.warning(f"[LiveTV] Recording protection: refused {kind} '{owner}' — a recording is "
-                           f"running, so no other provider connection is opened until it ends{more}")
+                           f"running on its account, so no other connection is opened there until it ends{more}")
             self._protect_logged_at, self._protect_unlogged = now, 0
         else:
             self._protect_unlogged += 1
         raise RecordingProtected(kind, owner)
 
-    def _protect_victims(self, films_only: bool, live_before: "float | None" = None) -> "list[_Lease]":
-        """Take every running viewer and film pull off the books (recording
-        protection). `films_only` when it is not certain which live pulls are
-        recordings: a film never is. `live_before`: only live pulls that were
-        already running then -- a lookup answer issued at that time cannot
-        know about a pull (maybe a recording) that opened after it."""
+    def _protect_victims(self, films_only: bool, live_before: "float | None" = None,
+                         accounts: "list[tuple] | None" = None) -> "list[_Lease]":
+        """Take the running viewer and film pulls on a recording's account off
+        the books (recording protection). `accounts`: the (provider_id,
+        account) pairs recording -- by default every running recording's
+        (#923: another account's viewers are left alone). `films_only` when
+        it is not certain which live pulls are recordings: a film never is.
+        `live_before`: only live pulls that were already running then -- a
+        lookup answer issued at that time cannot know about a pull (maybe a
+        recording) that opened after it."""
+        if accounts is None:
+            accounts = [(l.provider_id, l.account) for l in self.leases.values()
+                        if l.kind == "recording" and not l.preempted]
         victims = [l for l in self.leases.values()
                    if l.kind != "recording" and not l.preempted
-                   and (l.kind in _FILM_KINDS or (not films_only and (live_before is None or l.started < live_before)))]
+                   and (l.kind in _FILM_KINDS or (not films_only and (live_before is None or l.started < live_before)))
+                   and any(_one_account(l.provider_id, l.account, pid, acct) for pid, acct in accounts)]
         for victim in victims:
             victim.preempted = True
             self.leases.pop(victim.id, None)
@@ -1196,7 +1223,7 @@ class _StreamSlots:
 
     async def _clear_and_grant(self, kind: str, owner: "str | None", stream_key: "str | None",
                                films_only: bool, limit: int = 0, provider_id: "int | None" = None,
-                               provider_limit: int = 0) -> "_Lease | None":
+                               provider_limit: int = 0, account: "tuple | None" = None) -> "_Lease | None":
         """A recording under protection: stop every viewer and film pull and
         take a slot in the same step, before anything is awaited -- so a
         waiter woken while the victims stop finds a recording running (and
@@ -1204,14 +1231,15 @@ class _StreamSlots:
         or when that left no room on this recording's own account: the slots
         freed may be another provider's (#704), and its own may be held by a
         recording. The ordinary path decides then."""
-        victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"))
+        victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"),
+                                        accounts=[(provider_id, account)])
         if not victims:
             return None
         if not self._fits(limit, provider_id, provider_limit):
             await self._stop_victims(victims, owner)
             self._wake()
             return None
-        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         try:
             await self._stop_victims(victims, owner)
         except asyncio.CancelledError:
@@ -1266,9 +1294,10 @@ class _StreamSlots:
         task.add_done_callback(self._enforcing.discard)
 
     def _grant(self, kind: str, owner: "str | None", stream_key: "str | None" = None,
-               provider_id: "int | None" = None) -> _Lease:
+               provider_id: "int | None" = None, account: "tuple | None" = None) -> _Lease:
         lease = _Lease(self._next_id, kind, owner, stream_key)
         lease.provider_id = provider_id
+        lease.account = account
         self._next_id += 1
         self.leases[lease.id] = lease
         if owner:
@@ -1332,7 +1361,7 @@ class _StreamSlots:
             out.append(max(movable, key=lambda l: (l.priority, l.started)))
 
     async def _grant_clear(self, kind: str, owner: "str | None", stream_key: "str | None",
-                           provider_id, cap: "int | None") -> _Lease:
+                           provider_id, cap: "int | None", account: "tuple | None" = None) -> _Lease:
         """Grant a slot after stopping the unattended pulls in its way (#996),
         in one step before anything is awaited (as _clear_and_grant), then
         close their connections before the caller opens its own."""
@@ -1341,7 +1370,7 @@ class _StreamSlots:
         for v in victims:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         lease.cap = cap
         if not victims:
             return lease
@@ -1465,7 +1494,7 @@ class _StreamSlots:
 
     async def _take_from(self, victim: _Lease, kind: str, owner: "str | None",
                          stream_key: "str | None", provider_id: "int | None" = None,
-                         cap: "int | None" = None) -> _Lease:
+                         cap: "int | None" = None, account: "tuple | None" = None) -> _Lease:
         """Move the victim's slot to the newcomer in one step -- the slot is
         never free in between, so nobody woken meanwhile can take it and put
         the count over the limit -- then stop the victim (and any unattended
@@ -1477,7 +1506,7 @@ class _StreamSlots:
         for v in extra:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         lease.cap = cap
         self.preempted_since_start += 1 + len(extra)
         if victim.kind == "recording" and victim.phase == "post":
@@ -1528,7 +1557,8 @@ class _StreamSlots:
                             certain: bool = True, provider_id: "int | None" = None,
                             provider_limit: int = 0, phase: str = "programme",
                             fresh_since: "float | None" = None,
-                            account_max: "int | None" = None) -> "_Lease | None":
+                            account_max: "int | None" = None,
+                            account: "tuple | None" = None) -> "_Lease | None":
         """A slot for one upstream pull, or None when refused at capacity.
 
         With recording protection on (self.protect): a recording first stops
@@ -1540,6 +1570,9 @@ class _StreamSlots:
 
         `provider_id` / `provider_limit`: the account this pull is on and how
         many streams it carries at once (0: no limit of its own).
+        `account`: its (server host, username) (_account_key). Protection
+        reaches only that account (#923): a recording stops and refuses the
+        viewers and films on its own account; another account's are left be.
 
         `phase` (#300): where this recording is in its timer. One whose
         programme has not ended may take the slot of a recording in its
@@ -1558,18 +1591,19 @@ class _StreamSlots:
         if self.protect:
             if kind == "recording":
                 lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain,
-                                                    limit=limit, provider_id=pid, provider_limit=plimit)
+                                                    limit=limit, provider_id=pid, provider_limit=plimit,
+                                                    account=account)
                 if lease is not None:
                     return lease
-            elif self.recording_active() and (certain or kind in _FILM_KINDS):
+            elif self.recording_active(pid, account) and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
         if limit <= 0 and (pid is None or plimit <= 0) and cap is None:
-            return await self._grant_clear(kind, owner, stream_key, pid, cap)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
         # A free slot goes to the newcomer only if nobody as important is
         # already waiting for one.
         if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) and not any(
                 p <= prio for k, (p, _) in self._waiting.items() if self._competes(k, pid)):
-            return await self._grant_clear(kind, owner, stream_key, pid, cap)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
         def victim_now():
             if cap is not None:
                 # An unattended pull (#996) takes only from a less important
@@ -1587,7 +1621,7 @@ class _StreamSlots:
 
         victim = victim_now()
         if victim is not None:
-            return await self._take_from(victim, kind, owner, stream_key, pid, cap)
+            return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
         if kind == "recording" and phase != "post" and self._handover_due():
             wait = max(wait, _HANDOVER_WAIT_SECONDS)
         if self._freed is None:
@@ -1601,17 +1635,17 @@ class _StreamSlots:
         try:
             while True:
                 freed = self._freed          # before checking: a set after this is not missed
-                if self.protect and kind != "recording" and self.recording_active() \
+                if self.protect and kind != "recording" and self.recording_active(pid, account) \
                         and (certain or kind in _FILM_KINDS):
                     self._refuse_protected(kind, owner)     # a recording started while we waited
                 if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) \
                         and self._first_in_line(me):
-                    return await self._grant_clear(kind, owner, stream_key, pid, cap)
+                    return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
                 # Something may have become takeable while we waited (a
                 # recording demoted back to a viewer when its timer ended).
                 victim = victim_now()
                 if victim is not None and self._first_in_line(me):
-                    return await self._take_from(victim, kind, owner, stream_key, pid, cap)
+                    return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None
@@ -3108,7 +3142,7 @@ def live_tv_providers(db: Session) -> list:
 def sync_live_groups(provider_id: int, db: Session = Depends(get_db)):
     """Phase 1: Fetch categories/groups only (fast). No channels downloaded."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "A channel group sync")
+    refuse_while_recording(db, "A channel group sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -3132,7 +3166,7 @@ def sync_live_groups(provider_id: int, db: Session = Depends(get_db)):
 def sync_live_channels(provider_id: int, db: Session = Depends(get_db)):
     """Phase 2: Fetch channels only for enabled groups. Call after enabling groups."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "A channel sync")
+    refuse_while_recording(db, "A channel sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -4512,7 +4546,7 @@ def _epg_resync_useless(db: Session, provider, missing: set) -> bool:
 def sync_epg(provider_id: int, db: Session = Depends(get_db)):
     """Sync EPG data for enabled channels only (runs in background)."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "An EPG sync")
+    refuse_while_recording(db, "An EPG sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -6022,7 +6056,8 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   certain=certain,
                                                   provider_id=ch.provider_id if ch else None,
                                                   provider_limit=provider_limit,
-                                                  phase=phase, fresh_since=open_began)
+                                                  phase=phase, fresh_since=open_began,
+                                                  account=_account_key(ch_provider))
     except RecordingProtected:
         raise _TunerRefusal(PROTECTED_REFUSAL_DETAIL)
     if lease is None:

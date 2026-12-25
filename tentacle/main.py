@@ -203,6 +203,7 @@ def _run_scheduled_sync():
         # of the job runs for a long while yet: report them as finishing (#159).
         _after_sync["nightly"] = nightly_started
         pause.run_id = None     # later waits (discovery) belong to no sync run
+        pause.provider = None   # ... and to no one provider: they wait for a recording on any (#923)
 
         # One Jellyfin library scan for both, the pipeline's below: a scan each
         # cancelled and restarted Jellyfin's, and the Sonarr tag push timed out.
