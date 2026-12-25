@@ -2619,9 +2619,14 @@ def _place_relisted_movies(db: Session, client, provider: Provider, index: "_Mov
     stream id, is pointed at that stream in place (same path: the Jellyfin
     item and its user data stay). While both ids are listed nothing flips,
     as before. Not for M3U (its ids are made from the URL), an opted-out
-    film, a file two rows share, or a stream another film's .strm plays."""
+    film, a file two rows share, or a stream another film's .strm plays.
+
+    #1069: ids renumbered within the same range (the old id is still listed,
+    as another film): _follow_renumbered_movies, two syncs in a row."""
     xtream = isinstance(client, XtreamClient)
     if not unmatched and not (fetch_ok and xtream and met_streams):
+        if fetch_ok and xtream:
+            _follow_renumbered_movies(db, client, provider, index, {}, {}, {}, None, None)  # clears the marks
         return
     plays, row_ref = _own_stream_map(index)
 
@@ -2688,10 +2693,152 @@ def _place_relisted_movies(db: Session, client, provider: Provider, index: "_Mov
             repointed += 1
             logger.info(f"[Sync] {strm.name}: stream {have[1]} is no longer listed; "
                         f"now plays stream {target.get('stream_id')}")
+    if fetch_ok and xtream:
+        repointed += _follow_renumbered_movies(db, client, provider, index, met_streams, plays, row_ref,
+                                               may_restore, ref_of)
     if kept or repointed:
         db.commit()
         logger.info(f"[Sync] {provider.name}: {kept} relabelled film(s) kept, "
                     f"{repointed} .strm file(s) moved to a re-listed stream")
+
+
+def _follow_renumbered_movies(db: Session, client, provider: Provider, index: "_MovieIndex", met_streams: dict,
+                              plays: dict, row_ref: dict, may_restore, ref_of) -> int:
+    """#1069: the provider renumbered its films within the ids it already used
+    (film A's .strm plays 102, and 102 is now film B). #263 leaves a .strm
+    alone while its stream is still listed, so A kept playing B for good.
+
+    Called after a complete Xtream fetch only. A film is a candidate when
+    - the stream its .strm plays is listed as other film(s) of ours, each with
+      another title, and not as this film; and
+    - this film was listed under exactly one other stream, listed as no other
+      film of ours.
+    The first sync that finds it marks the film (renumbered_to/_since); a sync
+    at least PRUNE_MIN_AGE later (the next night) that finds the same moves its
+    .strm in place (same path: the Jellyfin item and its user data stay). Any
+    complete sync that doesn't find it clears the mark. A target another
+    film's .strm plays is taken only when that film moves away in the same run
+    (films trading ids). Not for an opted-out film or a file two rows share.
+    Returns how many .strm files moved."""
+    met_by = {}
+    for tid, streams in met_streams.items():
+        for st in streams:
+            ref = ref_of(st)
+            if ref is not None:
+                met_by.setdefault(ref, set()).add(tid)
+
+    def title(tid):
+        return _plain_title((index.own_meta.get(tid) or {}).get("title"))
+
+    found = {}   # tmdb_id -> (old ref, new ref, stream)
+    for tid, streams in met_streams.items():
+        have = row_ref.get(tid)
+        if have is None or tid not in index.own_strm or not title(tid):
+            continue
+        listed_as = met_by.get(have, set())
+        if not listed_as or tid in listed_as or any(not title(o) or title(o) == title(tid) for o in listed_as):
+            continue
+        targets = {}
+        for st in streams:
+            ref = ref_of(st)
+            if ref is not None and ref != have:
+                targets.setdefault(ref, st)
+        if len(targets) != 1:
+            continue
+        (ref, st), = targets.items()
+        if met_by.get(ref) != {tid} or not may_restore(st, tid):
+            continue
+        found[tid] = (have, ref, st)
+
+    now = datetime.utcnow()
+    rows = {r.tmdb_id: r for r in db.query(Movie).filter(Movie.provider_id == provider.id,
+                                                         Movie.renumbered_to.isnot(None))}
+    ids = [t for t in found if t not in rows]
+    for i in range(0, len(ids), 500):
+        for r in db.query(Movie).filter(Movie.provider_id == provider.id, Movie.tmdb_id.in_(ids[i:i + 500])):
+            rows[r.tmdb_id] = r
+    confirmed = {}
+    for tid, record in rows.items():
+        hit = found.get(tid)
+        if hit is None or record.strm_disabled or not record.strm_path:
+            record.renumbered_to = record.renumbered_since = None
+            continue
+        have, ref, st = hit
+        mark = f"{have[0]}:{have[1]}->{ref[0]}:{ref[1]}"
+        if record.renumbered_to != mark or record.renumbered_since is None:
+            record.renumbered_to, record.renumbered_since = mark, now
+            logger.info(f"[Sync] '{record.title}': its .strm plays stream {have[1]}, now listed as another "
+                        f"film; the film is listed as stream {ref[1]}. Moved if the next sync agrees")
+        elif now - record.renumbered_since >= PRUNE_MIN_AGE:
+            confirmed[tid] = hit
+
+    # A target another film plays is free only if that film moves away too:
+    # a film blocks the films that take its stream, and those the films that
+    # take theirs (one pass from each blocked film, not one per link).
+    takers = {}   # tmdb_id -> the films whose new stream it plays now
+    blocked = []
+    for tid, (have, ref, st) in confirmed.items():
+        if ref not in plays:
+            continue
+        holder = plays[ref]
+        if holder in confirmed:
+            takers.setdefault(holder, []).append(tid)
+        elif holder != tid:
+            blocked.append(tid)
+
+    def cascade(start, on_each=None):
+        seen = set()
+        todo = list(start)
+        while todo:
+            tid = todo.pop()
+            if tid in seen:
+                continue
+            seen.add(tid)
+            if on_each is not None:
+                on_each(tid)
+            todo.extend(takers.get(tid, ()))
+        return seen
+
+    for tid in cascade(blocked):
+        del confirmed[tid]
+
+    moved, failed = {}, []
+    for tid, (have, ref, st) in confirmed.items():
+        strm = Path(rows[tid].strm_path)
+        try:
+            old_url = strm.read_text(encoding="utf-8").strip()
+            _write_strm(strm, client.movie_stream_url(st.get("stream_id"), st.get("container_extension", "mp4")))
+            chown_path(strm)
+        except (OSError, UnicodeDecodeError) as e:
+            logger.warning(f"[Sync] Could not point {strm.name} at its renumbered stream: {e}")
+            failed.append(tid)
+            continue
+        moved[tid] = old_url
+
+    def put_back(tid):
+        # A film that took the stream of one that could not move would share
+        # it: it plays its old stream again (and its mark stays for a retry).
+        old_url = moved.pop(tid, None)
+        if old_url is None:
+            return
+        try:
+            _write_strm(Path(rows[tid].strm_path), old_url)
+        except OSError as e:
+            logger.warning(f"[Sync] Could not put {Path(rows[tid].strm_path).name} back: {e}")
+
+    cascade(failed, put_back)
+    for tid in moved:
+        have, ref, st = confirmed[tid]
+        record = rows[tid]
+        plays[ref] = tid
+        record.renumbered_to = record.renumbered_since = None
+        record.date_updated = now
+        logger.info(f"[Sync] {Path(record.strm_path).name}: stream {have[1]} is now listed as another film "
+                    f"(two syncs in a row); now plays stream {st.get('stream_id')}")
+    moved = len(moved)
+    if rows:
+        db.commit()
+    return moved
 
 
 def _decide_relisted(db: Session, client, provider: Provider, index: "_MovieIndex", stats: dict,
