@@ -273,6 +273,50 @@ class StreamFirst(_Base):
         self.assertTrue(mkv.exists() and strm.exists())
         self.assertEqual([], Arr.calls)
 
+    def downloaded_first(self, tmdb_id, title):
+        """A film Radarr had before the provider offered it (#911): the row
+        is Radarr's and sync recorded the duplicate without writing a .strm."""
+        strm, mkv = self.film(tmdb_id, title)
+        shutil.rmtree(strm.parent)
+        m = self.db.query(Movie).filter_by(tmdb_id=tmdb_id).one()
+        m.source, m.provider_id, m.strm_path = "radarr", None, None
+        self.db.commit()
+        return strm, mkv
+
+    def test_a_film_downloaded_first_is_left_not_kept_as_a_download(self):
+        """#911: no .strm was ever written, so Keep VOD can't run; the rule
+        used to resolve it Keep Downloaded, which tombstones the provider
+        copy for good under Stream first. It is left for a person instead."""
+        strm, mkv = self.downloaded_first(1, "Heat")
+        self.played = {"heat.mkv"}
+        out = self.run_rule()
+        d = self.decision(out, 1)
+        self.assertEqual("skip", d["action"], d)
+        self.assertIn("before the provider offered it", d["why"])
+        self.assertEqual(0, out["counts"]["keep_download"])
+        self.assertEqual("pending", self.dup(1).resolution)
+        self.assertTrue(mkv.exists())
+        self.assertEqual([], Arr.calls)
+        self.assertEqual(0, self.db.query(DeletionLog).count())
+
+    def test_a_film_the_rule_wrongly_kept_as_a_download_is_pending_again(self):
+        """#911: films an earlier version resolved that way get their
+        duplicate back (nothing was deleted then), so the provider copy is
+        no longer suppressed and the household can decide."""
+        strm, mkv = self.downloaded_first(1, "Heat")
+        heat = self.dup(1)
+        heat.resolution, heat.resolved_by = "keep_radarr", "rule"
+        heat.resolved_why = "duplicates rule: no stream copy on disk"
+        strm2, mkv2 = self.downloaded_first(2, "Ronin")
+        ronin = self.dup(2)
+        ronin.resolution, ronin.resolved_by = "keep_radarr", "rule"
+        ronin.resolved_why = "duplicates rule: on the prefer-download list"
+        self.db.commit()
+        self.run_rule()
+        self.assertEqual("pending", self.dup(1).resolution)
+        self.assertIsNone(self.dup(1).resolved_by)
+        self.assertEqual("keep_radarr", self.dup(2).resolution)
+
     def test_prefer_download_keeps_the_download(self):
         from routers import duplicates
         strm, mkv = self.film(1, "Heat")

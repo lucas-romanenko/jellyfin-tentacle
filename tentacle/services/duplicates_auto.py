@@ -22,7 +22,9 @@ Modes (setting `duplicates_rule`):
             provider isn't answering or hasn't been checked, while the torrent
             is still in qBittorrent (seeding), while nobody has watched the
             download yet (a better copy is not removed before it is watched),
-            or when the download has episodes the stream doesn't.
+            or when the download has episodes the stream doesn't, or when no
+            .strm was ever written (a film downloaded before the provider
+            offered it, #911).
 
 "The stream plays" is judged only from what Tentacle already knows: stream
 health's known-bad list, provider health's state, the .strm on disk. The
@@ -58,6 +60,10 @@ MODES = ("off", "download", "stream")
 SETTING_MODE = "duplicates_rule"
 SETTING_CAP = "duplicates_rule_cap"
 SETTING_INDEXERS = "duplicates_rule_indexers"
+# Stream first's answer for a film downloaded before the provider offered it
+# (#911): sync recorded the duplicate and wrote no .strm, so there's no stream
+# to keep.
+NEVER_WRITTEN = "downloaded before the provider offered it: no stream copy was written to keep"
 SETTING_QBIT_TAG = "duplicates_rule_qbit_tag"
 SETTING_LAST = "duplicates_rule_last"
 DEFAULT_CAP = 10
@@ -292,7 +298,10 @@ def decide(db, dup, rule: str, facts: _Facts) -> dict:
         since = facts.bad[(dup.media_type, dup.tmdb_id)]
         return keep_download("stream known bad" + (f" since {since:%Y-%m-%d}" if since else ""))
     if not vod_copy_on_disk(dup, record):
-        return keep_download("no stream copy on disk")
+        # Downloaded before the provider offered it: sync never wrote the
+        # .strm, so Keep VOD can't run. Keep Downloaded would tombstone the
+        # provider copy for good, the opposite of stream first (#911).
+        return result(SKIP, NEVER_WRITTEN)
     pid = _provider_id(dup, record)
     health = facts.providers.get(str(pid)) if pid is not None else None
     state = (health or {}).get("state")
@@ -382,9 +391,26 @@ def run(db, confirm: Optional[int] = None) -> dict:
         _run_lock.release()
 
 
+def _reopen_never_written(db) -> None:
+    """Before #911, stream first resolved a film with no .strm on disk as
+    Keep Downloaded ("no stream copy on disk"), whose tombstone keeps the
+    provider copy out for good. Nothing was deleted then (there was no
+    .strm), so those duplicates go back to pending."""
+    rows = db.query(Duplicate).filter(Duplicate.resolved_by == "rule",
+                                      Duplicate.resolution == "keep_radarr",
+                                      Duplicate.resolved_why == "duplicates rule: no stream copy on disk").all()
+    for d in rows:
+        d.resolution, d.resolved_at, d.resolved_by, d.resolved_why = "pending", None, None, None
+    if rows:
+        db.commit()
+        logger.info(f"[Duplicates rule] {len(rows)} duplicate(s) kept as downloads only because no stream "
+                    f"was written are pending again (#911)")
+
+
 def _run(db, rule: str, confirm: Optional[int]) -> dict:
     from fastapi import HTTPException
     from routers.duplicates import _resolve_lock, _current_resolution, _resolve
+    _reopen_never_written(db)
     limit = cap(db)
     facts = _Facts(db)
     decisions = [decide(db, d, rule, facts) for d in _pending(db)]

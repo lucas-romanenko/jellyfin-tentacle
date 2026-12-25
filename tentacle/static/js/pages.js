@@ -4804,7 +4804,8 @@ const _DUP_RULE_SAY = {
   stream: 'Stream first: the stream stays and the download is deleted through Radarr/Sonarr '
     + '(their recycle bin, when one is set), as Keep VOD. The download stays when the title is on the '
     + 'prefer-download list, its stream is known bad, or it came from a protected indexer. Left for you: '
-    + 'the provider not answering, a torrent still seeding, a download nobody has watched yet, episodes only the download has.',
+    + 'the provider not answering, a torrent still seeding, a download nobody has watched yet, episodes only the download has, '
+    + 'a film downloaded before the provider offered it (no stream copy to keep).',
 };
 const _DUP_ACTION = { keep_download: 'Keep download', keep_stream: 'Keep stream', skip: 'Leave for you' };
 
