@@ -237,8 +237,10 @@ function renderHealthBadge() {
     badge.title = problem ? 'Problems on the Health page' : 'Things on the Health page that want a decision';
   }
   const clear = document.getElementById('health-all-clear');
-  const real = items.filter(a => a.problem).length;
-  if (clear) clear.style.display = (Object.keys(_healthAlerts).length >= 3 && !real) ? '' : 'none';
+  // It says Radarr, Sonarr, Jellyfin and the providers answer: only once all
+  // of them were asked, and never above a list of warnings or decisions.
+  const asked = ['arr', 'providers', 'jellyfin'].every(k => k in _healthAlerts);
+  if (clear) clear.style.display = asked && !total ? '' : 'none';
 }
 // The counts behind it, fetched once at sign-in (and again on the Health page).
 function loadHealthAlerts() {
