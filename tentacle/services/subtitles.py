@@ -600,24 +600,38 @@ def tell_jellyfin(db, item_id: str) -> None:
 
 # ── the worker ──────────────────────────────────────────────────────────────
 
-async def _worker() -> None:
-    global _wake
-    _wake = asyncio.Event()
+def _requeue_cut() -> None:
+    """A read cut by a restart starts over."""
     db = SessionLocal()
     try:
-        # A read cut by a restart starts over.
         for job in db.query(SubtitleJob).filter(SubtitleJob.state == "running").all():
             job.state = "queued"
         db.commit()
     finally:
         db.close()
+
+
+async def _worker() -> None:
+    global _wake
+    _wake = asyncio.Event()
+    started = False
     while True:
-        db = SessionLocal()
+        # The queue itself can't be read for a moment (the connection pool
+        # used up, a lock, a full disk): looked at again, the worker goes on.
         try:
-            job = _next_job(db)
-            job_id = job.id if job is not None else None
-        finally:
-            db.close()
+            if not started:
+                _requeue_cut()
+                started = True
+            db = SessionLocal()
+            try:
+                job = _next_job(db)
+                job_id = job.id if job is not None else None
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"[Subtitles] the queue couldn't be read, trying again: {type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+            continue
         if job_id is None:
             _wake.clear()
             try:
