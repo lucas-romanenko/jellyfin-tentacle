@@ -64,14 +64,16 @@ public sealed class SegmentProvider : IMediaSegmentProvider
 
             return Parse(request.ItemId, body);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)   // the client's own timeout is a cancellation too
         {
             if (Interlocked.Increment(ref _misses) == 1)
             {
                 _logger.LogInformation("[Tentacle] Skip intro/credits times for {Item} not read from Tentacle: {Error} (further misses are counted, not logged, until it answers)", request.ItemId, ex.Message);
             }
 
-            return Array.Empty<MediaSegmentDto>();
+            // What Jellyfin already has: it takes an empty answer as "none left" and
+            // deletes them, so a scan while Tentacle is away removed every Skip intro.
+            return request.ExistingSegments;
         }
     }
 
