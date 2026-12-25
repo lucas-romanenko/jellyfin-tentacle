@@ -306,12 +306,18 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
             other.note = f"same {'game' if rule.kind != 'keywords' else 'programme'} as {best.airing.channel}"
         ev = Event(rule, g)
         # A replay: the same programme as an earlier event's, starting later.
+        # Not a "Live" listing that starts once the earlier one is over: a
+        # tournament's games in one arena have one title and description
+        # ("Live: IIHF World Junior Championship", "From Rogers Place"), and
+        # the second was booked only when the first had left the guide, up to
+        # half an hour into it.
         for prev in events:
             if prev.replay_of is not None:
                 continue
             p_ids = {M.identity(x.airing.title, x.airing.description) for x in prev.options}
             if any(M.identity(x.airing.title, x.airing.description) in p_ids for x in g) \
                     and best.airing.start - prev.best.airing.start >= REPLAY_AFTER \
+                    and not (M.is_live_title(best.airing.title) and best.airing.start >= prev.best.airing.stop) \
                     and not (M.is_live_title(best.airing.title) and not any(M.is_live_title(x.airing.title)
                                                                             for x in prev.options)):
                 ev.replay_of = prev.best
