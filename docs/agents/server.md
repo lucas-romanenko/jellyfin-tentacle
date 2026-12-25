@@ -1850,20 +1850,26 @@ schedule or score service: games are found in the guide Tentacle serves.
   Source unreachable: the last copy, else no schedule (plans as before);
   CFL and IIHF have none (the recorded matchup covers them).
   Keyword replays of a recording (`plan._replays_of_recorded`, Skip replays
-  on, #917): a keyword listing without `Live:` whose title and (non-empty)
-  description match the rule's last booking of that programme 1 h to 4 days
-  before is a replay once the first has left the guide, when that booking
-  was a `Live:` one that surely recorded (`book.surely_recorded`: booked,
-  recording, covered, or `ended` "Recorded" / "Recorded by Jellyfin (set
-  there)"; not "Stopped before its end", "Ended; Tentacle didn't see it
-  record", waiting or skipped: then the replay is the second chance). A
-  listing the rule booked already is never undone by it. A booking whose
-  timer goes in its padding while its channel is pulled is set `recording`
-  (the pull list is memory only), and one that goes from booked to ended
-  with neither gets "Ended; Tentacle didn't see it record" (History: amber
-  "Ended", `recorded: false`). Not caught: a guide that never writes
-  `Live:`, no description, a renamed programme ("EuroCup: A - B" then
-  "European Cup: A - B"; that needs the title parsed as a game).
+  on, #917): a keyword listing without `Live:` (non-empty description) is a
+  replay once the first showing has left the guide when the rule's last
+  booking of the same programme (identity) 1 h to 4 days before surely
+  recorded (`book.surely_recorded`: booked, recording, covered, or `ended`
+  "Recorded" / "Recorded by Jellyfin (set there)") and a `Live:` booking of
+  it is among those. The last one decides: stopped early, "Ended; Tentacle
+  didn't see it record" or not recorded (a keyword rule's waiting/failed/
+  lost row whose time passed is kept as `failed` "Not recorded: ...", not
+  deleted) makes the replay the second chance; once that recorded, the next
+  is a replay again. A listing with a booking of the same programme within
+  45 min (booked already, maybe moved) is never undone by it. A preview-mode
+  rule's previews count as recorded (team rules alike). Seen recording is
+  kept on the row: a booking whose channel is pulled while Jellyfin calls it
+  "New" (#1035) or after its timer went in the padding is set `recording`
+  (the pull list is memory only); one that goes from booked to ended with
+  neither gets "Ended; Tentacle didn't see it record" (History: amber
+  "Ended", `recorded: false`). `run_scan` also runs for recording/covered
+  rows. Not caught: a guide that never writes `Live:`, no description, a
+  renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
+  needs the title parsed as a game).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

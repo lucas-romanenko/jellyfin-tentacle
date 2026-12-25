@@ -59,6 +59,18 @@ class TimerGoneInPaddingBeforeAScanSawItRecording(unittest.TestCase):
         self.scan(now=at(2, 31, 25))
         self.assertEqual(("ended", "Recorded"), (self.rows()[0].state, self.rows()[0].reason))
 
+    def test_a_running_timer_called_new_is_kept_recording(self):
+        # #1035: Jellyfin says "New" while it records; the pull says it runs,
+        # and the row keeps it through a restart
+        self.scan()
+        self.pulled_from(at(22, 55))
+        self.scan(now=at(23, 10))
+        self.assertEqual("recording", self.rows()[0].state)
+        self.slots.pull_starts.clear()            # Tentacle restarted
+        self.jf.timers.clear()
+        self.scan(now=at(2, 31, 25))
+        self.assertEqual(("ended", "Recorded"), (self.rows()[0].state, self.rows()[0].reason))
+
     def test_first_seen_gone_after_its_padding_with_no_pull_isnt_called_recorded(self):
         # #917: Jellyfin unreachable throughout, then its timer gone: nothing
         # says it ran, so a keyword rule's replay of it still records

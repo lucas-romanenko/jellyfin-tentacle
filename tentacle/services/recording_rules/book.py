@@ -91,8 +91,7 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
     ago; a keyword rule's bookings then (#917: a later showing of a "Live:"
     programme it recorded is a replay once the first has left the guide),
     each with `ok` (it surely recorded; a row that stopped early, waited or
-    was skipped makes its replay the second chance) and its pool key (a
-    listing the rule booked already isn't undone)."""
+    was skipped makes its replay the second chance)."""
     mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
     if not mine:
         return {}
@@ -103,15 +102,18 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
         rule = mine[b.rule_id]
         if rule.kind == "keywords":
             if b.state == "preview":
-                continue    # its row goes once the listing leaves the guide
-            ok = b.start <= now and surely_recorded(b)
+                if rule.mode == "record":
+                    continue
+                ok = True   # what it would have recorded, as for team rules
+            else:
+                ok = b.start <= now and surely_recorded(b)
         elif b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
             ok = True
         else:
             continue
         out.setdefault(b.rule_id, []).append(P.Recorded(
             b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
-            bool(b.from_event), ok=ok, pool_key=b.pool_key or ""))
+            bool(b.from_event), ok=ok))
     return out
 
 
@@ -360,6 +362,14 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
     for key, row in list(existing.items()):
         if key in keep:
             continue
+        if rule.kind == "keywords" and row.state in ("waiting", "failed", "lost") and row.stop <= now:
+            # (#917) kept as not recorded: a replay of a programme the rule
+            # last missed is its second chance, not a replay of an earlier one
+            # with the same title and description (a tournament's games)
+            if row.state != "failed" or not (row.reason or "").startswith("Not recorded"):
+                row.state, row.reason = "failed", f"Not recorded: {row.reason or 'no connection was free'}"[:250]
+                summary["changed"] = True
+            continue
         if row.state in ("preview", "waiting", "failed", "lost") and row.stop > now - timedelta(hours=1):
             db.delete(row)
             summary["changed"] = True
@@ -590,6 +600,12 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         if t is not None:
             if t.get("Status") == "InProgress":
                 row.state, row.reason = "recording", "Recording now"
+            elif t.get("Status") == "New" and row.start - pre <= now and (
+                    row.state == "recording" or _pulled(db, row, pre)):
+                # Jellyfin can call a running timer "New" (#1035): its channel
+                # pulled says it runs, kept on the row (the pull list is lost
+                # on a restart)
+                row.state, row.reason = "recording", "Recording now"
             elif t.get("Status") == "New":
                 row.state = "booked"
                 if row.reason != "Set to record in Jellyfin":
@@ -734,7 +750,7 @@ def run_scan() -> Optional[dict]:
     db = SessionLocal()
     try:
         if db.query(RecordingRule).filter(RecordingRule.active == True).count() == 0 and \
-                db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "preview", "waiting"))).count() == 0:  # noqa: E712
+                db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "recording", "covered", "preview", "waiting"))).count() == 0:  # noqa: E712
             return None
         return scan(db)
     except Exception as e:

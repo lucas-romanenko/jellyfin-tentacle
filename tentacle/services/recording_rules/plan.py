@@ -113,7 +113,6 @@ class Recorded:
     from_event: bool = False
     category: str = ""
     ok: bool = True                     # keyword rules: it surely recorded
-    pool_key: str = ""
 
 
 @dataclass
@@ -343,31 +342,33 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
 
 
 def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
-    """A keyword rule's events left once a replay of a "Live:" showing it
-    recorded is taken out (to `reruns`), for a first showing that has left
-    the guide (#917): a listing without "Live:" whose title and description
-    match the rule's last booking of that programme REPLAY_AFTER to
-    MATCHUP_WINDOW before, a "Live:" one that surely recorded. The last
-    one, so a tournament whose games share one title and description gives
-    a game that stopped early or waited its second chance. Narrower than
-    the replay test above on purpose: a listing with no description ("NHL
-    Hockey") or a guide that never writes "Live:" can't tell a replay from
-    the next game, so those still record; and a listing the rule booked
-    already (a second chance) isn't undone."""
-    booked = {(r.pool_key, r.start) for r in recorded}
+    """A keyword rule's events left once a replay of a programme it recorded
+    is taken out (to `reruns`), for a first showing that has left the guide
+    (#917). A listing without "Live:" is a replay when the rule's last
+    booking of the same programme (title without "Live:", and description)
+    REPLAY_AFTER to MATCHUP_WINDOW before it surely recorded, and a "Live:"
+    showing of it is among those bookings. The last one decides: a game
+    that stopped early, waited or failed gets its replay as the second
+    chance (a tournament's games share one title and description), and once
+    that replay has recorded, the next is a replay again. A listing with no
+    description ("NHL Hockey") or a guide that never writes "Live:" can't
+    tell a replay from the next game, so those still record; and a listing
+    the rule booked already (a second chance) isn't undone."""
     out = set()
     for ev in events if recorded else ():
         if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
             continue
-        if any((o.airing.pool_key, o.airing.start) in booked for o in ev.options):
-            continue
         ids = {M.identity(o.airing.title, o.airing.description) for o in ev.options
                if M.fold(o.airing.description).strip()}
+        if not ids:
+            continue
+        mine = [r for r in recorded if M.identity(r.title, r.description) in ids]
+        if any(abs(r.start - o.airing.start) <= GAME_WINDOW for r in mine for o in ev.options):
+            continue    # booked already, maybe moved a little since
         start = ev.best.airing.start
-        last = [r for r in recorded if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW
-                and M.identity(r.title, r.description) in ids]
+        last = [r for r in mine if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW]
         prev = max(last, key=lambda r: r.start) if last else None
-        if prev is not None and prev.ok and M.is_live_title(prev.title):
+        if prev is not None and prev.ok and any(M.is_live_title(r.title) for r in last):
             where = f" on {prev.channel_raw}" if prev.channel_raw else ""
             why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
             reruns.extend(NearMiss(o.airing, why) for o in ev.options)

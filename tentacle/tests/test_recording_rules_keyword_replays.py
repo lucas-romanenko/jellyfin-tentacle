@@ -80,6 +80,18 @@ class KeywordReplayOfARecording(unittest.TestCase):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), "IIHF World Junior Championship", about))
         self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
 
+    def test_after_the_second_chance_recorded_the_next_replay_is_skipped(self):
+        done = [P.Recorded(LIVE_AT, f"Live: {SHOW}", description=ABOUT, ok=False),          # stopped early
+                P.Recorded(LIVE_AT + timedelta(hours=6), SHOW, description=ABOUT)]           # its replay, recorded
+        items = guide(airing("c5", LIVE_AT + timedelta(hours=30), SHOW))
+        self.assertEqual([], kept(P.plan_rule(iihf(), items, NOW, None, done)))
+
+    def test_a_replay_booked_already_and_moved_a_little_is_kept(self):
+        done = [P.Recorded(LIVE_AT, f"Live: {SHOW}", description=ABOUT, ok=False),
+                P.Recorded(datetime(2026, 12, 9, 14, 0), SHOW, description=ABOUT, ok=False)]  # booked, to come
+        items = guide(airing("c5", datetime(2026, 12, 9, 14, 5), SHOW))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
+
     def test_without_skip_replays_it_records(self):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
         self.assertEqual(["c5"], kept(P.plan_rule(iihf(skip_replays=False), items, NOW, None, [recorded_live()])))
@@ -167,6 +179,25 @@ class History(unittest.TestCase):
         self.assertEqual([], jf.writes)
         self.assertEqual(["ended", "booked"], [b.state for b in self.db.query(RecordingBooking)
                                                .order_by(RecordingBooking.start).all()])
+
+    def test_a_missed_showing_is_kept_as_not_recorded(self):
+        # a tournament game that waited for a connection: its row stays (as
+        # not recorded) once it has left the guide, so its replay is its
+        # second chance and not a replay of the day before's game
+        from models.database import RecordingBooking
+        from services.recording_rules import book as B
+        self.booking("waiting", LIVE_AT, reason="Waiting: the provider's connection is in use then")
+        for name, value in (("channel_ids", lambda db, entries=None: ({}, {})), ("notify", lambda: None)):
+            pt = mock.patch.object(B, name, value)
+            pt.start()
+            self.addCleanup(pt.stop)
+        with mock.patch("routers.livetv.provider_stream_limit", lambda db, p: 1):
+            B.scan(self.db, jf=self.T.FakeJellyfin([]), now=NOW, airings=[])
+        row = self.db.query(RecordingBooking).one()
+        self.assertEqual("failed", row.state)
+        self.assertTrue(row.reason.startswith("Not recorded: Waiting"), row.reason)
+        rule = B.load_rules(self.db)[0]
+        self.assertEqual([False], [r.ok for r in B.recorded(self.db, [rule], NOW)[rule.id]])
 
     def test_a_new_replay_isnt_booked(self):
         from models.database import RecordingBooking
