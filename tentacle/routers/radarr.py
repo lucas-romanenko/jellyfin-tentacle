@@ -481,11 +481,10 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                     lock.release()
 
     def _webhook_pass(tmdb_id, title, event_type, is_upgrade):
-        import time
         from datetime import datetime
         from models.database import SessionLocal, get_setting
         from pathlib import Path
-        from services.jellyfin import JellyfinService
+        from services.jellyfin import JellyfinService, wait_for_title
         from services import download_readiness
 
         db = SessionLocal()
@@ -586,7 +585,9 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                                 f"[Radarr webhook] '{title}' not in Jellyfin yet, "
                                 f"retrying in {wait}s (attempt {attempt + 1}/{max_attempts})"
                             )
-                            time.sleep(wait)
+                            jf_item = wait_for_title(jf, wait, tmdb_id, "Movie", title=movie_title, file_name=file_name)
+                            if jf_item:
+                                break
                             # Re-trigger scan in case it finished before file was ready
                             if attempt == 1:
                                 try:
