@@ -301,11 +301,14 @@ def output_estimate(probe: dict, p: dict) -> int:
 def input_args(url: str, token: str, matroska: bool) -> list:
     """Reading Jellyfin's Download: resumes after a break, waits through a
     pause (no read timeout: a provider's title sends nothing while someone
-    watches). An MKV is read straight through (no jump to its end)."""
+    watches). An MKV is read straight through: ignidx, no jump to the index
+    at its end. Not `-seekable 0`, which did that too: ffmpeg then asked again
+    after a break without a Range, got the start of the file instead of the
+    rest, and the copy ended early."""
     return (["-headers", f"X-Emby-Token: {token}\r\n",
              "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
              "-reconnect_delay_max", "30"]
-            + (["-seekable", "0"] if matroska else []) + ["-i", url])
+            + (["-fflags", "+ignidx"] if matroska else []) + ["-i", url])
 
 
 def _vaapi_video(p: dict) -> list:
@@ -467,6 +470,9 @@ class Job:
         self.size = 0              # final size once done
         self.error = ""
         self.fraction = 0.0        # how far ffmpeg got (by time)
+        self.reached = 0.0         # the same in seconds
+        self.stalled = self.short = False      # why a making has to start again
+        self.ended_at: Optional[float] = None  # where an earlier one ended short
         self.started = time.time()
         self.finished = 0.0
         self.last_read = time.monotonic()
@@ -693,6 +699,9 @@ async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
 
 STALL_S = 300           # no progress this long, with nobody watching: started again
 STALL_RESTARTS = 3
+SHORT_S = 30            # a copy may end this much (or SHORT_PART of the title) before the title's length
+SHORT_PART = 0.02
+SAME_END_S = 5
 
 
 def _someone_watching() -> bool:
@@ -711,19 +720,36 @@ async def _ffmpeg_until_made(job: Job, p: dict, url: str, token: str, label: str
     """ffmpeg, started again (from the start: it can't carry on) when it got
     stuck: no progress for STALL_S while nobody was watching (a stalled read
     sends nothing, and ffmpeg waits for ever: it must, as a making held back
-    for a viewer also gets nothing)."""
+    for a viewer also gets nothing), or when the copy ended before the title
+    does (_ends_short)."""
     for attempt in range(STALL_RESTARTS + 1):
-        job.stalled = False
+        job.stalled = job.short = False
         await _ffmpeg(job, p, url, token, label, enc)
-        if not job.stalled:
+        if not (job.stalled or job.short):
             return
+        what = "got stuck" if job.stalled else "ended before the title does"
         if attempt == STALL_RESTARTS:
-            logger.warning(f"[Offline] Making {job.item_id} got stuck {attempt + 1} times: given up")
+            logger.warning(f"[Offline] Making {job.item_id} {what} ({attempt + 1} tries): given up")
             job.error, job.finished = BROKE, time.time()
             return
-        logger.warning(f"[Offline] Making {job.item_id} got stuck: started again ({attempt + 1} of {STALL_RESTARTS})")
-        job.error, job.done, job.fraction = "", False, 0.0
+        logger.warning(f"[Offline] Making {job.item_id} {what}: started again ({attempt + 1} of {STALL_RESTARTS})")
+        job.error, job.done, job.fraction, job.reached = "", False, 0.0, 0.0
         job.gen = uuid.uuid4().hex[:12]
+
+
+def _ends_short(job: Job, p: dict) -> bool:
+    """ffmpeg finished, but well before the title's length: it ends without an
+    error when its source stops half way (the provider dropped the title, the
+    wait for a viewer took too long), and half a film was "ready to save".
+    Not when an earlier making ended at the same place: the title is shorter
+    than it says."""
+    if not p["duration"] or p["duration"] - job.reached <= max(SHORT_S, p["duration"] * SHORT_PART):
+        return False
+    same = job.ended_at is not None and abs(job.reached - job.ended_at) <= SAME_END_S
+    logger.warning(f"[Offline] {job.item_id}: the copy ends at {job.reached:.0f} s of {p['duration']:.0f} s"
+                   + (", as before: the title is shorter than it says" if same else ""))
+    job.ended_at = job.reached
+    return not same
 
 
 async def _watch_stall(job: Job):
@@ -774,7 +800,8 @@ async def _ffmpeg(job: Job, p: dict, url: str, token: str, label: str, enc: str)
             k, _, v = line.decode(errors="replace").strip().partition("=")
             if k == "out_time_us" and p["duration"]:
                 try:
-                    job.fraction = min(1.0, int(v) / 1e6 / p["duration"])
+                    job.reached = int(v) / 1e6
+                    job.fraction = min(1.0, job.reached / p["duration"])
                 except ValueError:
                     pass
 
@@ -788,14 +815,17 @@ async def _ffmpeg(job: Job, p: dict, url: str, token: str, label: str, enc: str)
         watchdog.cancel()
     rc = job.proc.returncode
     secs = time.monotonic() - t0
-    if rc == 0 and job.path.exists():
+    if rc == 0 and job.path.exists() and _ends_short(job, p):
+        job.short = True
+        _delete(job)                        # started again by _ffmpeg_until_made
+    elif rc == 0 and job.path.exists():
         job.size = job.path.stat().st_size
         job.done = True
         job.finished = time.time()
         job.marker.write_text(json.dumps({"gen": job.gen, "size": job.size}))
         logger.info(f"[Offline] {job.item_id} ready: {job.size >> 20} MB in {secs:.0f} s "
                     f"(ffmpeg CPU {_children_cpu() - cpu0:.0f} s)")
-    elif getattr(job, "stalled", False):
+    elif job.stalled:
         _delete(job)                        # started again by _ffmpeg_until_made
     else:
         logger.warning(f"[Offline] Making {job.item_id} into an MP4 failed (ffmpeg {rc}) after {secs:.0f} s: "
