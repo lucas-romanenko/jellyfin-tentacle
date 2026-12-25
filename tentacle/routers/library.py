@@ -765,7 +765,14 @@ def delete_download(
             else:
                 jf_path = supplied.get("Path")
         if not jf_item_id:
-            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type, with_path=True)
+            # Only the item of the file (a show: the folder) deleted below. By
+            # TMDB id alone it could be another copy, a 4K one or a stream, and
+            # Jellyfin deletes the files with the item. None: Jellyfin's next
+            # scan drops the item.
+            from services.media_files import arr_path_parts
+            arr_path = item.radarr_path if media_type == "movie" else item.sonarr_path
+            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type, with_path=True,
+                                           file_name=(arr_path_parts(arr_path) or [None])[-1])
             jf_item_id = jf_item["Id"] if jf_item else None
             jf_path = jf_item.get("Path") if jf_item else None
 
