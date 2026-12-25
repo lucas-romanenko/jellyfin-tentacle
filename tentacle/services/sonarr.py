@@ -787,7 +787,7 @@ def _scan_sonarr_library(db: Session) -> dict:
 
     sonarr = SonarrService(sonarr_url, sonarr_key)
 
-    from services.tmdb import get_tmdb_token
+    from services.tmdb import for_scan, get_tmdb_token
     bearer_token = get_tmdb_token(db)
     data_dir = get_setting(db, "data_dir", "/data")
     tmdb = TMDBService(bearer_token, data_dir) if bearer_token else None
@@ -855,10 +855,10 @@ def _scan_sonarr_library(db: Session) -> dict:
         if not tmdb_id and tmdb:
             sonarr_tvdb_id = show.get("tvdbId") or 0
             if sonarr_tvdb_id:
-                tmdb_id = tmdb.find_by_tvdb_id(sonarr_tvdb_id) or 0
+                tmdb_id = for_scan(tmdb, tmdb.find_by_tvdb_id, sonarr_tvdb_id) or 0
                 lookup_failed = tmdb.lookup_failed()
             if not tmdb_id and title:
-                details = tmdb.search_series(title, year)
+                details = for_scan(tmdb, tmdb.search_series, title, year)
                 lookup_failed = lookup_failed or tmdb.lookup_failed()
                 if details:
                     tmdb_id = details.get("tmdb_id", 0)
@@ -938,7 +938,7 @@ def _scan_sonarr_library(db: Session) -> dict:
                 stats["duplicates"] += 1
             # Backfill TMDB metadata if missing
             if tmdb and not existing.poster_path:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     existing.overview = details.get("overview") or existing.overview
                     existing.rating = details.get("rating") or existing.rating
@@ -951,7 +951,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             # Detect streaming service from TMDB studios
             if tmdb and not existing.source_tag:
                 if not details:
-                    details = tmdb.get_series_details(tmdb_id)
+                    details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     detected = detect_source_tag_from_studios(details.get("studios") or [])
                     if detected:
@@ -1001,7 +1001,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             )
             # Fetch full TMDB metadata for new series
             if tmdb:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     new_series.title = details.get("title") or title
                     new_series.year = details.get("year") or year
