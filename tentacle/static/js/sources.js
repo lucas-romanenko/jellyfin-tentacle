@@ -753,23 +753,22 @@ function _pollAddrTest(id) {
 // ── Live TV per provider: streams at once; channel numbers (under More) ──
 function _liveLimitsRow(p) {
   const account = p.max_connections ? `The account says ${p.max_connections}.` : '';
+  // Recording protection (livetv_protect_recordings) holds the account to its
+  // recording while one runs, whatever this number says (#923). Empty or 0
+  // is the default (6).
+  const protect = p.protect_recordings && p.live_max_streams !== 1
+    ? ' Recording protection is on: while something records on this account, only the recording uses it (the livetv_protect_recordings setting, see the Live TV docs).'
+    : '';
   return `
     <div class="provider-live-limits">
       <label>Streams at once
         <input type="number" min="0" max="50" class="form-input" value="${p.live_max_streams ?? ''}" placeholder="6"
           aria-label="Streams at once (${escapeAttr(p.name)})" onchange="saveProviderLiveNumber(${p.id}, 'live_max_streams', this)">
       </label>
-      <span class="form-hint" style="margin:0">${account} Live TV, recordings and films share them.${_protectNote(p)}</span>
+      <span class="form-hint" style="margin:0">${account} Live TV, recordings and films share them.${protect}</span>
     </div>`;
 }
 
-// Recording protection (livetv_protect_recordings) holds the account to its
-// recording while one runs, whatever "Streams at once" says (#923).
-function _protectNote(p) {
-  if (!p.protect_recordings || p.live_max_streams === 1) return '';  // empty or 0: the default (6)
-  return ' Recording protection is on: while something records on this account, only the recording uses it'
-    + ' (the livetv_protect_recordings setting, see the Live TV docs).';
-}
 
 function _liveNumbersRow(p) {
   const off = p.channel_number_offset;

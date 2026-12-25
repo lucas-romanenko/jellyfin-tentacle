@@ -12,7 +12,8 @@ names no provider still counts as on every account. The provider card's
 "Streams at once" also says when protection holds it to one.
 """
 import asyncio
-import os
+import json
+import shutil
 import types
 import unittest
 from unittest import mock
@@ -160,15 +161,20 @@ class ProviderCard(unittest.TestCase):
         db.commit()
         self.assertTrue(providers.list_providers(db)[0]["protect_recordings"])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_streams_at_once_hint_names_protection(self):
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(here, "static", "js", "sources.js"), encoding="utf-8") as f:
-            js = f.read()
-        row = js[js.index("function _liveLimitsRow"):]
-        row = row[:row.index("\nfunction ", 10)]
-        self.assertIn("_protectNote(p)", row)
-        self.assertIn("Recording protection is on", js)
+        from dashboard_js import functions, render
+        ESC = functions("pages.js", ["escapeAttr", "escapeJS"]) + functions("app.js", ["escHtml"])
+        src = ESC + "const srcState = {open: {}};\n" + functions("sources.js", ["_liveLimitsRow"])
 
+        def hint(**p):
+            p = {"id": 1, "name": "a", **p}
+            return " ".join(h for hs in render(src, "", "written.row = [_liveLimitsRow(%s)]"
+                                                % json.dumps(p)).values() for h in hs)
+        self.assertIn("Recording protection is on", hint(protect_recordings=True, live_max_streams=3))
+        self.assertIn("Recording protection is on", hint(protect_recordings=True, live_max_streams=None))
+        self.assertNotIn("Recording protection", hint(protect_recordings=True, live_max_streams=1))
+        self.assertNotIn("Recording protection", hint(protect_recordings=False, live_max_streams=3))
 
 if __name__ == "__main__":
     unittest.main()
