@@ -67,6 +67,26 @@ public class TentacleHomeController : ControllerBase
             }
         }
     }
+
+    // Every save of a playlist makes a new key, and /Tentacle/Refresh is the only
+    // other thing that clears the cache, so drop expired entries as new ones come in.
+    private static void DropExpiredSections()
+    {
+        if (_sectionCache.Count <= 256)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var entry in _sectionCache)
+        {
+            if (entry.Value.Expiry <= now)
+            {
+                _sectionCache.TryRemove(entry.Key, out _);
+            }
+        }
+    }
+
     private static readonly HttpClient ProxyClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     // The home JS polls Version every 5 s without waiting for the previous answer.
@@ -645,20 +665,7 @@ public class TentacleHomeController : ControllerBase
             };
 
             finalItems = sorted.Take(limit).ToList();
-            // Every save of a playlist makes a new key, and /Tentacle/Refresh is the only
-            // other thing that clears the cache, so drop expired entries as new ones come in.
-            if (_sectionCache.Count > 256)
-            {
-                var now = DateTime.UtcNow;
-                foreach (var entry in _sectionCache)
-                {
-                    if (entry.Value.Expiry <= now)
-                    {
-                        _sectionCache.TryRemove(entry.Key, out _);
-                    }
-                }
-            }
-
+            DropExpiredSections();
             _sectionCache[sectionCacheKey] = (DateTime.UtcNow.Add(SectionCacheDuration), finalItems.Select(i => i.Id).ToList());
         }
 
@@ -783,48 +790,69 @@ public class TentacleHomeController : ControllerBase
             ImageTypeLimit = 3,
         };
 
-        var rawItems = VisibleEntries(playlist, user).ToArray();
-
-        // Group episodes by series, then optionally filter for polished hero look
-        var grouped = rawItems
-            .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
-            .Select(g => g.Key)
-            .Where(i => i != null);
-
-        // When require_logo is true, only show items with both backdrop AND logo (title image)
-        // When false, only require a backdrop image
-        var filtered = hero.RequireLogo
-            ? grouped.Where(i => i.GetImages(ImageType.Backdrop).Any() && i.GetImages(ImageType.Logo).Any())
-            : grouped.Where(i => i.GetImages(ImageType.Backdrop).Any());
-
-        // When require_trailer is true, only show items that have at least one trailer URL
-        if (hero.RequireTrailer)
-        {
-            filtered = filtered.Where(i => i.RemoteTrailers != null && i.RemoteTrailers.Count > 0);
-        }
-
         // Apply hero-specific sort from config
         // For "datecreated", trust the playlist order from the Python backend
         // (uses Tentacle's date_added, more reliable than Jellyfin's DateCreated).
         var heroSort = hero.SortBy?.ToLowerInvariant() ?? "random";
         var descending = !string.Equals(hero.SortOrder, "Ascending", StringComparison.OrdinalIgnoreCase);
-        IEnumerable<BaseItem> sorted = heroSort switch
-        {
-            "communityrating" => descending
-                ? filtered.OrderByDescending(i => i.CommunityRating ?? 0)
-                : filtered.OrderBy(i => i.CommunityRating ?? 0),
-            "releasedate" => descending
-                ? filtered.OrderByDescending(i => i.PremiereDate ?? DateTime.MinValue)
-                : filtered.OrderBy(i => i.PremiereDate ?? DateTime.MinValue),
-            "name" => descending
-                ? filtered.OrderByDescending(i => i.SortName)
-                : filtered.OrderBy(i => i.SortName),
-            "datecreated" => filtered,
-            _ => filtered.OrderBy(_ => Random.Shared.Next()), // random
-        };
 
+        // The titles that may be shown, in order: read from the playlist once, like a row
+        // (see _sectionCache). Reading a 5,000-title playlist took 4-5 s at every home page.
+        var heroCacheKey = $"hero:{playlist.Id:N}:{playlist.DateLastSaved.Ticks}:{userId:N}:{hero.RequireLogo}:{hero.RequireTrailer}:{heroSort}:{descending}";
+        if (!_sectionCache.TryGetValue(heroCacheKey, out var cachedHero) || DateTime.UtcNow >= cachedHero.Expiry)
+        {
+            var rawItems = VisibleEntries(playlist, user).ToArray();
+
+            // Group episodes by series, then optionally filter for polished hero look
+            var grouped = rawItems
+                .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
+                .Select(g => g.Key)
+                .Where(i => i != null);
+
+            // When require_logo is true, only show items with both backdrop AND logo (title image)
+            // When false, only require a backdrop image
+            var filtered = hero.RequireLogo
+                ? grouped.Where(i => i.GetImages(ImageType.Backdrop).Any() && i.GetImages(ImageType.Logo).Any())
+                : grouped.Where(i => i.GetImages(ImageType.Backdrop).Any());
+
+            // When require_trailer is true, only show items that have at least one trailer URL
+            if (hero.RequireTrailer)
+            {
+                filtered = filtered.Where(i => i.RemoteTrailers != null && i.RemoteTrailers.Count > 0);
+            }
+
+            IEnumerable<BaseItem> sorted = heroSort switch
+            {
+                "communityrating" => descending
+                    ? filtered.OrderByDescending(i => i.CommunityRating ?? 0)
+                    : filtered.OrderBy(i => i.CommunityRating ?? 0),
+                "releasedate" => descending
+                    ? filtered.OrderByDescending(i => i.PremiereDate ?? DateTime.MinValue)
+                    : filtered.OrderBy(i => i.PremiereDate ?? DateTime.MinValue),
+                "name" => descending
+                    ? filtered.OrderByDescending(i => i.SortName)
+                    : filtered.OrderBy(i => i.SortName),
+                "datecreated" => filtered,
+                _ => filtered, // random: drawn anew per request below
+            };
+
+            DropExpiredSections();
+            cachedHero = (DateTime.UtcNow.Add(SectionCacheDuration), sorted.Select(i => i.Id).ToList());
+            _sectionCache[heroCacheKey] = cachedHero;
+        }
+
+        IEnumerable<Guid> heroIds = heroSort is "communityrating" or "releasedate" or "name" or "datecreated"
+            ? cachedHero.Ids
+            : cachedHero.Ids.OrderBy(_ => Random.Shared.Next());
+
+        // Access is checked again per request, as for a cached row.
         var count = hero.ItemCount > 0 ? hero.ItemCount : 10;
-        var heroItems = sorted.Take(count).ToList();
+        var heroItems = heroIds
+            .Select(id => _libraryManager.GetItemById(id))
+            .OfType<BaseItem>()
+            .Where(i => i.IsVisibleStandalone(user))
+            .Take(count)
+            .ToList();
 
         var dtos = _dtoService.GetBaseItemDtos(heroItems, dtoOptions, user);
 
