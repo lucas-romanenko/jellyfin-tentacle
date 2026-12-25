@@ -117,8 +117,10 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   download; non-admins may delete only what they requested. One per person
   per title (#959; `uq_download_request` is tmdb_id + media_type + user_id):
   someone who asks for a title another person already asked for becomes a
-  requester too when Radarr/Sonarr answer "already exists" (never for a title
-  nobody asked for in Tentacle, nor one already downloaded), so it shows in
+  requester too when Radarr/Sonarr answer "already exists" (`join=True`:
+  Discover, the TV app, approved requests; never a list's auto-add; never for
+  a title nobody asked for in Tentacle, nor a film already downloaded; the
+  migration adds earlier askers from download_history), so it shows in
   their Activity and `notify_requesters` tells each of them when it's ready.
   Radarr/Sonarr still get one add. A non-admin's Activity remove drops only
   their own row while others remain (`drop_own_interest`); the last one

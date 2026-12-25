@@ -2076,8 +2076,21 @@ def _migrate_download_requests_key(conn):
         cursor.execute("DROP TABLE _download_requests_old")
         for index in model.indexes:
             cursor.execute(str(CreateIndex(index).compile(dialect=engine.dialect)))
+        joined = 0
+        if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_history'").fetchone():
+            # Whoever's download history has a title someone still has a
+            # request for asked for it too: the old key kept only one of them.
+            cursor.execute(
+                "INSERT INTO download_requests (tmdb_id, media_type, user_id, created_at) "
+                "SELECT h.tmdb_id, h.media_type, h.user_id, MIN(h.asked_at) FROM download_history h "
+                "WHERE EXISTS (SELECT 1 FROM download_requests r WHERE r.tmdb_id = h.tmdb_id "
+                "AND r.media_type = h.media_type) AND NOT EXISTS (SELECT 1 FROM download_requests r "
+                "WHERE r.tmdb_id = h.tmdb_id AND r.media_type = h.media_type AND r.user_id = h.user_id) "
+                "GROUP BY h.tmdb_id, h.media_type, h.user_id")
+            joined = cursor.rowcount
         conn.commit()
-        logger.info(f"[migrate] Rebuilt download_requests with a request per person ({copied} row(s) kept)")
+        logger.info(f"[migrate] Rebuilt download_requests with a request per person ({copied} row(s) kept, "
+                    f"{joined} earlier asker(s) added)")
     except sqlite3.Error as e:
         conn.rollback()
         logger.error(f"[migrate] Could not rebuild download_requests with a request per person: {e}")

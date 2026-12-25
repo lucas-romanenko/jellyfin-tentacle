@@ -1135,7 +1135,7 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
             db, body.tmdb_ids, user_id=user.id, via=_via(request),
             quality_profile_override=body.quality_profile_override,
             legacy_profile_id=body.quality_profile_id,
-            already_owned=downloaded, want_release_date=len(body.tmdb_ids) == 1)
+            already_owned=downloaded, want_release_date=len(body.tmdb_ids) == 1, join=True)
     except RequestRefused as e:
         raise _refused(e, user)
     return outcome.as_response()
@@ -1164,7 +1164,7 @@ def add_to_sonarr(body: AddMissingBody, db: Session = Depends(get_db),
             monitor=body.monitor or "all",
             season_folder=body.season_folder if body.season_folder is not None else True,
             selected_episodes=body.selected_episodes, monitor_new=body.monitor_new or False,
-            already_owned=downloaded)
+            already_owned=downloaded, join=True)
     except RequestRefused as e:
         raise _refused(e, user)
     return outcome.as_response()

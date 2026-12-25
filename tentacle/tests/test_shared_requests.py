@@ -53,11 +53,11 @@ class _Base(unittest.TestCase):
         return sorted(uid for (uid,) in self.db.query(mdb.DownloadRequest.user_id).filter(
             mdb.DownloadRequest.tmdb_id == tmdb_id, mdb.DownloadRequest.media_type == media_type))
 
-    def ask_movie(self, user, outcome, already_owned=None):
+    def ask_movie(self, user, outcome, already_owned=None, join=True):
         with mock.patch.object(media_requests.arr_add, "add_movie_to_radarr",
                                return_value=(outcome, None)) as add:
             out = media_requests.request_movies(self.db, [603], user_id=user.id, via="test",
-                                                already_owned=already_owned)
+                                                already_owned=already_owned, join=join)
         return out, add
 
 
@@ -80,6 +80,29 @@ class SecondRequester(_Base):
         self.ask_movie(self.ben, EXISTS)
         self.assertEqual([], self.requesters(603))
 
+    def test_a_list_auto_add_never_joins(self):
+        self.ask_movie(self.ann, ADDED)
+        self.ask_movie(self.ben, EXISTS, join=False)
+        self.assertEqual([self.ann.id], self.requesters(603))
+
+    def test_asking_again_adds_no_second_history_row(self):
+        self.ask_movie(self.ann, ADDED)
+        self.ask_movie(self.ben, EXISTS)
+        self.ask_movie(self.ben, EXISTS)
+        self.ask_movie(self.ann, EXISTS)
+        self.assertEqual(2, self.db.query(mdb.DownloadHistory).count())
+
+    def test_a_show_asked_for_by_tvdb_id_sonarr_already_has(self):
+        self.db.add(mdb.DownloadRequest(tmdb_id=1396, media_type="series", user_id=self.ann.id))
+        self.db.commit()
+        sonarr = mock.Mock(last_error=None)
+        sonarr.add_series.return_value = {"alreadyExists": True}
+        sonarr.get_all_series.return_value = [{"tvdbId": 81189, "tmdbId": 1396}]
+        with mock.patch("services.sonarr.SonarrService", return_value=sonarr), \
+                mock.patch.object(media_requests, "_sonarr_root_folders", return_value=[{"path": "/tv"}]):
+            media_requests.request_series(self.db, tvdb_ids=[81189], user_id=self.ben.id, via="test", join=True)
+        self.assertEqual(sorted([self.ann.id, self.ben.id]), self.requesters(1396, "series"))
+
     def test_a_film_already_downloaded_is_not_taken_over(self):
         self.ask_movie(self.ann, ADDED)
         self.ask_movie(self.ben, EXISTS, already_owned=lambda tid: True)
@@ -101,7 +124,8 @@ class SecondRequester(_Base):
                 mock.patch.object(media_requests, "_tmdb_service", return_value=None), \
                 mock.patch.object(media_requests, "_sonarr_root_folders",
                                   return_value=[{"path": "/tv"}]):
-            out = media_requests.request_series(self.db, tmdb_ids=[1399], user_id=self.ben.id, via="test")
+            out = media_requests.request_series(self.db, tmdb_ids=[1399], user_id=self.ben.id, via="test",
+                                                join=True)
         self.assertEqual(1, out.report.already_exists)
         self.assertEqual(sorted([self.ann.id, self.ben.id]), self.requesters(1399, "series"))
 
@@ -246,8 +270,16 @@ class Migration(unittest.TestCase):
                     "tmdb_id INTEGER NOT NULL, media_type VARCHAR NOT NULL, user_id INTEGER NOT NULL, "
                     "created_at DATETIME, CONSTRAINT uq_download_request UNIQUE (tmdb_id, media_type))")
         con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 2)")
+        # Ben (3) asked too, before the fix: only his history row was kept.
+        con.execute("CREATE TABLE download_history (id INTEGER PRIMARY KEY, user_id INTEGER, tmdb_id INTEGER, "
+                    "media_type VARCHAR, asked_at DATETIME)")
+        con.executemany("INSERT INTO download_history (user_id, tmdb_id, media_type) VALUES (?, ?, ?)",
+                        [(2, 603, "movie"), (3, 603, "movie"), (3, 77, "movie")])
         con.commit()
         mdb._migrate_download_requests_key(con)
+        self.assertEqual([(2,), (3,)], con.execute(
+            "SELECT user_id FROM download_requests ORDER BY user_id").fetchall(), "77 has no standing request")
+        con.execute("DELETE FROM download_requests WHERE user_id = 3")
         con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 3)")
         with self.assertRaises(sqlite3.IntegrityError):
             con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 3)")
