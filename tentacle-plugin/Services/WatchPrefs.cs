@@ -16,7 +16,15 @@ public static class WatchPrefs
     /// <summary>How long one person's answer is kept.</summary>
     public static readonly TimeSpan KeepFor = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// After Tentacle didn't answer, it isn't asked again for this long: every
+    /// details page and every play waits for this answer, so a hung Tentacle
+    /// added the whole timeout to each of them.
+    /// </summary>
+    private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(15);
+
     private static readonly ConcurrentDictionary<Guid, (Prefs Value, DateTime Until)> Cache = new();
+    private static long _retryAfterTicks;
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(4) };
 
     /// <summary>One person's choices.</summary>
@@ -39,8 +47,9 @@ public static class WatchPrefs
     public static void Remember(Guid userId, Prefs prefs) => Cache[userId] = (prefs, DateTime.UtcNow + KeepFor);
 
     /// <summary>
-    /// The person's choices; null when Tentacle can't say (not set up, not
-    /// answering): then nothing is changed for them.
+    /// The person's choices; while Tentacle doesn't answer, what it last said;
+    /// null when it never said (not set up, not answering): then nothing is
+    /// changed for them.
     /// </summary>
     public static async Task<Prefs?> ForAsync(Guid userId, HttpRequest request)
     {
@@ -60,6 +69,11 @@ public static class WatchPrefs
             return null;
         }
 
+        if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _retryAfterTicks))
+        {
+            return hit.Value;
+        }
+
         try
         {
             var body = await PluginKeysClient.GetSecuredStringAsync(Client, $"{baseUrl}/api/watch/prefs", request).ConfigureAwait(false);
@@ -71,9 +85,15 @@ public static class WatchPrefs
 
             return prefs;
         }
+        catch (HttpRequestException ex) when (ex.StatusCode is not null && (int)ex.StatusCode < 500)
+        {
+            // It answered, and refused THIS caller's token: says nothing about the others.
+            return null;
+        }
         catch (Exception)
         {
-            return null;
+            Interlocked.Exchange(ref _retryAfterTicks, (DateTime.UtcNow + RetryAfterFailure).Ticks);
+            return hit.Value;
         }
     }
 

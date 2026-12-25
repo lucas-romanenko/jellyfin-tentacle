@@ -90,8 +90,16 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
                 return;
             }
 
-            // The caller's own choices (Tentacle answers for the token's person).
             Guid.TryParse(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value, out var userId);
+            // Before the menu, and for everyone: it is also what has the
+            // season's intros and credits found (Skip intro), so it can't
+            // depend on whether anybody chose subtitle languages.
+            if (playback && context.ActionArguments.TryGetValue("itemId", out var raw) && raw is Guid itemId)
+            {
+                TellPlaying(userId, itemId, context.HttpContext.Request);
+            }
+
+            // The caller's own choices (Tentacle answers for the token's person).
             var prefs = await WatchPrefs.ForAsync(userId, context.HttpContext.Request).ConfigureAwait(false);
             if (prefs is null || prefs.Languages.Count == 0)
             {
@@ -101,11 +109,6 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             foreach (var source in sources)
             {
                 Filter(source, prefs.Languages);
-            }
-
-            if (playback && context.ActionArguments.TryGetValue("itemId", out var raw) && raw is Guid itemId)
-            {
-                TellPlaying(userId, itemId, context.HttpContext.Request);
             }
         }
         catch (Exception ex)
@@ -143,9 +146,15 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             try
             {
                 using var resp = await Client.PostAsync(url, null).ConfigureAwait(false);
+                if ((int)resp.StatusCode >= 500)
+                {
+                    ToldPlaying.TryRemove(key, out _);
+                }
             }
             catch (Exception ex)
             {
+                // Not told (Tentacle restarting): the title's next PlaybackInfo tries again.
+                ToldPlaying.TryRemove(key, out _);
                 _logger.LogDebug("[Tentacle] Tentacle not told about a play: {Error}", ex.Message);
             }
         });
