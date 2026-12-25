@@ -31,6 +31,12 @@ def _gql_error(code, path):
 
 
 class _RefusedCase(_ListCase):
+    def setUp(self):
+        super().setUp()
+        from datetime import datetime
+        self.lst.last_fetched = datetime(2026, 12, 10)   # the last good refresh
+        self.db.commit()
+
     def _refused_fetch(self, post):
         """A refresh that reads nothing: Fetch answers 400 with the card's words."""
         from fastapi import HTTPException
@@ -127,6 +133,61 @@ class TestNothingAnswers(_RefusedCase):
         self.assertEqual(len(self._stored()), 4)
         self.assertIn("HTTP 403", note)
         self.assertIn("kept", note)
+
+
+class TestPagingCursor(unittest.TestCase):
+    def test_the_cursor_is_a_variable_not_query_text(self):
+        from routers import lists
+        calls = []
+        pages = iter([_gql_page([("tt0000101", "A", "movie")], next_cursor='ab"c\\'),
+                      _gql_page([("tt0000102", "B", "movie")])])
+
+        def post(*a, **k):
+            calls.append(k["json"])
+            return _Resp(200, next(pages))
+
+        with mock.patch.object(lists.requests, "post", side_effect=post):
+            got = lists.fetch_imdb_rss("https://www.imdb.com/list/ls055592025/")
+        self.assertEqual(len(got), 2)
+        self.assertFalse(got.partial)
+        self.assertEqual(calls[1]["variables"], {"after": 'ab"c\\'})
+        self.assertNotIn('ab"c', calls[1]["query"])
+        # IMDb types the cursor as ID: a String variable is refused with 400.
+        self.assertIn("$after: ID", calls[1]["query"])
+
+
+class TestARefusalOfTheWholeRequestIsNotAPrivateList(unittest.TestCase):
+    def test_forbidden_without_the_list_path_falls_back(self):
+        from routers import lists
+        whole = {"errors": [{"message": "FORBIDDEN", "extensions": {"code": "FORBIDDEN"}}],
+                 "data": None}
+        with mock.patch.object(lists.requests, "post", return_value=_Resp(200, whole)), \
+             mock.patch.object(lists.requests, "get", return_value=_Resp(503, None)):
+            got = lists.fetch_imdb_rss("https://www.imdb.com/list/ls055592025/")
+        self.assertNotIn("private", got.note)
+        self.assertIn("Radarr", got.note)
+
+
+class TestRatingsPages(_ListCase):
+    def test_a_ratings_page_is_not_read_as_the_watchlist(self):
+        from routers import lists
+        with mock.patch.object(lists.requests, "post") as post, \
+             mock.patch.object(lists.requests, "get") as get:
+            got = lists.fetch_imdb_rss("https://www.imdb.com/user/ur62440355/ratings")
+        post.assert_not_called()
+        get.assert_not_called()
+        self.assertEqual(len(got), 0)
+        self.assertIn("watchlists", got.note)
+
+    def test_adding_one_is_refused_with_the_reason(self):
+        from fastapi import HTTPException
+        from routers import lists
+        body = lists.ListCreate(name="My ratings", type="imdb_rss", tag="My ratings",
+                                url="https://www.imdb.com/user/ur62440355/ratings")
+        with self.assertRaises(HTTPException) as cm:
+            lists.create_list(body, db=self.db, user=self.user)
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertIn("watchlists", cm.exception.detail)
 
 
 if __name__ == "__main__":

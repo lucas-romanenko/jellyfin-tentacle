@@ -82,7 +82,7 @@ Subscribe to curated content lists from IMDb, Trakt, and Letterboxd. Lists autom
     Trakt lists require a Trakt API key configured in Settings. IMDb and Letterboxd lists work without any API key.
 
 !!! note "When a list can't refresh"
-    If a refresh reads nothing (the site is down, the list was made private or deleted), the titles from the last refresh are kept and the list's card shows why, next to when it was last fetched. IMDb ratings pages are read only through Radarr's movies-only list service, which has been unavailable since December 2026.
+    If a refresh reads nothing (the site is down, the list was made private or deleted), the titles from the last refresh are kept and the list's card shows why, next to when it was last fetched. IMDb ratings pages can't be added: use a list or watchlist address.
 
 ### Adding a List
 

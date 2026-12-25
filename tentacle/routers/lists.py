@@ -215,8 +215,11 @@ _IMDB_GQL_HEADERS = {
 }
 
 
-def _imdb_gql(query: str) -> dict:
-    r = requests.post("https://graphql.imdb.com/", json={"query": query},
+def _imdb_gql(query: str, variables: Optional[dict] = None) -> dict:
+    body = {"query": query}
+    if variables:
+        body["variables"] = variables
+    r = requests.post("https://graphql.imdb.com/", json=body,
                       headers=_IMDB_GQL_HEADERS, timeout=20)
     r.raise_for_status()
     return r.json() or {}
@@ -230,10 +233,15 @@ _IMDB_REFUSALS = {
 }
 
 
-def _imdb_gql_error_code(data: dict) -> str:
+def _imdb_gql_error_code(data: dict, key: str) -> str:
+    """The error code IMDb gave for this list's own field (`key`), if any.
+
+    Only an error whose path starts at the list counts: a refusal of the
+    whole request is not a private list."""
     for err in (data or {}).get("errors") or []:
+        path = (err or {}).get("path") or []
         code = ((err or {}).get("extensions") or {}).get("code")
-        if code:
+        if code and path and path[0] == key:
             return code
     return ""
 
@@ -285,16 +293,16 @@ def _fetch_imdb_graphql_chart(chart_type: str) -> list:
         edges = ((data.get("data") or {}).get("chartTitles") or {}).get("edges") or []
         result = []
         for edge in edges:
-            node = edge.get("node", {})
+            node = (edge or {}).get("node") or {}
             imdb_id = node.get("id", "")
             if not imdb_id:
                 continue
-            title_type = node.get("titleType", {}).get("id", "movie")
+            title_type = (node.get("titleType") or {}).get("id", "movie")
             media_type = "series" if title_type in tv_types else "movie"
-            year = node.get("releaseYear", {})
+            year = node.get("releaseYear") or {}
             result.append({
                 "imdb_id": imdb_id,
-                "title": node.get("titleText", {}).get("text", ""),
+                "title": (node.get("titleText") or {}).get("text", ""),
                 "year": str(year.get("year", "")) if year else "",
                 "media_type": media_type,
             })
@@ -338,21 +346,21 @@ def _fetch_imdb_graphql_items(root: str, key: str, label: str) -> "ListFetch":
     refusal = ""
 
     while True:
-        after_arg = f', after: "{after}"' if after else ""
+        # The cursor goes in as a variable, never into the query text.
         query = (
-            'query { %s { items(first: 250%s) { '
+            'query ($after: ID) { %s { items(first: 250, after: $after) { '
             'total edges { node { item { ... on Title { '
             'id titleText { text } titleType { id } releaseYear { year } '
             '} } } cursor } pageInfo { hasNextPage endCursor } } } }'
-            % (root, after_arg)
+            % root
         )
 
         try:
-            data = _imdb_gql(query)
+            data = _imdb_gql(query, {"after": after} if after else None)
             items_data = ((data.get("data") or {}).get(key) or {}).get("items") or {}
             edges = items_data.get("edges") or []
             if not edges:
-                code = _imdb_gql_error_code(data)
+                code = _imdb_gql_error_code(data, key)
                 if code in _IMDB_REFUSALS:
                     refusal = _IMDB_REFUSALS[code]
                 elif code:
@@ -414,10 +422,10 @@ def _servarr_fallback(servarr_id: str, reason: str) -> list:
     """The Servarr fallback, marked as the movies-only view it is."""
     items = _fetch_imdb_servarr(servarr_id)
     if not items:
-        why = getattr(items, "note", "") or "it returned nothing"
+        why = getattr(items, "note", "")
+        fallback = (f"did not answer either ({why})" if why else "returned no titles")
         return ListFetch([], complete=False, note=(
-            f"Not refreshed: {reason}, and Radarr's list service, the fallback, "
-            f"did not answer either ({why})."))
+            f"Not refreshed: {reason}, and Radarr's list service, the fallback, {fallback}."))
     return ListFetch(items, source="servarr", missing_types={"series"}, note=(
         f"TV shows unavailable: {reason}, so only movies were read. "
         f"TV shows already on this list were kept."))
@@ -487,9 +495,12 @@ def fetch_imdb_rss(url: str, bearer_token: str = "") -> list:
                                  else "IMDb returned no items")
 
     if parsed["type"] == "user":
-        # User watchlist/ratings → try Servarr
-        return _servarr_fallback(parsed["id"], "IMDb watchlists and ratings are only "
-                                               "available through a movies-only source")
+        # Ratings and other user pages: nothing reads them. Radarr's service
+        # takes only the ur… id and answers with the watchlist, which would
+        # have been stored as the ratings.
+        return ListFetch([], complete=False, note=(
+            "Not refreshed: only IMDb lists, charts and watchlists can be read, "
+            "not this user page."))
 
     logger.error(f"Unrecognized IMDb URL format: {url}")
     return ListFetch([], complete=False, note="Not an IMDb list, chart or user address.")
@@ -772,8 +783,11 @@ def refresh_list(lst: ListSubscription, db: Session, bearer_token: str = "",
     items = fetch_list_tmdb_ids(lst, bearer_token=bearer_token, trakt_client_id=trakt_client_id)
     if not items:
         note = getattr(items, "note", "")
-        lst.last_fetch_note = (f"{note} The titles from the last refresh were kept." if note
-                               else "The last refresh returned nothing, so the previous items were kept.")
+        if not note:
+            note = "The last refresh returned nothing, so the previous items were kept."
+        elif lst.last_fetched and "kept" not in note:
+            note = f"{note} The titles from the last refresh were kept."
+        lst.last_fetch_note = note
         return None, None
     if tmdb:
         enrich_items_with_tmdb(items, tmdb)
@@ -1045,7 +1059,11 @@ def create_list(body: ListCreate, db: Session = Depends(get_db), user: TentacleU
         if name_key(tag) in taken or youtube_title_taken(db, tag):
             raise HTTPException(400, f"The tag '{tag}' is already used by Tentacle or by another "
                                      f"user's list — choose a different tag")
-    if body.type == "imdb_rss" and _parse_imdb_url(body.url or "")["type"] == "unknown":
+    parsed_imdb = _parse_imdb_url(body.url or "") if body.type == "imdb_rss" else {}
+    if parsed_imdb.get("type") == "user" and parsed_imdb.get("page") != "watchlist":
+        raise HTTPException(400, "Only IMDb lists, charts and watchlists can be read, not "
+                                 "this user page (for example https://www.imdb.com/user/ur12345678/watchlist)")
+    if body.type == "imdb_rss" and parsed_imdb["type"] == "unknown":
         # Otherwise accepted and then never fetched: every refresh logs
         # "Unrecognized IMDb URL" and the list stays empty (#145) — most often
         # the name and URL fields swapped.
