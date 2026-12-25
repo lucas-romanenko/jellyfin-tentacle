@@ -4,8 +4,8 @@
 # Downloads that Jellyfin's portable Linux build (amd64) into ~/.cache, builds the plugin, then:
 #   1. refcheck: every Jellyfin type and method the plugin calls exists in that Jellyfin
 #      (a MissingMethodException otherwise, only when that code runs)
-#   2. smoke.py: starts that Jellyfin on port 8096 with only the plugin and uses it
-# Needs the network and port 8096 free; not part of make check.
+#   2. smoke.py: starts that Jellyfin on 127.0.0.1 (a free port) with only the plugin and uses it
+# Needs the network; not part of make check.
 set -euo pipefail
 V=${1:?usage: run <jellyfin version, e.g. 12.4 or 10.11.11>}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
@@ -21,7 +21,11 @@ if [ ! -x "$JF/jellyfin/jellyfin" ]; then
   tar xzf "$JF/jf.tar.gz" -C "$JF" && rm "$JF/jf.tar.gz"
 fi
 echo "Jellyfin $V: $(grep -o '"version": "[^"]*"' "$JF/jellyfin/jellyfin.runtimeconfig.json" | head -1)"
-(cd "$REPO/tentacle-plugin" && dotnet build --disable-build-servers -c Release -o "$C/plugin" -v q -nologo | grep -E ' error |Error\(s\)' || true)
-(cd "$HERE" && dotnet build --disable-build-servers -o "$C/refcheck" -v q -nologo | grep -E ' error ' || true)
+# a failed build stops here: never test the DLL an earlier run left in the cache
+rm -rf "$C/plugin" "$C/refcheck"
+(cd "$REPO/tentacle-plugin" && dotnet build --disable-build-servers -c Release -o "$C/plugin" -v q -nologo > "$C/build-plugin.log") \
+  || { grep -E ' error ' "$C/build-plugin.log" | sort -u; echo "plugin build failed"; exit 1; }
+(cd "$HERE" && dotnet build --disable-build-servers -o "$C/refcheck" -v q -nologo > "$C/build-refcheck.log") \
+  || { grep -E ' error ' "$C/build-refcheck.log" | sort -u; echo "refcheck build failed"; exit 1; }
 dotnet "$C/refcheck/refcheck.dll" "$C/plugin/Jellyfin.Plugin.Tentacle.dll" "$JF/jellyfin"
 python3 "$HERE/smoke.py" "$JF/jellyfin" "$C/plugin" "$C/work-$V"

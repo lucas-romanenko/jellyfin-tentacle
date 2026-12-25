@@ -65,7 +65,7 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   RegisterServices may throw: Jellyfin then disables the whole plugin.
   Before calling a new Jellyfin API, or when a Jellyfin release comes out:
   `scripts/jellyfin-compat/run <version>` (every referenced Jellyfin member
-  exists there, then a real start with a library; network, port 8096).
+  exists there, then a real start with a library on 127.0.0.1; needs the network).
 - **Config page**: Jellyfin loads plugin pages as fragments; only what's
   inside the `data-role="page"` div runs. Keep `<script>` inside it.
 - **Assembly version**: the `.csproj` must not set

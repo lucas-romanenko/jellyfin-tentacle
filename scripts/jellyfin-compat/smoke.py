@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""smoke.py <jellyfin dir> <plugin build dir> <work dir>: a fresh Jellyfin (port 8096) with only the plugin,
+"""smoke.py <jellyfin dir> <plugin build dir> <work dir>: a fresh Jellyfin (127.0.0.1, a free port) with only the plugin,
 the startup wizard, a movie library of three generated films, then More Like This (SimilarItemsFilter),
 the plugin Active, index.html injected, and no load/missing-method errors in the log. Exit 1 on any failure."""
-import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+import json, os, shutil, socket, subprocess, sys, time, urllib.request, urllib.error
 jf, plug, B = sys.argv[1], sys.argv[2], sys.argv[3]
 tag = 'smoke'; D = f'{B}/run'
+_s = socket.socket(); _s.bind(('127.0.0.1', 0)); port = _s.getsockname()[1]; _s.close()  # a free port: another Jellyfin may have 8096
 shutil.rmtree(D, ignore_errors=True)
 pd = f'{D}/data/plugins/Tentacle_9.9.9.9'; os.makedirs(pd)
 shutil.copy(f'{plug}/Jellyfin.Plugin.Tentacle.dll', pd)
@@ -14,10 +15,13 @@ for i, name in enumerate(['Alpha Film', 'Beta Film', 'Gamma Film']):
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=d=2:s=160x90', '-c:v', 'libx264', f'{d}/{name}.mkv'], check=True)
     open(f'{d}/movie.nfo', 'w').write(f'<movie><title>{name}</title><year>{2000+i}</year><genre>Drama</genre><genre>Comedy</genre><director>Same Person</director></movie>')
 os.makedirs(f'{D}/cfg')
+# Only this machine may reach it (the script makes an admin with a known password), no discovery
+open(f'{D}/cfg/network.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<NetworkConfiguration><LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>'
+                                         f'<InternalHttpPort>{port}</InternalHttpPort><AutoDiscovery>false</AutoDiscovery><EnableUPnP>false</EnableUPnP></NetworkConfiguration>')
 log = open(f'{B}/{tag}.log', 'w')
 p = subprocess.Popen([f'{jf}/jellyfin', '--datadir', f'{D}/data', '--configdir', f'{D}/cfg', '--cachedir', f'{D}/cache', '--logdir', f'{D}/log',
                       '--webdir', f'{jf}/jellyfin-web', '--ffmpeg', '/usr/bin/ffmpeg'], stdout=log, stderr=subprocess.STDOUT)
-U = 'http://127.0.0.1:8096'; AUTH = 'MediaBrowser Client="smoke", Device="smoke", DeviceId="smoke1", Version="1"'
+U = f'http://127.0.0.1:{port}'; AUTH = 'MediaBrowser Client="smoke", Device="smoke", DeviceId="smoke1", Version="1"'
 fails = []
 def req(method, path, body=None, token=None, raw=False):
     h = {'Content-Type': 'application/json', 'Authorization': AUTH + (f', Token="{token}"' if token else '')}
@@ -30,6 +34,8 @@ try:
         if 'Startup complete' in open(f'{B}/{tag}.log').read(): break
         if p.poll() is not None: raise SystemExit('jellyfin exited')
         time.sleep(1)
+    else:
+        raise SystemExit('Jellyfin did not finish starting in 120 s')
     time.sleep(1)
     req('POST', '/Startup/Configuration', {'UICulture': 'en-US', 'MetadataCountryCode': 'US', 'PreferredMetadataLanguage': 'en'})
     req('GET', '/Startup/User')
@@ -60,6 +66,8 @@ try:
     print('index.html injected:', inj)
     if not inj: fails.append('index.html not injected')
     js = req('GET', '/Tentacle/home.js', raw=True); print('home.js bytes:', len(js))
+except BaseException as e:
+    fails.append(f'stopped: {e!r}'[:300])
 finally:
     p.terminate()
     try: p.wait(30)

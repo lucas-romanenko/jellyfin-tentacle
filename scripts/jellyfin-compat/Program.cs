@@ -1,5 +1,5 @@
 using System.Collections.Immutable;
-// refcheck <plugin.dll> <jellyfin dir>: every type and member the plugin references in Jellyfin's own assemblies (Jellyfin*, MediaBrowser*, Emby*) must exist there with that signature. Members of generic instantiations are not checked.
+// refcheck <plugin.dll> <jellyfin dir>: every type and member the plugin references in Jellyfin's own assemblies (Jellyfin*, MediaBrowser*, Emby*) must exist there with those parameter and return types. Members of generic instantiations are not checked.
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -48,7 +48,8 @@ foreach (var h in md.MemberReferences) {
     want = $"{name}({string.Join(", ", sig.ParameterTypes)})";
     IEnumerable<MethodBase> cands = name == ".ctor" ? t.GetConstructors(all) : AllMethods(t, all).Where(m => m.Name == name);
     ok = cands.Any(m => m.GetParameters().Length == sig.ParameterTypes.Length &&
-      m.GetParameters().Select(p => Norm(p.ParameterType)).SequenceEqual(sig.ParameterTypes.Select(Norm2)));
+      m.GetParameters().Select(p => Norm(p.ParameterType)).SequenceEqual(sig.ParameterTypes.Select(Norm2)) &&
+      (m is not MethodInfo mi || Norm(mi.ReturnType) == sig.ReturnType));
   }
   if (!ok) { Console.WriteLine($"MISSING MEMBER {a}: {FullName(th)}::{want}"); missing++; }
 }
