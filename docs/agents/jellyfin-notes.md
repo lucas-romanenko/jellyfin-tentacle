@@ -124,6 +124,7 @@ The code wins where they differ.
   `/Repositories` for each plugin with it on and not disabled. The new
   version is listed with Status `Restart` and runs only after Jellyfin
   restarts. A plugin installed by hand (no catalogue listed) is never updated.
+- A video's length (`RunTimeTicks`) comes only from ffprobe: `MetadataService.MergeBaseItemData` (10.11) keeps a length from metadata (the .nfo's `<runtime>`, TMDB) only for items that are neither audio nor video, so a .strm had no length until its first play's probe. The plugin's `ShortcutRuntimePatch` keeps it for .strm videos (#1031).
 
 ### Live TV per person (proven on 10.11.8, Oct 2026)
 
