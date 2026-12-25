@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 import test_recording_rules as T
-from test_recording_rules import B, airing, at, guide
+from test_recording_rules import B, NOW, airing, at, guide
 
 LEAFS = ("Live: NHL Hockey", "From Scotiabank Arena in Toronto.")
 RAPTORS = ("Live: NBA Basketball", "The Raptors visit the Celtics at TD Garden.")
@@ -105,6 +105,41 @@ class OneConnection(unittest.TestCase):
         self.assertEqual("waiting", self.booking(self.rule.id).state)
         # now it is: one scan sets it and cancels the other
         self.assertEqual(["24T23:00"], self.scan(at(12), raptors, self.leafs()))
+        self.assertEqual("waiting", self.booking(self.raptors.id).state)
+
+    # Part 1: a recording in its after-padding gives its connection to one
+    # whose programme starts (#300), so the plan books both
+    def test_a_game_that_starts_in_the_others_padding_is_booked(self):
+        self.assertEqual(["24T22:00", "25T01:00"], self.scan(NOW, airing("c5", "Sportsnet", at(22), 150, *LEAFS),
+                                                            airing("c2", "TSN", at(1, 0, 25), 150, *RAPTORS)))
+
+    def test_the_same_when_the_later_game_is_the_better_rule(self):
+        self.rule.priority, self.raptors.priority = 0, 10
+        self.db.commit()
+        self.assertEqual(["24T22:00", "25T01:00"], self.scan(NOW, airing("c5", "Sportsnet", at(22), 150, *LEAFS),
+                                                            airing("c2", "TSN", at(1, 0, 25), 150, *RAPTORS)))
+
+    def test_a_game_whose_padding_starts_inside_the_others_programme_still_waits(self):
+        # 00:30 with 5 min before: its first opens would be refused while the
+        # Leafs game runs, and Jellyfin gives up on a timer refused too often
+        self.assertEqual(["24T22:00"], self.scan(NOW, airing("c5", "Sportsnet", at(22), 150, *LEAFS),
+                                                 airing("c2", "TSN", at(0, 30, 25), 150, *RAPTORS)))
+
+    def film_timer(self):
+        # someone pressed Record on a film on another channel of the provider
+        self.jf.timers.append({"Id": "own", "ProgramId": "pfilm", "ChannelId": "jf5", "Name": "A Film",
+                               "Status": "New", "StartDate": B._iso(at(22)), "EndDate": B._iso(at(0, 30, 25)),
+                               "PrePaddingSeconds": 0, "PostPaddingSeconds": 3600})
+        return airing("c5", "Sportsnet", at(22), 150, "A Film")
+
+    def test_a_timer_set_in_jellyfin_gives_its_padding_too(self):
+        film = self.film_timer()
+        self.assertEqual(["24T22:00", "25T01:00"], self.scan(NOW, film, airing("c2", "TSN", at(1, 0, 25), 150,
+                                                                               *RAPTORS)))
+
+    def test_a_game_inside_a_jellyfin_timers_programme_still_waits(self):
+        film = self.film_timer()
+        self.assertEqual(["24T22:00"], self.scan(NOW, film, airing("c2", "TSN", at(0, 15, 25), 150, *RAPTORS)))
         self.assertEqual("waiting", self.booking(self.raptors.id).state)
 
     def test_control_both_known_at_once(self):

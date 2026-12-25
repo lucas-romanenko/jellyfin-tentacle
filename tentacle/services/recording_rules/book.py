@@ -146,7 +146,7 @@ def _held(timers: list, ours: set, key_of: dict, provider_of: dict, now: datetim
         s = start - timedelta(seconds=float(t.get("PrePaddingSeconds") or 0))
         e = stop + timedelta(seconds=float(t.get("PostPaddingSeconds") or 0))
         if e > now:
-            out.append(P.Window(provider_of.get(key), key, s, e, t.get("Name") or ""))
+            out.append(P.Window(provider_of.get(key), key, s, e, t.get("Name") or "", end=stop))
     return out
 
 

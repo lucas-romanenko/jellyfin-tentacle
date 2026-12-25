@@ -385,7 +385,9 @@ def _same_matchup(rule: Rule, events: list, recorded: tuple, schedule: Optional[
 
 @dataclass
 class Window:
-    """A recording that holds a provider connection: padded start to padded end."""
+    """A recording that holds a provider connection: padded start to padded
+    end. `end` is its programme's end: in its after-padding it gives the
+    connection to a recording whose programme starts (#300)."""
     provider_id: Optional[int]
     pool_key: str
     start: datetime
@@ -393,16 +395,23 @@ class Window:
     title: str
     priority: Optional[int] = None      # the rule's, for a rule's recording (None: set elsewhere)
     event: Optional["Event"] = None     # the game itself (None: set elsewhere)
+    end: Optional[datetime] = None      # the programme's end (None: the padded end)
 
 
-def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str) -> list:
+def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str,
+            end: Optional[datetime] = None) -> list:
     """Other channels this provider is recording during [start, stop) (two
-    recordings of one channel share one stream)."""
+    recordings of one channel share one stream). `end`: this one's programme
+    end. Two recordings clash only when each starts (padding included)
+    before the other's programme ends: one in its after-padding is stopped
+    for one opening then (#300, livetv's phases). Not earlier: while a
+    programme runs the newcomer's opens are refused, and Jellyfin drops a
+    timer after about ten refused tries."""
     seen, out = set(), []
     for w in windows:
         if w.provider_id != provider_id or w.pool_key == pool_key or w.pool_key in seen:
             continue
-        if w.start < stop and start < w.stop:
+        if w.start < (end or stop) and start < (w.end or w.stop):
             seen.add(w.pool_key)
             out.append(w)
     return out
@@ -434,7 +443,8 @@ def fit(plans: list, held: list, limit_of) -> list:
             if e.state == "waiting":
                 e.state = "record"
             continue
-        busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key)
+        busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key,
+                       e.best.airing.stop)
         e.chosen, e.state = None, "waiting"
         e.busy, e.limit = busy, limit_of(e.best.airing.provider_id)
         e.reason = _busy_reason(e.limit, busy)
@@ -462,7 +472,8 @@ def _padded(e: Event, o: Option) -> tuple:
 
 def _window(e: Event, o: Option) -> Window:
     s, t = _padded(e, o)
-    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority, e)
+    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority, e,
+                  o.airing.stop)
 
 
 def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:
@@ -471,7 +482,7 @@ def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:
         if not limit or o.airing.provider_id is None:
             return i
         s, t = _padded(e, o)
-        if len(_in_use(windows, o.airing.provider_id, s, t, o.airing.pool_key)) < limit:
+        if len(_in_use(windows, o.airing.provider_id, s, t, o.airing.pool_key, o.airing.stop)) < limit:
             return i
     return None
 
