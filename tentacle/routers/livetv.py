@@ -797,7 +797,7 @@ PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is 
 class _Lease:
     """One upstream pull's claim on a connection slot."""
     __slots__ = ("id", "kind", "priority", "owner", "stream_key", "started", "preempted", "on_preempt",
-                 "provider_id", "channel_id", "account", "phase", "programme_end", "cap")
+                 "provider_id", "channel_id", "account", "phase", "programme_end", "cap", "pull_start")
 
     def __init__(self, lease_id: int, kind: str, owner: "str | None", stream_key: "str | None" = None):
         self.id = lease_id
@@ -820,6 +820,7 @@ class _Lease:
         self.programme_end = None
         # An unattended pull's unattended_cap (#996): None for the others.
         self.cap = None
+        self.pull_start = None      # its entry in _StreamSlots.pull_starts
 
 
 class _StreamSlots:
@@ -984,9 +985,19 @@ class _StreamSlots:
         self.leases[lease.id] = lease
         if owner:
             starts = self.pull_starts.setdefault(owner, [])
-            starts.append(datetime.utcnow())
+            lease.pull_start = datetime.utcnow()
+            starts.append(lease.pull_start)
             del starts[:-20]
         return lease
+
+    def never_opened(self, lease: _Lease) -> None:
+        """This pull's channel never opened (the provider's placeholder, a
+        refusal): it is no sign that anything was recorded (pulled())."""
+        starts = self.pull_starts.get(lease.owner, [])
+        for i, t in enumerate(starts):
+            if t is lease.pull_start:
+                del starts[i]
+                break
 
     def pulled(self, owner: str, since: datetime) -> bool:
         """This owner is being pulled now, or a pull of it began at or after
@@ -5757,6 +5768,10 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             sem_released = True
             sem.release_lease(lease)
 
+    def _open_failed():
+        sem.never_opened(lease)
+        _release_sem()
+
     try:
         channel = _tuner_channel(db, channel_id)
         if not channel:
@@ -5826,13 +5841,13 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             pending.set_result(shared)
         return _SubscriberResponse(shared, q, viewer=lease.kind == "live")
     except _PlaceholderRefusal:
-        _release_sem()
+        _open_failed()
         slate = await _nothing_on_response(channel_id, _placeholder_lines(ch)) if lease.kind == "live" else None
         if slate is None:
             raise
         return slate
     except HTTPException as e:
-        _release_sem()
+        _open_failed()
         if e.status_code == 502 and str(e.detail).startswith(_PROVIDER_FAILED) and ch is not None:
             # Per channel, for "some channels only" and a quick look at the
             # provider when several fail (services/provider_status)
@@ -5861,7 +5876,7 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             raise
         return slate
     except BaseException:
-        _release_sem()
+        _open_failed()
         raise
 
 

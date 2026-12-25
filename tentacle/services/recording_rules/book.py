@@ -206,7 +206,10 @@ def scan(db: Session, jf=None, now: Optional[datetime] = None, airings: Optional
         db.commit()
         _last.update(at=now, summary=summary, error=None)
         if not airings_given:
-            _look_again_at(next_change(db, now), now)
+            again = next_change(db, now)
+            if _due_not_open(db, now):      # Jellyfin gives up soon: see _reconcile
+                again = min(again or now + RETRIES_OVER, now + RETRIES_OVER)
+            _look_again_at(again, now)
         if summary["changed"]:
             notify()
         return summary
@@ -515,13 +518,21 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
             continue
         if row.stop + post <= now:
             row.state, row.reason = "ended", "Recorded"
-        elif row.start - pre > now or (row.state == "booked" and not _pulled(row, pre) and _moved_away(row, items)):
+        elif row.start - pre > now or (row.state == "booked" and not _pulled(db, row, pre) and _moved_away(row, items)):
             # (the second: a game put back in its last half hour. Its timer went
             # between two scans, nothing was recorded, and "ended" would have
             # kept its new time from being booked.)
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone before its start")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "Its Jellyfin recording went away; booking it again", None
-        elif row.stop <= now and (row.state == "recording" or _pulled(row, pre)):
+        elif row.stop > now and row.state == "booked" and _never_opened(db, row, pre):
+            # Jellyfin opens a failed recording again every minute, ten times,
+            # then deletes its timer: with 15 minutes of pre-padding that is
+            # before the programme starts, and an event channel often shows
+            # the provider's placeholder until just before it. Nothing of it
+            # was recorded, and it is still on (or to come).
+            journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone and the channel never opened")
+            row.state, row.reason, row.jellyfin_timer_id = "lost", "The channel didn't open; booking it again", None
+        elif row.stop <= now and (row.state == "recording" or _pulled(db, row, pre)):
             # A guide refresh deletes the timer once its programme has left the
             # guide (Jellyfin's RefreshTimers), while the recording runs on
             # through its post-padding: "Recorded" at the padded end. Jellyfin
@@ -538,21 +549,56 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         row.state = "waiting"
 
 
+# Jellyfin's ten tries of a recording that doesn't open, a minute apart.
+RETRIES_OVER = timedelta(minutes=10)
 # A pull that began this long before the padded start still counts as the recording's.
 PULL_SLACK = timedelta(minutes=10)
 
 
-def _pulled(row: RecordingBooking, pre: timedelta) -> bool:
-    """Tentacle pulled this booking's channel during its window (or is now)."""
-    key = row.pool_key or ""
-    if not (key[:1] == "c" and key[1:].isdigit()):
-        return False
+def _channel_ids_of(db: Session, pool_key: str) -> list:
+    """The channels a pool key plays: its own ("c5"), or a network's ("n18",
+    a place's "n18@city"), whose stream is one of its members'."""
+    key = str(pool_key or "").split("@", 1)[0]
+    if not key[1:].isdigit():
+        return []
+    if key[:1] == "c":
+        return [int(key[1:])]
+    if key[:1] == "n":
+        from services import livetv_catalog
+        return list((livetv_catalog._network_members(db).get(int(key[1:])) or {}).get("members") or [])
+    return []
+
+
+def _pull_seen(db: Session, row: RecordingBooking, pre: timedelta) -> Optional[bool]:
+    """Whether Tentacle pulled this booking's channel during its window (or
+    does now); None when it can't tell."""
     try:
         from routers.livetv import _stream_slots
-        return _stream_slots.pulled(f"channel:{int(key[1:])}", row.start - pre - PULL_SLACK)
+        ids = _channel_ids_of(db, row.pool_key)
+        if not ids:
+            return None
+        return any(_stream_slots.pulled(f"channel:{i}", row.start - pre - PULL_SLACK) for i in ids)
     except Exception as e:   # never stop the scan over it
         logger.debug(f"[Recordings] pull check: {e}")
-        return False
+        return None
+
+
+def _pulled(db: Session, row: RecordingBooking, pre: timedelta) -> bool:
+    return _pull_seen(db, row, pre) is True
+
+
+def _never_opened(db: Session, row: RecordingBooking, pre: timedelta) -> bool:
+    """Its channel hasn't opened in its window: every try was refused."""
+    return _pull_seen(db, row, pre) is False
+
+
+def _due_not_open(db: Session, now: datetime) -> bool:
+    """A booked recording should be running and its channel hasn't opened."""
+    for b in db.query(RecordingBooking).filter(RecordingBooking.state == "booked").all():
+        pre = timedelta(seconds=b.pre_padding_seconds or 0)
+        if b.start - pre <= now < b.stop and _never_opened(db, b, pre):
+            return True
+    return False
 
 
 def _cancel_orphans(db: Session, jf, recording_rule_ids: set, now: datetime, summary: dict) -> None:

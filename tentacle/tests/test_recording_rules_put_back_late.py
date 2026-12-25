@@ -2,6 +2,7 @@
 booking read "Stopped before its end", and its new time was never booked."""
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 import test_recording_rules as T
 from test_recording_rules import B, NOW, airing, at, guide
@@ -17,6 +18,10 @@ class PutBackInItsLastHalfHour(unittest.TestCase):
 
     def setUp(self):
         T.Booking.setUp(self)
+        from routers import livetv
+        patch = mock.patch.object(livetv._stream_slots, "pull_starts", {})
+        self.pulls = patch.start()
+        self.addCleanup(patch.stop)
         self.scan(now=at(22, 40))
         self.assertEqual("booked", self.rows()[0].state)
 
@@ -37,7 +42,8 @@ class PutBackInItsLastHalfHour(unittest.TestCase):
             self.setUp()
 
     def test_a_timer_gone_with_the_listing_where_it_was_is_still_stopped(self):
-        self.jf.timers.clear()                                   # cancelled as it began
+        self.pulls["channel:5"] = [at(22, 55)]                   # it opened,
+        self.jf.timers.clear()                                   # and was cancelled as it began
         self.scan(now=at(22, 56))
         self.assertEqual(("ended", "Stopped before its end in Jellyfin"),
                          (self.rows()[0].state, self.rows()[0].reason))
@@ -51,6 +57,7 @@ class PutBackInItsLastHalfHour(unittest.TestCase):
         self.assertEqual([], self.jf.timers)
 
     def test_no_guide_for_it_hides_nothing(self):
+        self.pulls["channel:5"] = [at(22, 55)]
         self.jf.timers.clear()
         self.scan(now=at(22, 56), items=[airing("c6", "TSN", at(23), 60, "News")])
         self.assertEqual("Stopped before its end in Jellyfin", self.rows()[0].reason)
