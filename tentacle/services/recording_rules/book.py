@@ -169,6 +169,12 @@ def scan(db: Session, jf=None, now: Optional[datetime] = None, airings: Optional
                 timers, timers_known = _timers(jf), True
             except requests.RequestException as e:
                 logger.info(f"[Recordings] Jellyfin's recordings not read: {e}")
+        summary = {"rules": len(rules), "listings": len(items), "booked": 0, "preview": 0, "waiting": 0,
+                   "covered": 0, "cancelled": 0, "changed": False}
+        if timers_known:
+            # before the plan: a booking whose timer went with its moved listing
+            # must not count as the recording its new listing would repeat
+            _reconcile(db, timers, now, summary, items)
         provider_of = {a.pool_key: a.provider_id for a in items}
         ours = {b.jellyfin_timer_id for b in db.query(RecordingBooking.jellyfin_timer_id)
                 .filter(RecordingBooking.jellyfin_timer_id.isnot(None)).all()}
@@ -187,10 +193,6 @@ def scan(db: Session, jf=None, now: Optional[datetime] = None, airings: Optional
         plans = [P.plan_rule(r, items, now, games.get((r.league, r.team)), done.get(r.id, ()))
                  for r in rules]
         fit_plans(plans, held, limit_of)
-        summary = {"rules": len(rules), "listings": len(items), "booked": 0, "preview": 0, "waiting": 0,
-                   "covered": 0, "cancelled": 0, "changed": False}
-        if timers_known:
-            _reconcile(db, timers, now, summary)
         # Rules gone, off or back in preview: their own upcoming timers are
         # cancelled first (history kept), then the plan is written.
         if jf is not None and timers_known:
@@ -469,9 +471,19 @@ def _status(e) -> Optional[int]:
     return getattr(r, "status_code", None)
 
 
-def _reconcile(db: Session, timers: list, now: datetime, summary: dict) -> None:
+def _moved_away(row: RecordingBooking, items: list) -> bool:
+    """The guide lists this booking's programme at another time on its channel,
+    and no longer at the booked one: the game was moved."""
+    from services.recording_rules import match as M
+    title = M.fold(M.strip_prefix(row.title))
+    starts = [a.start for a in items if a.pool_key == row.pool_key and M.fold(M.strip_prefix(a.title)) == title]
+    return bool(starts) and not any(_same_start(s, row.start) for s in starts)
+
+
+def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: list = ()) -> None:
     """Each booking with a Jellyfin timer: recording now, still set, ended,
-    or gone before its start (lost: booked again by the scan)."""
+    or gone before its start (lost: booked again by the scan). `items`: the
+    guide's listings, to tell a moved game from a recording that stopped."""
     by_id = {t.get("Id"): t for t in timers}
     rows = db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "recording", "covered"))).all()
     for row in rows:
@@ -503,7 +515,10 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict) -> None:
             continue
         if row.stop + post <= now:
             row.state, row.reason = "ended", "Recorded"
-        elif row.start - pre > now:
+        elif row.start - pre > now or (row.state == "booked" and not _pulled(row, pre) and _moved_away(row, items)):
+            # (the second: a game put back in its last half hour. Its timer went
+            # between two scans, nothing was recorded, and "ended" would have
+            # kept its new time from being booked.)
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone before its start")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "Its Jellyfin recording went away; booking it again", None
         elif row.stop <= now and (row.state == "recording" or _pulled(row, pre)):
