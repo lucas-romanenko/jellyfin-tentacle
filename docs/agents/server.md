@@ -355,6 +355,9 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   record and releases its download (pipelines.md "Sonarr deletes a series").
 - **Unaired episodes** are left out of counts (Sonarr `airDateUtc`): "7/7
   +1 upcoming", not "7/8".
+- **Memory** (`services/memory.py`): glibc keeps what short threads freed in
+  per-thread pools; `give_back()` returns it to the system every 10 minutes
+  (`malloc_trim`; a live install held 2.2 GB that way).
 
 ## Playlists
 
