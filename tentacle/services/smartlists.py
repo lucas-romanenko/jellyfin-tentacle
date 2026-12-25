@@ -3132,6 +3132,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     Matches both tag-based AND native (genre/rating/year) expressions against
     the item's known metadata. No Jellyfin query needed — avoids the tag-indexing
     race condition entirely. Plugin applies sort at read time, so we just append.
+
+    The person who asked for the title comes first, and each person's clients
+    are told as soon as their own playlists are done: on a large library one
+    person's playlists take 10-20 s, and everyone used to wait for all.
     """
     from services.jellyfin import JellyfinService
 
@@ -3146,8 +3150,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     jf_media_type = "Movie" if media_type == "movie" else "Series"
     item_tags_set = set(item_tags or [])
 
-    users = db.query(TentacleUser).all()
+    asked = _who_asked_for(db, jellyfin_item_id, media_type)
+    users = sorted(db.query(TentacleUser).all(), key=lambda u: u.id not in asked)
     total_added = 0
+    plugin_answers = True
 
     for user in users:
         try:
@@ -3161,6 +3167,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
 
         jf = JellyfinService(jellyfin_url, jellyfin_key, jf_user_id)
         existing = _scan_existing(smartlists_path)
+        added_before = total_added
 
         for name, (folder, config) in existing.items():
             if not config.get("Enabled", True) or config.get("Type") != "Playlist":
@@ -3237,6 +3244,16 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
             except Exception as e:
                 logger.warning(f"[SmartLists] Failed to add to '{name}': {e}")
 
-    if total_added > 0:
-        bump_playlist_version()
+        if total_added > added_before:
+            bump_playlist_version()
+            if plugin_answers:      # else the caller's message to everyone, at the end
+                plugin_answers = bool(_notify_jellyfin_plugin(db, user).get("notified"))
     return {"added_to": total_added}
+
+
+def _who_asked_for(db: Session, jellyfin_item_id: str, media_type: str) -> set:
+    """Ids of the people whose download request this item is."""
+    model = Movie if media_type == "movie" else Series
+    return {uid for (uid,) in db.query(DownloadRequest.user_id)
+            .join(model, model.tmdb_id == DownloadRequest.tmdb_id)
+            .filter(model.jellyfin_item_id == jellyfin_item_id, DownloadRequest.media_type == media_type).all()}
