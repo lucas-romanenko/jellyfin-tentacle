@@ -54,7 +54,7 @@ class HomeRowCache(unittest.TestCase):
         self.assertIsNotNone(key, "the whole hero playlist is read at every home page")
         for part in ("DateLastSaved", ":{userId:N}:", "RequireLogo", "RequireTrailer", "heroSort", "descending"):
             self.assertIn(part, key.group(1))
-        self.assertLess(body.index("_sectionCache.TryGetValue"), body.index("VisibleEntries(playlist, user)"))
+        self.assertLess(body.index("_sectionCache.TryGetValue"), body.index("PlaylistTitles.Read("))
         shown = body[body.index("var heroItems"):]
         self.assertIn("IsVisibleStandalone(user)", shown)
 
