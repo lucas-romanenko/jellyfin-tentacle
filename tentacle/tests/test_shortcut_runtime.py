@@ -74,7 +74,9 @@ class TestShortcutRuntimePatch(unittest.TestCase):
         self.assertIn("BaseItemKind.Movie", backfill)
         self.assertIn("RuntimeToKeep(", backfill)
         self.assertIn('".nfo"', self.src)
-        self.assertIn("UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit", backfill)
+        self.assertIn("UpdateToRepositoryAsync(ItemUpdateType.None", backfill,
+                      "from ImageUpdate up Jellyfin hashes every image of every film again, from MetadataDownload "
+                      "up its Nfo saver writes a movie.nfo beside them")
         for net in ("HttpClient", "IProviderManager", "RefreshMetadata", "QueueRefresh"):
             self.assertNotIn(net, self.src, "local .nfo reads only: no TMDB or provider requests")
 

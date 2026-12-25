@@ -125,6 +125,7 @@ The code wins where they differ.
   version is listed with Status `Restart` and runs only after Jellyfin
   restarts. A plugin installed by hand (no catalogue listed) is never updated.
 - A video's length (`RunTimeTicks`) comes only from ffprobe: `MetadataService.MergeBaseItemData` (10.11) keeps a length from metadata (the .nfo's `<runtime>`, TMDB) only for items that are neither audio nor video, so a .strm had no length until its first play's probe. The plugin's `ShortcutRuntimePatch` keeps it for .strm videos (#1031).
+- `item.UpdateToRepositoryAsync(reason)` with `ImageUpdate` or higher (`MetadataDownload`, `MetadataEdit`) also opens every image of the item again for its size and blurhash (`LibraryManager.UpdateImagesAsync`), and from `MetadataDownload` up runs the metadata savers (.nfo files). To save one field on many items, use `None` (10.11.8: 1.2 s instead of 9.2 s for 300 films with 4 images).
 
 ### Live TV per person (proven on 10.11.8, Oct 2026)
 

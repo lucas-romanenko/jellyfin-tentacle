@@ -212,7 +212,11 @@ public sealed class ShortcutRuntimePatch : IHostedService
                 }
 
                 film.RunTimeTicks = ticks;
-                await film.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+
+                // None: only the length is saved. From ImageUpdate up, LibraryManager.RunMetadataSavers opens and
+                // hashes every image of the film again (30 ms a film), and a library with the Nfo saver on gets a
+                // movie.nfo beside each film.
+                await film.UpdateToRepositoryAsync(ItemUpdateType.None, cancellationToken).ConfigureAwait(false);
                 filled++;
             }
 
