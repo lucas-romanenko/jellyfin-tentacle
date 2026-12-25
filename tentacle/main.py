@@ -628,6 +628,13 @@ def reschedule_music_reconcile(time_str: str = None) -> bool:
     return True
 
 
+def _schedule_memory(scheduler) -> None:
+    """Memory that finished threads freed goes back to the system (services/memory.py)."""
+    from services import memory
+    scheduler.add_job(memory.give_back, IntervalTrigger(minutes=memory.EVERY_MINUTES), id="memory",
+                      replace_existing=True, max_instances=1, coalesce=True)
+
+
 def schedule_once(fn, delay_seconds: int, job_id: str) -> None:
     """Run fn once, delay_seconds from now (replacing a pending run with the same id)."""
     from datetime import datetime, timedelta
@@ -816,6 +823,8 @@ def setup_scheduler(db):
         coalesce=True,
     )
     logger.info("Release checks for searching titles scheduled: every 10 min")
+
+    _schedule_memory(scheduler)
 
     # Stream health: daily rotating-batch probe of VOD streams + recheck of
     # known-bad entries (auto-clears recovered streams).
