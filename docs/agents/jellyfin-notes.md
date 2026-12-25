@@ -304,6 +304,14 @@ same tags hide non-kids channels from kids on one lineup.
   server (`POST /api/settings/test-webhook`) to avoid mixed-content errors.
 - **IMDb lists** from the *arr APIs often carry only `ImdbId`: resolve with
   TMDB `/find/{imdb_id}` (`TMDBService.find_by_imdb_id()`) before enriching.
+- **IMDb GraphQL** (`graphql.imdb.com`) answers 403 since about 10 Dec 2026
+  unless the request carries `x-imdb-client-name: imdb-web-next` (what IMDb's
+  own pages send; `_imdb_gql()` in `routers/lists.py`, #1045). A private or
+  missing list comes back 200 with `errors[].extensions.code` FORBIDDEN or
+  RESOURCE_NOT_FOUND. Watchlists: `predefinedList(classType: WATCH_LIST,
+  userId: "ur…")`; there is no RATINGS class. Radarr's list service
+  (`radarrapi.servarr.com/v1/list/imdb/…`) answers 503 for every list since
+  then (Radarr/Radarr#12262).
 - **Settings for Radarr/Sonarr** in Tentacle: use the Docker network address
   when both run in Docker (`http://radarr:7878`), never `localhost`.
 

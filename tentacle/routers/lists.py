@@ -206,6 +206,36 @@ class ListFetch(list):
 
 
 _IMDB_GQL_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+# Since about 10 Dec 2026 graphql.imdb.com answers 403 to any request that does
+# not name the client; IMDb's own web pages send this header (#1045).
+_IMDB_GQL_HEADERS = {
+    "Content-Type": "application/json",
+    "User-Agent": _IMDB_GQL_UA,
+    "x-imdb-client-name": "imdb-web-next",
+}
+
+
+def _imdb_gql(query: str) -> dict:
+    r = requests.post("https://graphql.imdb.com/", json={"query": query},
+                      headers=_IMDB_GQL_HEADERS, timeout=20)
+    r.raise_for_status()
+    return r.json() or {}
+
+
+# GraphQL error codes that are IMDb's final word on a list: falling back to
+# Radarr's movies-only copy would not make it readable.
+_IMDB_REFUSALS = {
+    "FORBIDDEN": "IMDb says this list is private; make it public on IMDb to refresh it",
+    "RESOURCE_NOT_FOUND": "IMDb could not find this list (deleted, or the address is wrong)",
+}
+
+
+def _imdb_gql_error_code(data: dict) -> str:
+    for err in (data or {}).get("errors") or []:
+        code = ((err or {}).get("extensions") or {}).get("code")
+        if code:
+            return code
+    return ""
 
 # Map IMDb chart URL slugs → GraphQL ChartTitleType enum values
 _IMDB_CHART_MAP = {
@@ -233,9 +263,12 @@ def _parse_imdb_url(url: str) -> dict:
         chart_type = _IMDB_CHART_MAP.get(slug)
         return {"type": "chart", "id": slug, "chart_type": chart_type}
     # /user/ur62440355/watchlist or /user/ur62440355/ratings
-    m = re.search(r'/user/(ur\d+)', url)
+    m = re.search(r'/user/(ur\d+)(?:/([\w-]+))?', url)
     if m:
-        return {"type": "user", "id": m.group(1)}
+        # /user/ur…/ and /user/ur…/watchlist are the watchlist; anything
+        # else (ratings) only Radarr's movies-only service ever read.
+        page = (m.group(2) or "watchlist").lower()
+        return {"type": "user", "id": m.group(1), "page": page}
     return {"type": "unknown", "id": ""}
 
 
@@ -248,15 +281,8 @@ def _fetch_imdb_graphql_chart(chart_type: str) -> list:
         'total } }' % chart_type
     )
     try:
-        r = requests.post(
-            "https://graphql.imdb.com/",
-            json={"query": query},
-            headers={"Content-Type": "application/json", "User-Agent": _IMDB_GQL_UA},
-            timeout=20,
-        )
-        r.raise_for_status()
-        data = r.json()
-        edges = data.get("data", {}).get("chartTitles", {}).get("edges", [])
+        data = _imdb_gql(query)
+        edges = ((data.get("data") or {}).get("chartTitles") or {}).get("edges") or []
         result = []
         for edge in edges:
             node = edge.get("node", {})
@@ -285,74 +311,92 @@ def _short(e: Exception) -> str:
 
 
 def _fetch_imdb_graphql_list(list_id: str) -> "ListFetch":
-    """Fetch an IMDb user list via GraphQL. Supports pagination.
+    """An IMDb user list (ls…) via GraphQL."""
+    return _fetch_imdb_graphql_items(f'list(id: "{list_id}")', "list", list_id)
+
+
+def _fetch_imdb_graphql_watchlist(user_id: str) -> "ListFetch":
+    """A user's IMDb watchlist (ur…) via GraphQL: films and shows, like a list.
+
+    It used to be read only through Radarr's list service, which knows only
+    films and has answered 503 since December (#1045)."""
+    return _fetch_imdb_graphql_items(
+        f'predefinedList(classType: WATCH_LIST, userId: "{user_id}")',
+        "predefinedList", user_id)
+
+
+def _fetch_imdb_graphql_items(root: str, key: str, label: str) -> "ListFetch":
+    """Read every page of an IMDb list-shaped GraphQL field.
 
     A page that fails is not the end of the list: the result is marked
-    incomplete, so what came before it is not stored as the whole list."""
+    incomplete, so what came before it is not stored as the whole list.
+    `root` is built from ids the URL parser matched as ls\\d+ / ur\\d+ only."""
     tv_types = {"tvSeries", "tvMiniSeries", "tvMovie", "tvSpecial"}
     result = []
     after = ""
     error = ""
+    refusal = ""
 
     while True:
         after_arg = f', after: "{after}"' if after else ""
         query = (
-            'query { list(id: "%s") { items(first: 250%s) { '
+            'query { %s { items(first: 250%s) { '
             'total edges { node { item { ... on Title { '
             'id titleText { text } titleType { id } releaseYear { year } '
             '} } } cursor } pageInfo { hasNextPage endCursor } } } }'
-            % (list_id, after_arg)
+            % (root, after_arg)
         )
 
         try:
-            r = requests.post(
-                "https://graphql.imdb.com/",
-                json={"query": query},
-                headers={"Content-Type": "application/json", "User-Agent": _IMDB_GQL_UA},
-                timeout=20,
-            )
-            r.raise_for_status()
-            data = r.json()
-
-            items_data = data.get("data", {}).get("list", {}).get("items", {})
-            edges = items_data.get("edges", [])
+            data = _imdb_gql(query)
+            items_data = ((data.get("data") or {}).get(key) or {}).get("items") or {}
+            edges = items_data.get("edges") or []
             if not edges:
+                code = _imdb_gql_error_code(data)
+                if code in _IMDB_REFUSALS:
+                    refusal = _IMDB_REFUSALS[code]
+                elif code:
+                    error = f"IMDb error {code}"
                 break
 
             for edge in edges:
-                item = edge.get("node", {}).get("item", {})
+                item = (edge.get("node") or {}).get("item") or {}
                 imdb_id = item.get("id", "")
                 if not imdb_id:
                     continue
-                title_type = item.get("titleType", {}).get("id", "movie")
+                title_type = (item.get("titleType") or {}).get("id", "movie")
                 media_type = "series" if title_type in tv_types else "movie"
-                year = item.get("releaseYear", {})
+                year = item.get("releaseYear") or {}
                 result.append({
                     "imdb_id": imdb_id,
-                    "title": item.get("titleText", {}).get("text", ""),
+                    "title": (item.get("titleText") or {}).get("text", ""),
                     "year": str(year.get("year", "")) if year else "",
                     "media_type": media_type,
                 })
 
-            page_info = items_data.get("pageInfo", {})
+            page_info = items_data.get("pageInfo") or {}
             if page_info.get("hasNextPage") and page_info.get("endCursor"):
                 after = page_info["endCursor"]
             else:
                 break
         except Exception as e:
-            logger.warning(f"IMDb GraphQL list {list_id} failed: {e}")
+            logger.warning(f"IMDb GraphQL {key} {label} failed: {e}")
             error = _imdb_error_text(e)
             break
 
     movies = sum(1 for i in result if i["media_type"] == "movie")
     series = sum(1 for i in result if i["media_type"] == "series")
-    logger.info(f"IMDb GraphQL list: {len(result)} items ({movies} movies, {series} series)")
-    if error and result:
+    logger.info(f"IMDb GraphQL {key}: {len(result)} items ({movies} movies, {series} series)")
+    if (error or refusal) and result:
         # A later page failed. What came back is the start of the list, not
         # all of it — never let it stand in for the whole list.
         return ListFetch(result, source="imdb", complete=False, note=(
             f"Only the first {len(result)} items could be read: IMDb stopped "
-            f"answering ({error}). The rest of the list was kept as it was."))
+            f"answering ({error or refusal}). The rest of the list was kept as it was."))
+    if refusal:
+        fetched = ListFetch([], source="imdb", complete=False, note=f"Not refreshed: {refusal}.")
+        fetched.refused = True
+        return fetched
     fetched = ListFetch(result, source="imdb")
     fetched.error = error
     return fetched
@@ -370,7 +414,10 @@ def _servarr_fallback(servarr_id: str, reason: str) -> list:
     """The Servarr fallback, marked as the movies-only view it is."""
     items = _fetch_imdb_servarr(servarr_id)
     if not items:
-        return items
+        why = getattr(items, "note", "") or "it returned nothing"
+        return ListFetch([], complete=False, note=(
+            f"Not refreshed: {reason}, and Radarr's list service, the fallback, "
+            f"did not answer either ({why})."))
     return ListFetch(items, source="servarr", missing_types={"series"}, note=(
         f"TV shows unavailable: {reason}, so only movies were read. "
         f"TV shows already on this list were kept."))
@@ -404,7 +451,7 @@ def _fetch_imdb_servarr(list_id: str) -> "ListFetch":
         return result
     except Exception as e:
         logger.error(f"Servarr API failed for {list_id}: {e}")
-        return ListFetch([], complete=False, note=f"IMDb and its fallback did not answer ({_short(e)}).")
+        return ListFetch([], complete=False, note=_imdb_error_text(e))
 
 
 def fetch_imdb_rss(url: str, bearer_token: str = "") -> list:
@@ -425,7 +472,15 @@ def fetch_imdb_rss(url: str, bearer_token: str = "") -> list:
         # User list → GraphQL list query, Servarr fallback. A partial GraphQL
         # read is still better than the movies-only fallback.
         items = _fetch_imdb_graphql_list(parsed["id"])
-        if items:
+        if items or getattr(items, "refused", False):
+            return items
+        error = getattr(items, "error", "")
+        return _servarr_fallback(parsed["id"], f"IMDb blocked the request ({error})" if error
+                                 else "IMDb returned no items")
+
+    if parsed["type"] == "user" and parsed.get("page") == "watchlist":
+        items = _fetch_imdb_graphql_watchlist(parsed["id"])
+        if items or getattr(items, "refused", False):
             return items
         error = getattr(items, "error", "")
         return _servarr_fallback(parsed["id"], f"IMDb blocked the request ({error})" if error
@@ -716,8 +771,9 @@ def refresh_list(lst: ListSubscription, db: Session, bearer_token: str = "",
     """
     items = fetch_list_tmdb_ids(lst, bearer_token=bearer_token, trakt_client_id=trakt_client_id)
     if not items:
-        lst.last_fetch_note = (getattr(items, "note", "")
-                               or "The last refresh returned nothing, so the previous items were kept.")
+        note = getattr(items, "note", "")
+        lst.last_fetch_note = (f"{note} The titles from the last refresh were kept." if note
+                               else "The last refresh returned nothing, so the previous items were kept.")
         return None, None
     if tmdb:
         enrich_items_with_tmdb(items, tmdb)
@@ -1184,7 +1240,8 @@ def fetch_list(list_id: int, db: Session = Depends(get_db), user: TentacleUser =
     items, store_stats = refresh_list(lst, db, bearer_token, trakt_client_id, tmdb)
     if items is None:
         db.commit()
-        raise HTTPException(400, "Failed to fetch list or list is empty")
+        # The same words the list card shows, not a generic failure (#1045).
+        raise HTTPException(400, lst.last_fetch_note or "Failed to fetch list or list is empty")
     tagged = store_stats.get("tagged", 0)
     db.commit()
 
