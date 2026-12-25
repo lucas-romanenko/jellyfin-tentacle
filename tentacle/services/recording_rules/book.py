@@ -79,8 +79,10 @@ STOPPED_EARLY = "Stopped before its end in Jellyfin"
 def recorded(db: Session, rules: list, now: datetime) -> dict:
     """rule id → [plan.Recorded]: a team rule's games since MATCHUP_WINDOW
     ago, and what a keyword rule recorded then (a later showing of the same
-    programme is a replay once the first has left the guide, #917; not one
-    that stopped early: its replay is the second chance)."""
+    programme is a replay once the first has left the guide, #917). A
+    keyword rule's row counts only once it has started (a booking still to
+    come may move: it is the same listing, not a replay) and not when its
+    first showing stopped early (its replay is the second chance)."""
     mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
     if not mine:
         return {}
@@ -89,12 +91,18 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
     for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(mine)),
                                                RecordingBooking.start >= since).order_by(RecordingBooking.start):
         rule = mine[b.rule_id]
-        if rule.kind == "keywords" and b.state == "ended" and b.reason == STOPPED_EARLY:
+        if not (b.state in RECORDED or (b.state == "preview" and rule.mode != "record")):
             continue
-        if b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
-            out.setdefault(b.rule_id, []).append(P.Recorded(
-                b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
-                bool(b.from_event)))
+        if rule.kind == "keywords":
+            # (Whether its channel opened is known only in memory, since the
+            # last restart, so an "ended" row counts as recorded as the
+            # Recordings page says. A first showing Jellyfin dropped while
+            # Tentacle was down throughout is the one gap.)
+            if b.start > now or (b.state == "ended" and b.reason == STOPPED_EARLY):
+                continue
+        out.setdefault(b.rule_id, []).append(P.Recorded(
+            b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
+            bool(b.from_event)))
     return out
 
 

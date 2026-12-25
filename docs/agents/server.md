@@ -1850,12 +1850,13 @@ schedule or score service: games are found in the guide Tentacle serves.
   Source unreachable: the last copy, else no schedule (plans as before);
   CFL and IIHF have none (the recorded matchup covers them).
   Keyword replays of a recording (`plan._replays_of_recorded`, Skip replays
-  on, #917): a keyword listing with the same title (without `Live:`) and
-  description as one the rule recorded or booked 1 h to 4 days before
-  (`book.recorded`, the same states; not an `ended` one "Stopped before its
-  end", whose replay is the second chance) is a replay once the first has
-  left the guide; not a `Live` listing. A renamed programme ("EuroCup: A - B"
-  then "European Cup: A - B") isn't caught: that needs the title parsed.
+  on, #917): a keyword listing without `Live:` whose title and (non-empty)
+  description match a `Live:` one the rule recorded 1 h to 4 days before
+  (`book.recorded`: started rows only, same states, not an `ended` one
+  "Stopped before its end", whose replay is the second chance) is a replay
+  once the first has left the guide. Not caught: a guide that never writes
+  `Live:`, no description, a renamed programme ("EuroCup: A - B" then
+  "European Cup: A - B"; that needs the title parsed as a game).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

@@ -3,9 +3,10 @@ first showing had left the guide. The plan already calls a later showing of
 the same programme (title without "Live:", and description) a replay while
 both are in the guide; once the first has ended and gone, the next scan saw
 a new programme and booked it (eight weeks of an "IIHF" rule: 39 replays out
-of 65 recordings). Now what a keyword rule recorded in the last
-MATCHUP_WINDOW counts the same way: the plan decides alike whether the first
-showing is still in the guide or not.
+of 65 recordings). Now a listing without "Live:" whose title and
+description match a "Live:" one the rule recorded 1 h to 4 days before is a
+replay. Nothing changes for a listing with no description, a guide that never
+writes "Live:", a live listing, or with Skip replays off.
 
 Run from the tentacle/ directory:  python -m unittest discover -s tests
 """
@@ -57,13 +58,18 @@ class KeywordReplayOfARecording(unittest.TestCase):
         self.assertIn("replay", p.reruns[0].reason)
         self.assertIn("TSN 2", p.reruns[0].reason)
 
-    def test_the_eurocup_case_with_the_same_text(self):
-        game = "EuroCup: Team A - Team B"
-        done = [P.Recorded(datetime(2026, 12, 9, 16, 50) - timedelta(days=1), game, description="Basketball.")]
-        items = guide(airing("c7", datetime(2026, 12, 10, 10, 30), game, "Basketball."),
-                      airing("c8", datetime(2026, 12, 11, 21, 45), game, "Basketball."))
-        self.assertEqual([], kept(P.plan_rule(P.Rule(id=4, name="EuroCup", kind="keywords", terms=["EuroCup"]),
-                                              items, NOW, None, done)))
+    def test_no_description_records(self):
+        # "NHL Hockey" with nothing else can't tell tonight's game from a replay
+        done = [P.Recorded(LIVE_AT, "Live: NHL Hockey", description="")]
+        items = guide(airing("c5", datetime(2026, 12, 9, 23, 0), "NHL Hockey", ""))
+        self.assertEqual(["c5"], kept(P.plan_rule(P.Rule(id=4, name="NHL", kind="keywords", terms=["NHL"]),
+                                                  items, NOW, None, done)))
+
+    def test_a_recording_without_live_doesnt_make_replays(self):
+        # a guide that never writes "Live:": the next game may share the text
+        done = [P.Recorded(LIVE_AT, SHOW, description=ABOUT)]
+        items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
 
     def test_without_skip_replays_it_records(self):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
@@ -122,6 +128,7 @@ class History(unittest.TestCase):
         self.booking("skipped", datetime(2026, 12, 8, 8, 0))
         self.booking("ended", datetime(2026, 12, 1, 0, 0), reason="Recorded")    # longer ago than four days
         rule = B.load_rules(self.db)[0]
+        self.booking("booked", datetime(2026, 12, 9, 14, 0))     # still to come: it may move
         # not one that stopped early: its replay is the second chance
         self.assertEqual([0], [r.start.hour for r in B.recorded(self.db, [rule], NOW).get(rule.id, [])])
 

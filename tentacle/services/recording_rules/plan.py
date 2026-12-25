@@ -9,8 +9,9 @@ before an event channel's slot, a "Live:" listing before one without. A
 later listing of the same programme is a replay: skipped, unless the first
 showing can't be recorded (no connection free), then it's the later showing.
 A keyword rule groups listings by the programme itself (title and
-description) the same way, and a later showing of what it recorded in the
-last MATCHUP_WINDOW is a replay too, once the first has left the guide.
+description) the same way, and a later showing of a "Live:" programme it
+recorded in the last MATCHUP_WINDOW is a replay too, once the first has
+left the guide.
 
 A rerun of a game is never recorded: a team rule's listing is checked
 against the team's real schedule (schedule.py: an old game, or none of
@@ -340,18 +341,22 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
 
 
 def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
-    """A keyword rule's events left once a later showing of a programme it
-    recorded (or booked) is taken out (to `reruns`): the replay test above,
-    for a first showing that has left the guide (#917). Not a "Live" listing
-    (the first showing is over: the next live one is new), nor the same
-    programme more than MATCHUP_WINDOW later."""
+    """A keyword rule's events left once a replay of a "Live:" showing it
+    recorded is taken out (to `reruns`), for a first showing that has left
+    the guide (#917): a listing without "Live:" with the same title and
+    description as a "Live:" one recorded REPLAY_AFTER to MATCHUP_WINDOW
+    before. Narrower than the replay test above on purpose: a listing
+    with no description ("NHL Hockey") or a guide that never writes "Live:"
+    can't tell a replay from the next game, so those still record."""
+    live = [r for r in recorded if M.is_live_title(r.title) and M.fold(r.description).strip()]
     out = set()
-    for ev in events:
+    for ev in events if live else ():
         if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
             continue
-        ids = {M.identity(o.airing.title, o.airing.description) for o in ev.options}
+        ids = {M.identity(o.airing.title, o.airing.description) for o in ev.options
+               if M.fold(o.airing.description).strip()}
         start = ev.best.airing.start
-        prev = next((r for r in recorded if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW
+        prev = next((r for r in live if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW
                      and M.identity(r.title, r.description) in ids), None)
         if prev is not None:
             where = f" on {prev.channel_raw}" if prev.channel_raw else ""
