@@ -73,16 +73,25 @@ def load_rules(db: Session, only_active: bool = True) -> list:
 RECORDED = ("booked", "recording", "ended", "covered")
 
 
+STOPPED_EARLY = "Stopped before its end in Jellyfin"
+
+
 def recorded(db: Session, rules: list, now: datetime) -> dict:
-    """rule id → [plan.Recorded] of its team games since MATCHUP_WINDOW ago."""
-    team = {r.id: r for r in rules if r.kind == "team"}
-    if not team:
+    """rule id → [plan.Recorded]: a team rule's games since MATCHUP_WINDOW
+    ago, and what a keyword rule recorded then (a later showing of the same
+    programme is a replay once the first has left the guide, #917; not one
+    that stopped early: its replay is the second chance)."""
+    mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
+    if not mine:
         return {}
     since = now - P.MATCHUP_WINDOW - P.TEAM_WINDOW
     out: dict = {}
-    for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(team)),
+    for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(mine)),
                                                RecordingBooking.start >= since).order_by(RecordingBooking.start):
-        if b.state in RECORDED or (b.state == "preview" and team[b.rule_id].mode != "record"):
+        rule = mine[b.rule_id]
+        if rule.kind == "keywords" and b.state == "ended" and b.reason == STOPPED_EARLY:
+            continue
+        if b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
             out.setdefault(b.rule_id, []).append(P.Recorded(
                 b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
                 bool(b.from_event)))
@@ -593,7 +602,7 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
             # pull of the channel in the window says it ran.
             continue
         else:
-            row.state, row.reason = "ended", "Stopped before its end in Jellyfin"
+            row.state, row.reason = "ended", STOPPED_EARLY
         if row.state != before:
             row.updated_at = now
             summary["changed"] = True
