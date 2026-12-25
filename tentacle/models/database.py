@@ -1685,23 +1685,20 @@ def _backfill_default(cursor, conn, table: str, col) -> None:
     as False. A boolean like `include_videos` flipping to False on upgrade
     silently stops work happening at all, with nothing in the logs to say why.
     Only plain scalar defaults are backfilled; callables (datetime.utcnow,
-    dict) are left to the application.
+    dict) are left to the application. In the caller's transaction (the ALTER's): the
+    caller commits.
     """
     default = getattr(col.default, "arg", None) if col.default is not None else None
     if default is None or callable(default):
         return
     if not isinstance(default, (bool, int, float, str)):
         return
-    try:
-        cursor.execute(
-            f"UPDATE {table} SET {col.name} = ? WHERE {col.name} IS NULL", (default,))
-        if cursor.rowcount:
-            logger.info(
-                f"[migrate] Backfilled {cursor.rowcount} row(s) of "
-                f"{table}.{col.name} with {default!r}")
-        conn.commit()
-    except sqlite3.OperationalError as e:
-        logger.error(f"[migrate] Backfill of {table}.{col.name} failed: {e}")
+    cursor.execute(
+        f"UPDATE {table} SET {col.name} = ? WHERE {col.name} IS NULL", (default,))
+    if cursor.rowcount:
+        logger.info(
+            f"[migrate] Backfilled {cursor.rowcount} row(s) of "
+            f"{table}.{col.name} with {default!r}")
 
 
 def _existing_columns(cursor, table: str) -> set:
@@ -1724,7 +1721,9 @@ def _migrate_columns():
     """
     import sqlite3
     db_path = DATABASE_URL.replace("sqlite:///", "")
-    conn = sqlite3.connect(db_path)
+    # As long as the engine waits for a lock: a column given up on after
+    # sqlite3's own 5 s was missing until the next restart.
+    conn = sqlite3.connect(db_path, timeout=30)
     cursor = conn.cursor()
     migrations = [
         ("list_subscriptions", "playlist_enabled", "BOOLEAN DEFAULT 0"),
@@ -1789,16 +1788,18 @@ def _migrate_columns():
                 continue
             col_type = _sqlite_type_for(col)
             try:
+                # The column and its default together: a start cut between
+                # the two left the old rows without the default for good.
+                conn.commit()
+                cursor.execute("BEGIN IMMEDIATE")
                 cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col.name} {col_type}")
+                _backfill_default(cursor, conn, table_name, col)
                 conn.commit()
                 logger.info(f"[migrate] Added missing column {table_name}.{col.name} ({col_type})")
             except sqlite3.OperationalError as e:
-                if "duplicate column" in str(e).lower():
-                    pass
-                else:
+                conn.rollback()
+                if "duplicate column" not in str(e).lower():
                     logger.error(f"[migrate] ALTER {table_name}.{col.name} failed: {e}")
-                continue
-            _backfill_default(cursor, conn, table_name, col)
 
     _migrate_list_items_key(conn)
     _migrate_live_catalog_data(conn)
@@ -2043,9 +2044,31 @@ def _migrate_auto_playlist_toggles(cursor, conn):
                              ("user_id", "key", "enabled"))
 
 
+def _create_missing_indexes():
+    """Make the models' indexes a table lacks. create_all() makes a new table
+    and then its indexes, each committed alone, and passes over a table that
+    is there: a first start cut in between (a kill, a power cut) left the
+    table without them for good, the UNIQUE ones too."""
+    from sqlalchemy import text
+    with engine.connect() as c:
+        have = {(kind, name) for kind, name in c.execute(text("SELECT type, name FROM sqlite_master"))}
+    for table in Base.metadata.tables.values():
+        if ("table", table.name) not in have:
+            continue
+        for index in table.indexes:
+            if ("index", index.name) in have:
+                continue
+            try:
+                index.create(bind=engine)
+                logger.info(f"[migrate] Made the missing index {index.name}")
+            except Exception as e:   # doubles in the way of a unique one: run without it, as until now
+                logger.error(f"[migrate] Could not make the index {index.name}: {e}")
+
+
 def create_tables():
     Base.metadata.create_all(bind=engine)
     _migrate_columns()
+    _create_missing_indexes()
 
 
 def seed_defaults(db):
@@ -2131,6 +2154,8 @@ def _migrate_welcomed(cursor, conn):
     existing = _existing_columns(cursor, "tentacle_users")
     if not existing or "welcomed_at" in existing:
         return
+    conn.commit()
+    cursor.execute("BEGIN IMMEDIATE")      # both or neither: without the UPDATE everyone is welcomed again
     cursor.execute("ALTER TABLE tentacle_users ADD COLUMN welcomed_at DATETIME")
     cursor.execute("UPDATE tentacle_users SET welcomed_at = CURRENT_TIMESTAMP")
     conn.commit()
