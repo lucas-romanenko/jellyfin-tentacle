@@ -663,7 +663,9 @@ function renderProvAddrPanel(id) {
       </div>`;
   }).join('');
   const prog = running
-    ? `Testing ${escHtml(_addrHost(data.test.current || ''))} (${(data.test.done || 0) + 1} of ${data.test.total || '?'})&hellip;`
+    ? (data.test.note
+      ? `${escHtml(_addrHost(data.test.current || ''))}: ${escHtml(data.test.note)}&hellip;`
+      : `Testing ${escHtml(_addrHost(data.test.current || ''))} (${(data.test.done || 0) + 1} of ${data.test.total || '?'})&hellip;`)
     : 'One address at a time; streams are skipped while anyone is watching.';
   panel.innerHTML = `
     <div class="addr-list">${rows}</div>

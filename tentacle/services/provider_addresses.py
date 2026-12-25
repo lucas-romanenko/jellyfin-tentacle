@@ -15,7 +15,10 @@ backups.
   live channel and of a film, with the provider's User-Agent. The stream
   tests are skipped while anyone uses the account (Tentacle's own streams,
   Jellyfin playing, or the provider counting a connection in use): a
-  one-connection account cuts a stream for a second connection.
+  one-connection account cuts a stream for a second connection. A stream
+  test that gets no answer can stay counted by the provider for minutes:
+  the addresses Test all then skipped as "in use" are tested again once a
+  login says the account is free (_retest_held, #919).
 - The hourly provider health check logs in to the address in use only. The
   others are logged in to (no stream) only when the address in use failed
   (check_backups) or when the admin presses Test all.
@@ -67,6 +70,13 @@ API_TIMEOUT = (8, 12)
 STREAM_TIMEOUT = (8, 12)
 FIRST_BYTES = 65536
 PAUSE_BETWEEN_CONNECTIONS = 3.0  # the account frees a closed connection after a moment
+# A stream test that got no answer can stay counted by the provider for
+# minutes after Tentacle closed it (seen: ~4 min behind Cloudflare, #919).
+# The addresses Test all then skipped as "in use" are tested again once a
+# login (no stream) says the account is free: one login per OWN_HOLD_POLL,
+# for up to OWN_HOLD_WAIT.
+OWN_HOLD_POLL = 15
+OWN_HOLD_WAIT = 300
 # Another address is offered when its latest test (a login at least) worked
 # this recently.
 OFFER_FRESH = timedelta(hours=2)
@@ -79,6 +89,9 @@ TEST_STATE_KEY = "provider_address_test_{}"
 # Words, as the table shows them
 WORKS = "works"
 LOGIN_ONLY = "login works"
+IN_USE = "the account is in use"
+HELD_BY_TEST = ("the provider still counts this test's earlier connection "
+                "(it frees it after a few minutes)")
 
 _test_lock = threading.Lock()     # one manual test at a time (one connection at a time)
 _progress: dict = {}              # provider id -> {"running", "done", "total", "current"}
@@ -327,7 +340,7 @@ def test_address(db, p: Provider, url: str, streams: bool = True, sleep=time.sle
     if not streams:
         why_not = "not tested this time"
     elif (login.get("active") or 0) > 0:
-        why_not = "the account is in use"
+        why_not = IN_USE
     elif _someone_watching(db):
         why_not = "someone is watching"
     if why_not:
@@ -359,9 +372,13 @@ def test_address(db, p: Provider, url: str, streams: bool = True, sleep=time.sle
     return result
 
 
-def _record(a: ProviderAddress, result: dict) -> None:
+def _record(a: ProviderAddress, result: dict, replace: bool = False) -> None:
+    """`replace`: the same run tested it again; its first result is dropped
+    from the history rather than counted as a second test."""
     a.last_result = result
     hist = list(a.history or [])
+    if replace and hist:
+        hist.pop()
     hist.append({"at": result["at"], "ok": bool(result["ok"]), "word": result["word"]})
     a.history = hist[-HISTORY_MAX:]
 
@@ -445,6 +462,8 @@ def test_all(provider_id: int, sleep=time.sleep) -> bool:
         db.commit()
         ids = [a.id for a in p.addresses]
         _progress[provider_id] = {"running": True, "done": 0, "total": len(ids), "current": None}
+        own_timeout = False     # a stream test of this run got no answer
+        held = []               # skipped as "in use" after it: maybe our own connection
         for n, aid in enumerate(ids):
             a = db.get(ProviderAddress, aid)
             if a is None:
@@ -452,8 +471,15 @@ def test_all(provider_id: int, sleep=time.sleep) -> bool:
             _progress[provider_id].update(current=a.url, done=n)
             if n:
                 sleep(PAUSE_BETWEEN_CONNECTIONS)
-            _record(a, test_address(db, p, a.url, sleep=sleep))
+            result = test_address(db, p, a.url, sleep=sleep)
+            _record(a, result)
             db.commit()
+            if own_timeout and result.get("streams_skipped") == IN_USE:
+                held.append(aid)
+            if any((result.get(k) or {}).get("word") == "no answer" for k in ("live", "vod")):
+                own_timeout = True
+        if held:
+            _retest_held(db, p, held, sleep)
         logger.info(f"[Addresses] {p.name}: tested {len(ids)} address(es)")
         provider_health.refresh_offer(db, p.id)
         from services import live_updates
@@ -467,6 +493,56 @@ def test_all(provider_id: int, sleep=time.sleep) -> bool:
         db.close()
         provider_health._run_lock.release()
         _test_lock.release()
+
+
+def _free_again(db, p: Provider, url: str, sleep) -> bool:
+    """Log in (no stream) until the account counts no connection, for up to
+    OWN_HOLD_WAIT. False when it stays in use, or someone starts watching."""
+    ua = p.user_agent or "TiviMate/4.7.0 (Linux; Android 12)"
+    waited = 0
+    while True:
+        if _someone_watching(db):
+            return False
+        login = _login(normalize(url), p, ua)
+        if login.get("ok") and (login.get("active") or 0) == 0:
+            return True
+        if waited >= OWN_HOLD_WAIT:
+            return False
+        sleep(OWN_HOLD_POLL)
+        waited += OWN_HOLD_POLL
+
+
+def _retest_held(db, p: Provider, ids: list, sleep) -> None:
+    """After a stream test of this run got no answer, the addresses skipped
+    as "the account is in use" were most likely skipped for that test's own
+    connection, still counted by the provider (#919). Wait for the account
+    to be free and test them again; if it isn't, say why streams weren't
+    tried."""
+    rows = [a for a in (db.get(ProviderAddress, i) for i in ids) if a is not None]
+    if not rows:
+        return
+    prog = _progress.setdefault(p.id, {"running": True})
+    prog.update(current=rows[0].url, done=max(0, (prog.get("total") or len(rows)) - 1),
+                note="waiting for the provider to free this test's earlier connection")
+    if _free_again(db, p, rows[0].url, sleep):
+        prog.pop("note", None)
+        for a in rows:
+            prog.update(current=a.url, note="testing again")
+            sleep(PAUSE_BETWEEN_CONNECTIONS)
+            result = test_address(db, p, a.url, sleep=sleep)
+            if result.get("streams_skipped") == IN_USE:
+                result["streams_skipped"] = HELD_BY_TEST
+            _record(a, result, replace=True)
+            db.commit()
+        return
+    if _someone_watching(db):
+        return      # "in use" may well be them now: leave the words as they are
+    for a in rows:
+        r = dict(a.last_result or {})
+        if r.get("streams_skipped") == IN_USE:
+            r["streams_skipped"] = HELD_BY_TEST
+            a.last_result = r
+    db.commit()
 
 
 def start_test_all(provider_id: int) -> bool:
