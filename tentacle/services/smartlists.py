@@ -3225,7 +3225,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                 # one of its episode entries puts the series first.
                 sort_by = (config.get("Order", {}).get("SortOptions", [{}])[0]
                            .get("SortBy", "")) if config.get("Order") else ""
-                if sort_by == "DateCreated":
+                front = _new_entry(jf, current_items, jellyfin_item_id, is_series) if sort_by == "DateCreated" else None
+                if front and jf.move_playlist_item(playlist_id, front, 0):
+                    logger.info(f"[SmartLists] Moved item to front of '{name}' (DateCreated sort)")
+                elif sort_by == "DateCreated":
                     # Jellyfin's move endpoint needs the PlaylistItemId, not the library Id.
                     # Re-fetch playlist entries to find the newly appended item's PlaylistItemId.
                     updated_items = jf.get_playlist_items(playlist_id) or []
@@ -3255,6 +3258,23 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
             if plugin_answers:      # else the caller's message to everyone, at the end
                 plugin_answers = bool(_notify_jellyfin_plugin(db, user).get("notified"))
     return {"added_to": total_added}
+
+
+def _new_entry(jf, before: list, item_id: str, is_series: bool) -> str | None:
+    """The playlist entry id of what was just added, without reading the
+    playlist again: on a list of 5,000 episodes each read takes Jellyfin 2 s.
+
+    before: the entries read before the add. An entry's id is its item's id in
+    Jellyfin 10.10 to 12; None when these entries say otherwise, or don't say.
+    A series was added as those of its episodes that weren't there; with none
+    new, the last one that was."""
+    if not before or any(e.get("PlaylistItemId") != e["Id"] for e in before):
+        return None
+    if not is_series:
+        return item_id
+    there = {e["Id"] for e in before}
+    new = [i for i in jf.series_episode_ids(item_id) or [] if i not in there]
+    return new[-1] if new else next((e["Id"] for e in reversed(before) if e.get("SeriesId") == item_id), None)
 
 
 def _who_asked_for(db: Session, jellyfin_item_id: str, media_type: str) -> set:

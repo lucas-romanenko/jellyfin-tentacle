@@ -1628,6 +1628,18 @@ class JellyfinService:
             return None
         return data.get("TotalRecordCount")
 
+    def series_episode_ids(self, series_id: str) -> Optional[List[str]]:
+        """The ids of the series' episodes this user sees. None = unknown (request failed)."""
+        params = {"ParentId": series_id, "IncludeItemTypes": "Episode", "Recursive": "true",
+                  "EnableImages": "false", "EnableUserData": "false"}
+        if self.user_id:
+            params["UserId"] = self.user_id
+        try:
+            data = self._get("/Items", params=params)
+        except requests.RequestException:
+            return None
+        return None if data is None else [i["Id"] for i in data.get("Items") or []]
+
     def episode_series_id(self, series_id: str) -> Optional[str]:
         """The SeriesId Jellyfin's episodes of this Series carry. It differs from
         series_id when the show exists as two Series items with the same
