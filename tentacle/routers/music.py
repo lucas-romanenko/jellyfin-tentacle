@@ -530,7 +530,7 @@ def import_detail(import_id: int, db: Session = Depends(get_db), user: TentacleU
 
 
 class ImportRequest(BaseModel):
-    mbids: list
+    mbids: list[str]
 
 
 @webhook_router.post("/imports/{import_id}/request")

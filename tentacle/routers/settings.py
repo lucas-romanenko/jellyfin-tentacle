@@ -788,7 +788,10 @@ def _validate_webhook_target(url: str) -> None:
     import socket
     from urllib.parse import urlparse
 
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:      # "http://[::1"
+        raise HTTPException(400, "That is not a web address")
     if parsed.scheme not in ("http", "https"):
         raise HTTPException(400, "Webhook URL must be http or https")
     host = parsed.hostname

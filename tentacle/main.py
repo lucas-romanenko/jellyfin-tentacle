@@ -6,6 +6,7 @@ FastAPI app with all routers
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import MutableHeaders
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -1476,6 +1477,21 @@ async def _tmdb_unreachable(request: Request, exc: TMDBConnectionError):
     logger.warning(f"{request.method} {request.url.path}: {exc}")
     return JSONResponse(status_code=503, content={"detail": "TMDB could not be reached. Try again later."})
 
+
+@app.exception_handler(RequestValidationError)
+async def _refused_body(request: Request, exc: RequestValidationError):
+    # FastAPI's own answer repeats the refused value. NaN, Infinity or half an
+    # emoji can't be written as JSON, so that 422 became a 500 with a traceback.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"type": e["type"], "loc": [str(p).encode("utf-8", "replace").decode() if isinstance(p, str) else p
+                                    for p in e["loc"]], "msg": e["msg"]} for e in exc.errors()]})
+
+@app.exception_handler(UnicodeEncodeError)
+async def _half_a_character(request: Request, exc: UnicodeEncodeError):
+    # Half an emoji ("\\ud83d") inside a free-form body: nothing can store it.
+    if exc.reason == "surrogates not allowed":
+        return JSONResponse(status_code=400, content={"detail": "The text contains a broken character"})
+    return await global_exception_handler(request, exc)
 
 @app.exception_handler(OverflowError)
 async def _id_out_of_range(request: Request, exc: OverflowError):

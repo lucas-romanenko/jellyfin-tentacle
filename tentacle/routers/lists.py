@@ -122,8 +122,8 @@ class ListCreate(BaseModel):
 
 
 class AddMissingBody(BaseModel):
-    tmdb_ids: Optional[list] = None
-    tvdb_ids: Optional[list] = None  # For TheTVDB-only content (no TMDB entry)
+    tmdb_ids: Optional[list[int]] = None
+    tvdb_ids: Optional[list[int]] = None  # For TheTVDB-only content (no TMDB entry)
     # An explicit profile the user picked for this one request. Anything else
     # uses the default from settings (services.media_requests).
     quality_profile_override: Optional[int] = None

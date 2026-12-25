@@ -31,7 +31,7 @@ def _people_changed(request: Request):
     from services import live_updates
     live_updates.publish("people", admins=True)
     uid = request.path_params.get("user_id")
-    if uid is not None:
+    if str(uid).isdecimal():      # a made-up id was refused
         live_updates.publish("me", user_ids=[int(uid)])
         live_updates.publish("home", user_ids=[int(uid)])
 
