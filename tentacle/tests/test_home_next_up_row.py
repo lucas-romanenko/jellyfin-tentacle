@@ -166,5 +166,28 @@ class PluginAndWeb(unittest.TestCase):
         self.assertNotIn("Shows/NextUp", self.js)
 
 
+
+class LastWatchedIsAskedOnce(unittest.TestCase):
+    """When each show was last watched was asked per show, for every offered show
+    not among the last 300 finished episodes. A show whose first episode was
+    started and never finished is never among them, so a person with 26 of those
+    waited 1.7 s more at every home page, for 26 questions without an answer."""
+
+    def setUp(self):
+        src = (Path(__file__).resolve().parents[2] / "tentacle-plugin" / "Api" / "HomeScreenController.cs").read_text(encoding="utf-8")
+        start = src.index("private List<(BaseItem Item, DateTime Played)> NextEpisodes(")
+        self.body = src[start:src.index("/// <summary>", start)]
+
+    def test_no_question_per_show(self):
+        loop = self.body[self.body.index("foreach (var next in offered)"):]
+        for query in ("GetItemList", "LastWatchedEpisodes("):
+            self.assertNotIn(query, loop)
+
+    def test_older_shows_are_asked_together_and_only_when_the_list_was_cut(self):
+        cut = self.body.index("if (watched.Count >= LastWatchedFetchLimit)")
+        self.assertLess(cut, self.body.index("LastWatchedEpisodes(user, older, null)"))
+        self.assertEqual(self.body.count("LastWatchedEpisodes("), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
