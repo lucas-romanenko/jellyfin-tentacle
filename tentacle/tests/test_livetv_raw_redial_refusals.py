@@ -63,7 +63,9 @@ class StillBounded(unittest.IsolatedAsyncioTestCase):
         script = {PANEL: [_redirect(), _resp(401, PANEL)], TOKENIZED: [_live([A], then=_dropped())]}
         body, log, slept = await _play(script, failure_budget=0, is_recording=lambda: True)
         self.assertEqual(A, body)
-        self.assertLessEqual(sum(slept), livetv._DENIED_GRACE + 18.1)
+        # The wait before the first 401 (1 s and its jitter) comes before the
+        # grace starts; the last one (15 s and its jitter) may start inside it.
+        self.assertLessEqual(sum(slept), 1.2 + livetv._DENIED_GRACE + 15 * 1.2 + 0.1)
 
     async def test_404_still_stops(self):
         script = {PANEL: [_redirect(), _resp(404, PANEL)], TOKENIZED: [_live([A], then=_dropped())]}
