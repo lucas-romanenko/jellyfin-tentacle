@@ -117,10 +117,10 @@ class DownloadHistory(unittest.TestCase):
                                "Failed one": ("failed", "Radarr is down")}, "music isn't a download here")
 
     def test_two_people_downloading_the_same_title_both_keep_it(self):
-        """DownloadRequest holds one requester per title; the history holds both."""
+        """Both keep a request of their own (#959, one per person per title) and the history holds both."""
         record_download_request(self.db, 603, "movie", 2)
         record_download_request(self.db, 603, "movie", 1)
-        self.assertEqual(self.db.query(mdb.DownloadRequest).count(), 1)
+        self.assertEqual(self.db.query(mdb.DownloadRequest).count(), 2)
         self.assertEqual(sorted(i["person"] for i in self.items()), ["Lucas", "Roman"])
 
     def test_filtered_by_person_newest_asked_first(self):

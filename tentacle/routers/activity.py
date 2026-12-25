@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser
+from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser, drop_own_interest
 from routers.auth import get_user_from_request
 from services.download_health import classify_queue_item, get_stall_state
 
@@ -1080,14 +1080,23 @@ def get_activity(request: Request, db: Session = Depends(get_db),
     all_requests = db.query(DownloadRequest, TentacleUser.display_name).join(
         TentacleUser, DownloadRequest.user_id == TentacleUser.id
     ).all()
-    requester_map: dict[tuple, str] = {}
-    requester_ids: dict[tuple, int] = {}
+    # Several people can ask for one title (#959): names in the order they
+    # asked, and every requester's id.
+    requester_names: dict[tuple, list] = {}
+    requester_ids: dict[tuple, set] = {}
     user_requests: set[tuple] = set()
-    for dr, display_name in all_requests:
-        requester_map[(dr.media_type, dr.tmdb_id)] = display_name
-        requester_ids[(dr.media_type, dr.tmdb_id)] = dr.user_id
+    for dr, display_name in sorted(all_requests, key=lambda r: (r[0].created_at or datetime.min, r[0].id)):
+        k = (dr.media_type, dr.tmdb_id)
+        requester_names.setdefault(k, []).append(display_name)
+        requester_ids.setdefault(k, set()).add(dr.user_id)
         if user and dr.user_id == user.id:
-            user_requests.add((dr.media_type, dr.tmdb_id))
+            user_requests.add(k)
+    requester_map = {k: ", ".join(v) for k, v in requester_names.items()}
+
+    def not_others(key: tuple) -> bool:
+        # The admin's own, or nobody in Tentacle asked (added in Radarr/Sonarr).
+        ids = requester_ids.get(key)
+        return not ids or (user is not None and user.id in ids)
 
     def req_key(item: dict) -> tuple:
         return ("series" if item.get("media_type") == "series" else "movie", item.get("tmdb_id"))
@@ -1177,7 +1186,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # An admin who turned other people's downloads off: their own, and
         # what nobody in Tentacle asked for (added in Radarr/Sonarr directly).
         def theirs(item: dict) -> bool:
-            return requester_ids.get(req_key(item), user.id) == user.id
+            return not_others(req_key(item))
         downloads = [d for d in downloads if theirs(d)]
         unreleased = [u for u in unreleased if theirs(u)]
         searching = [x for x in searching if theirs(x)]
@@ -1208,8 +1217,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # when it's someone else's ("for Sam"; absent on their own).
         for item in (*downloads, *unreleased, *searching, *recently_downloaded):
             item["requested_by"] = requester_map.get(req_key(item))
-            owner = requester_ids.get(req_key(item))
-            if owner is not None and owner != user.id:
+            if not not_others(req_key(item)):
                 item["for"] = requester_map.get(req_key(item))
 
     # Why each title is still searching (the last release check, if any) and
@@ -1227,12 +1235,11 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         sees_all = sees_others_downloads(user)
         coming_up = [dict(c) for c in arr_insight.coming_up(db)
                      if c.get("tmdb_id") not in unreleased_series
-                     and ((is_admin and (sees_all or requester_ids.get(req_key(c), user.id) == user.id))
+                     and ((is_admin and (sees_all or not_others(req_key(c))))
                           or req_key(c) in user_requests)]
         if is_admin:
             for c in coming_up:
-                owner = requester_ids.get(req_key(c))
-                if owner is not None and owner != user.id:
+                if not not_others(req_key(c)):
                     c["for"] = requester_map.get(req_key(c))
         _enrich_posters(db, coming_up)
     except Exception as e:
@@ -1274,6 +1281,11 @@ class ArrTitle(BaseModel):
     # Grab only: the release, from a check's list.
     guid: Optional[str] = None
     indexer_id: Optional[int] = None
+
+
+def _names(names: list) -> str:
+    """"Ann", "Ann and Ben", "Ann, Ben and Cy"."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _can_manage(db: Session, user: TentacleUser, title: ArrTitle) -> bool:
@@ -1539,6 +1551,15 @@ def remove_from_arr(title: ArrTitle, request: Request, db: Session = Depends(get
 
     model = Movie if title.media_type == "movie" else Series
     row = db.query(model).filter(model.tmdb_id == title.tmdb_id).first() if title.tmdb_id else None
+    others = drop_own_interest(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if others is not None:
+        # Someone else asked for it too (#959): only this person's request
+        # goes; Radarr/Sonarr keep looking for the others.
+        name = (getattr(row, "title", None) or "This title") if row is not None else "This title"
+        _after_arr_change(title)
+        logger.info(f"Activity: {user.display_name} dropped their request for '{name}'; kept for {', '.join(others)}")
+        return {"ok": True, "title": name, "files_deleted": False, "kept_for_others": True,
+                "message": f"{name} is off your list. It stays for {_names(others)}, who asked for it too"}
     if title.media_type == "series" and not title.delete_downloaded:
         on_disk = _series_files_on_disk(db, title, row, strict=not user.is_admin)
         if on_disk:

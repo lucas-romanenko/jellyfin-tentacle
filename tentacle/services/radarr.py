@@ -526,16 +526,13 @@ def _scan_radarr_library(db: Session) -> dict:
                     tags.append(lt)
 
             # Attribution: tag with the user who requested the download
-            dl_req = db.query(DownloadRequest).filter(
-                DownloadRequest.tmdb_id == tmdb_id,
-                DownloadRequest.media_type == "movie",
-            ).first()
-            if dl_req:
-                req_user = db.query(TentacleUser).filter(TentacleUser.id == dl_req.user_id).first()
-                if req_user:
-                    user_tag = f"{req_user.display_name}'s Downloads"
-                    if user_tag not in tags:
-                        tags.append(user_tag)
+            # (everyone who asked for it, #959)
+            for (req_name,) in db.query(TentacleUser.display_name).join(
+                    DownloadRequest, DownloadRequest.user_id == TentacleUser.id).filter(
+                    DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == "movie").all():
+                user_tag = f"{req_name}'s Downloads"
+                if user_tag not in tags:
+                    tags.append(user_tag)
 
             # The source tag as the refresh keeps it ("Netflix" -> "Netflix Movies",
             # plus "Netflix Recently Added Movies" while recent)

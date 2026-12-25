@@ -114,8 +114,16 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   rules (custom playlists), home layout. Per-user files:
   `/data/smartlists/{jellyfin_user_id}/`, `/data/home-configs/{jellyfin_user_id}.json`.
 - `DownloadRequest` (tmdb_id, media_type, user_id) records who asked for a
-  download; non-admins may delete only what they requested. One per title,
-  deleted when the download goes. `DownloadHistory` (services/download_history.py)
+  download; non-admins may delete only what they requested. One per person
+  per title (#959; `uq_download_request` is tmdb_id + media_type + user_id):
+  someone who asks for a title another person already asked for becomes a
+  requester too when Radarr/Sonarr answer "already exists" (never for a title
+  nobody asked for in Tentacle, nor one already downloaded), so it shows in
+  their Activity and `notify_requesters` tells each of them when it's ready.
+  Radarr/Sonarr still get one add. A non-admin's Activity remove drops only
+  their own row while others remain (`drop_own_interest`); the last one
+  removes the title as before; deleting a download someone else asked for
+  too is refused (409) for a non-admin. All rows go when the download goes. `DownloadHistory` (services/download_history.py)
   keeps every download sent for a person (`media_requests.record_download_request`:
   straight away, `via` "approved by X" with the day asked, or a list), never
   deleted with the title, for the admins' Requests → Downloads
