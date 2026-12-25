@@ -1800,6 +1800,9 @@ schedule or score service: games are found in the guide Tentacle serves.
   gives connections by priority then start, against each provider's
   `provider_stream_limit` and the windows of timers Tentacle didn't make;
   a first showing that can't fit takes its replay; else `waiting` with why.
+  A timer a rule booked earlier gives way when a higher-priority rule's game
+  takes its connection later (`Event.outranked`, `book._outranked`: cancelled
+  before it starts, row `waiting`); an equal or lower one keeps it (#1074).
   Reruns (`plan.rerun`, unless the rule records replays): a team listing is
   checked against the team's real games (`schedule.py`, no key, per team
   every 6 h, kept in `DATA_DIR/team_logos/schedule-*.json`; ESPN's team
