@@ -1452,24 +1452,10 @@ class JellyfinService:
 
     # ── Item Queries ─────────────────────────────────────────────────────
 
-    def query_items(self, include_types: List[str], tags: List[str] = None,
-                    genres: List[str] = None, years: List[int] = None,
-                    min_rating: float = None, max_rating: float = None,
-                    sort_by: str = None, sort_order: str = "Ascending",
-                    limit: int = None, min_premiere_date: str = None,
-                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
-        """Query Jellyfin items with filters matching SmartList expression logic.
-
-        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
-        without a user filters on metadata as it was several edits ago (the
-        same quirk as the stale Tags behind #107), so a playlist built for a
-        user should pass that user's id: it then sees current values and only
-        what that user may see.
-        """
-        params = {
-            "Recursive": "true",
-            "Fields": "ProviderIds,Tags,Genres,CommunityRating,Path",
-        }
+    @staticmethod
+    def _item_filters(include_types=None, tags=None, genres=None, years=None, min_rating=None, max_rating=None,
+                      min_premiere_date=None, max_premiere_date=None, user_id=None) -> dict:
+        params = {"Recursive": "true"}
         if user_id:
             params["UserId"] = user_id
         if include_types:
@@ -1488,6 +1474,41 @@ class JellyfinService:
             params["MinPremiereDate"] = min_premiere_date
         if max_premiere_date:
             params["MaxPremiereDate"] = max_premiere_date
+        return params
+
+    def nothing_matches(self, include_types: List[str], user_id: str = None, **filters) -> bool:
+        """Jellyfin says itself that no item matches: it answered, and it does
+        list items of these types for this user. query_items() can't tell, it
+        returns [] for a request that got no answer too. False when unsure."""
+        for only in (filters, {}):
+            try:
+                data = self._get("/Items", params={
+                    **self._item_filters(include_types, user_id=user_id, **only), "Limit": 1})
+            except requests.RequestException:
+                return False
+            if not isinstance(data, dict) or not isinstance(data.get("Items"), list):
+                return False
+            if bool(data["Items"]) != (only is not filters):
+                return False
+        return True
+
+    def query_items(self, include_types: List[str], tags: List[str] = None,
+                    genres: List[str] = None, years: List[int] = None,
+                    min_rating: float = None, max_rating: float = None,
+                    sort_by: str = None, sort_order: str = "Ascending",
+                    limit: int = None, min_premiere_date: str = None,
+                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
+        """Query Jellyfin items with filters matching SmartList expression logic.
+
+        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
+        without a user filters on metadata as it was several edits ago (the
+        same quirk as the stale Tags behind #107), so a playlist built for a
+        user should pass that user's id: it then sees current values and only
+        what that user may see.
+        """
+        params = self._item_filters(include_types, tags, genres, years, min_rating, max_rating,
+                                    min_premiere_date, max_premiere_date, user_id)
+        params["Fields"] = "ProviderIds,Tags,Genres,CommunityRating,Path"
         if sort_by:
             params["SortBy"] = sort_by
             params["SortOrder"] = sort_order
