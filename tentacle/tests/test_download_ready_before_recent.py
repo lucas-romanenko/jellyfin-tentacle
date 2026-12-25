@@ -53,7 +53,7 @@ class _FakeJellyfin:
     def __init__(self, *a, **k):
         pass
 
-    def search_by_tmdb_id(self, tmdb_id, kind, title=None, year=None):
+    def search_by_tmdb_id(self, tmdb_id, kind, title=None, year=None, **kw):
         return {"Id": "jf-item", "Tags": []} if self.found else None
 
     def get_item_by_id(self, item_id):

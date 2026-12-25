@@ -385,10 +385,13 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
             series_year = str(db_series.year or "")
 
             # Retry loop: wait for Jellyfin to index the new series/episode
+            # A show can be two items (its VOD folder beside Sonarr's): Sonarr's.
+            from services.media_files import arr_path_parts
+            folder = (arr_path_parts(db_series.sonarr_path) or [None])[-1]
             max_attempts = 5
             for attempt in range(max_attempts):
                 jf_item = jf.search_by_tmdb_id(
-                    tmdb_id, "Series", title=series_title, year=series_year
+                    tmdb_id, "Series", title=series_title, year=series_year, prefer_name=folder
                 )
                 if jf_item:
                     break
