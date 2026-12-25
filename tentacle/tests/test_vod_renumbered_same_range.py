@@ -194,6 +194,18 @@ class RenumberedSameRange(Relisted):
         self.night()
         self.assertEqual("101.mp4", self.plays(194))
 
+    def test_a_film_listed_twice_follows_too(self):
+        # Amelie has two streams of its own (HD and 4K); Matrix needs the one it leaves.
+        def both(*ids):
+            self.catalogue(*[stream(f"{FILMS[t][0]} ({FILMS[t][1]})", sid, t) for t, sid in zip((194, 194, 603), ids)])
+        both(101, 102, 103)
+        self.night()
+        both(103, 102, 101) if self.plays(194) == "102.mp4" else both(102, 103, 101)
+        for _ in range(3):
+            self.night()
+        self.assertIn(self.plays(194), ("102.mp4", "103.mp4"))
+        self.assertEqual("101.mp4", self.plays(603))
+
 
 if __name__ == "__main__":
     unittest.main()
