@@ -73,12 +73,19 @@ def chown_path(path) -> None:
     between the check and the chown changes only the link itself), so what a
     link points at is never re-owned. A real folder reached through a
     symlinked show folder is library content and is handed over as usual.
+
+    A path that has its owner already is left alone: a chown to the same owner
+    is a change to the file system all the same, and Jellyfin watches for those.
+    The nightly sync comes here for every season folder of every show, and
+    Jellyfin refreshed each of them (19,000 in one night).
     """
     try:
         if os.path.islink(path):
             return
         if VOD_PUID is not None:
-            os.chown(path, int(VOD_PUID), int(VOD_PGID or VOD_PUID), follow_symlinks=False)
+            owner, now = (int(VOD_PUID), int(VOD_PGID or VOD_PUID)), os.lstat(path)
+            if (now.st_uid, now.st_gid) != owner:
+                os.chown(path, *owner, follow_symlinks=False)
             return
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             return
