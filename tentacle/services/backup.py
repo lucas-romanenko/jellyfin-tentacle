@@ -704,7 +704,7 @@ def _restore_home(db, data, people: _People, wanted, replace, apply, follow_up) 
             config = {k: v for k, v in (current or {}).items() if k == "jellyfin_sections_snapshot"}
             config.update(home)
             config["rows"] = rows
-            if _strip_rows(current) == _strip_rows(config):
+            if _strip_rows(current) == _strip_rows(config) and _home_settings(current) == _home_settings(config):
                 rep["unchanged"] += 1
                 continue
             rep["detail"].append(f"{u.display_name}: {len(rows)} rows")
@@ -728,6 +728,15 @@ def _row_id(r: dict) -> str:
 def _strip_rows(cfg: dict) -> list:
     return [(_row_id(r), r.get("shape"), r.get("max_items")) for r in (cfg or {}).get("rows") or []] + \
         [((cfg or {}).get("hero") or {}).get("display_name")]
+
+
+def _home_settings(cfg: dict) -> dict:
+    """The rest of a home the file keeps (_home_for_file), without what only
+    this install knows (playlist ids)."""
+    out = {k: (cfg or {}).get(k) for k in ("merge_continue_watching", "toolbar", "card_previews")}
+    out["merge_continue_watching"] = bool(out["merge_continue_watching"])
+    out["hero"] = {k: v for k, v in ((cfg or {}).get("hero") or {}).items() if k != "playlist_id"}
+    return out
 
 
 def _restore_playlists(db, data, people: _People, wanted, replace, apply, follow_up) -> dict:
