@@ -221,6 +221,14 @@ class Movie(Base):
     provider_missing_since = Column(DateTime, nullable=True)
     file_missing_since = Column(DateTime, nullable=True)
 
+    # #1069: a complete sync found the stream this film's .strm plays listed as
+    # another film of ours and this film listed under another stream: "<old
+    # ref>-><new ref>" and when. A later sync (the next night) that finds the
+    # same is the second strike that repoints the .strm; any complete sync that
+    # doesn't clears it. One bad provider answer never moves a file.
+    renumbered_to = Column(String, nullable=True)
+    renumbered_since = Column(DateTime, nullable=True)
+
     # "Keep this in the catalog but stop writing/repairing .strm files for it."
     # For titles the user has deliberately switched to downloaded copies — the
     # sync would otherwise regenerate the .strm every night and, in a merged
