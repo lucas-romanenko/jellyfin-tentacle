@@ -414,7 +414,14 @@ var Details = {
             history.pushState({ moonfinDetails: true, id: itemId, type: itemType || null }, '');
         }
 
+        // Only the newest title opened may draw. On a slow server the one clicked
+        // before it, or one already closed, can answer last: it was drawn over
+        // the title on screen, and Play then played it.
+        var load = this._load = (this._load || 0) + 1;
+        var stale = function() { return load !== self._load; };
+
         this.fetchItem(api, itemId).then(function(item) {
+            if (stale()) return;
             self.currentItem = item;
 
             if (self.ROUTE_TYPES.indexOf(item.Type) === -1) {
@@ -427,6 +434,7 @@ var Details = {
             if (item.Type === 'Person') {
                 var personItemsPromise = self.fetchPersonItems(api, itemId).catch(function() { return []; });
                 return personItemsPromise.then(function(personItems) {
+                    if (stale()) return;
                     self.renderPersonDetails(item, personItems);
 
                     setTimeout(function() {
@@ -442,6 +450,7 @@ var Details = {
             var episodesPromise = (item.Type === 'Episode' && item.SeasonId) ? self.fetchEpisodes(api, item.SeriesId, item.SeasonId).catch(function() { return []; }) : ((item.Type === 'Season' && item.SeriesId) ? self.fetchEpisodes(api, item.SeriesId, item.Id).catch(function() { return []; }) : Promise.resolve([]));
 
             return Promise.all([similarPromise, castPromise, seasonsPromise, episodesPromise]).then(function(results) {
+                if (stale()) return;
                 var similar = results[0];
                 var cast = results[1];
                 var seasons = results[2];
@@ -455,7 +464,7 @@ var Details = {
                         self.fetchSpecialFeatures(api, item).catch(function() { return []; }),
                         self.fetchCollectionItems(api, item).catch(function() { return { title: '', items: [] }; })
                     ]).then(function(auxResults) {
-                        if (!self.currentItem || self.currentItem.Id !== item.Id) return;
+                        if (stale() || !self.currentItem || self.currentItem.Id !== item.Id) return;
 
                         var features = auxResults[0] || [];
                         var collections = auxResults[1] || { title: '', items: [] };
@@ -494,6 +503,7 @@ var Details = {
                 }, 100);
             });
         }).catch(function(err) {
+            if (stale()) return;
             console.error('[Moonfin] Details: Error loading item', err);
             panel.innerHTML = '<div class="moonfin-details-error"><span>Failed to load details</span><button class="moonfin-btn moonfin-focusable" onclick="Details.hide()">Close</button></div>';
         });
@@ -3823,6 +3833,7 @@ var Details = {
 
     hide: function(skipHistoryBack) {
         if (!this.isVisible) return;
+        this._load = (this._load || 0) + 1;   // closed: a title still loading must not act any more
         this.closeTrailerOverlay();
         if (this.container) this.container.classList.remove('visible');
         this.isVisible = false;
