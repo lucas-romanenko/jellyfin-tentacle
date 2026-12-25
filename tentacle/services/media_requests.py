@@ -170,6 +170,10 @@ def _join_request(db: Session, tmdb_id: int, media_type: str, user_id: Optional[
         have = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
         if have is not None and (have.source == "radarr" or have.radarr_path):
             return  # already downloaded (a VOD row can hold Radarr's file too)
+    else:
+        have = db.query(Series).filter(Series.tmdb_id == tmdb_id).first()
+        if have is not None and have.source == "sonarr":
+            return  # a Sonarr show in the library: already downloaded
     rows = {uid for (uid,) in db.query(DownloadRequest.user_id).filter(
         DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type)}
     if rows and user_id not in rows:   # someone asked, and not this person yet (no repeat history rows)
@@ -516,7 +520,9 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                 # request is under Sonarr's tmdbId when it has one, else -tvdb_id.
                 try:
                     rec = next((x for x in (sonarr.get_all_series() or []) if x.get("tvdbId") == tvdb_id), None)
-                except Exception:
+                except Exception as e:
+                    logger.info(f"[Request] tvdb:{tvdb_id}: Sonarr's series list unreadable ({e}); "
+                                f"joining a request under -tvdb_id only")
                     rec = None
                 for key in {(rec or {}).get("tmdbId") or -tvdb_id, -tvdb_id}:
                     _join_request(db, key, "series", user_id, via=via, asked_at=asked_at)

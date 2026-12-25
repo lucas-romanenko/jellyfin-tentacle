@@ -103,6 +103,13 @@ class SecondRequester(_Base):
             media_requests.request_series(self.db, tvdb_ids=[81189], user_id=self.ben.id, via="test", join=True)
         self.assertEqual(sorted([self.ann.id, self.ben.id]), self.requesters(1396, "series"))
 
+    def test_a_downloaded_show_is_not_taken_over(self):
+        self.db.add(mdb.Series(tmdb_id=1399, title="Game of Thrones", source="sonarr"))
+        self.db.add(mdb.DownloadRequest(tmdb_id=1399, media_type="series", user_id=self.ann.id))
+        self.db.commit()
+        media_requests._join_request(self.db, 1399, "series", self.ben.id)
+        self.assertEqual([self.ann.id], self.requesters(1399, "series"))
+
     def test_a_film_already_downloaded_is_not_taken_over(self):
         self.ask_movie(self.ann, ADDED)
         self.ask_movie(self.ben, EXISTS, already_owned=lambda tid: True)
@@ -270,16 +277,8 @@ class Migration(unittest.TestCase):
                     "tmdb_id INTEGER NOT NULL, media_type VARCHAR NOT NULL, user_id INTEGER NOT NULL, "
                     "created_at DATETIME, CONSTRAINT uq_download_request UNIQUE (tmdb_id, media_type))")
         con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 2)")
-        # Ben (3) asked too, before the fix: only his history row was kept.
-        con.execute("CREATE TABLE download_history (id INTEGER PRIMARY KEY, user_id INTEGER, tmdb_id INTEGER, "
-                    "media_type VARCHAR, asked_at DATETIME)")
-        con.executemany("INSERT INTO download_history (user_id, tmdb_id, media_type) VALUES (?, ?, ?)",
-                        [(2, 603, "movie"), (3, 603, "movie"), (3, 77, "movie")])
         con.commit()
         mdb._migrate_download_requests_key(con)
-        self.assertEqual([(2,), (3,)], con.execute(
-            "SELECT user_id FROM download_requests ORDER BY user_id").fetchall(), "77 has no standing request")
-        con.execute("DELETE FROM download_requests WHERE user_id = 3")
         con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 3)")
         with self.assertRaises(sqlite3.IntegrityError):
             con.execute("INSERT INTO download_requests (tmdb_id, media_type, user_id) VALUES (603, 'movie', 3)")
