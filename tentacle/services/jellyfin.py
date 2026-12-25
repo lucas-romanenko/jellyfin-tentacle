@@ -66,6 +66,29 @@ def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) 
 _scan_later = threading.local()
 
 
+def jellyfin_folder(arr_file: Optional[str], locations: List[str]) -> Optional[str]:
+    """The folder of a file Radarr reports, as Jellyfin sees it (pure). The two
+    often mount one disk under different names: /data/media/movies there,
+    /media/movies here. The library folder with the most path parts in common
+    counts; None when none has any, or two fit equally well."""
+    from services.media_files import arr_path_parts
+    parts = arr_path_parts(arr_file)[:-1]
+    found, most = set(), 0
+    for loc in locations:
+        own = arr_path_parts(loc)
+        for k in range(1, len(parts)):          # parts[:k]: the library folder in Radarr's path
+            same = 0
+            while same < min(k, len(own)) and parts[k - 1 - same] == own[-1 - same]:
+                same += 1
+            if not same or same < most:
+                continue
+            if same > most:
+                found, most = set(), same
+            sep = "\\" if "\\" in loc and "/" not in loc else "/"
+            found.add(sep.join([loc.rstrip("\\/"), *parts[k:]]))
+    return found.pop() if len(found) == 1 else None
+
+
 @contextmanager
 def library_scan_later():
     """The nightly job's Radarr and Sonarr scans don't each ask Jellyfin for a
@@ -1345,6 +1368,17 @@ class JellyfinService:
         return self._post("/Library/Media/Updated", {
             "Updates": [{"Path": p, "UpdateType": update_type} for p in paths]
         })
+
+    def notify_film_folder(self, arr_path: Optional[str]) -> bool:
+        """Tell Jellyfin the folder of a film Radarr just imported. While
+        Jellyfin scans, a new file waits: its own folder watch is off until the
+        scan ends, and the scan may have passed that folder. A path it is told
+        is read a minute later (its library monitor delay), scan or no scan.
+        False, and nothing asked, when no library fits Radarr's path."""
+        folder = jellyfin_folder(arr_path, [
+            loc for lib in self.get_libraries() if (lib.get("CollectionType") or "movies").lower() == "movies"
+            for loc in lib.get("Locations") or []])
+        return bool(folder) and self.notify_media_updated([folder])
 
     def trigger_library_scan(self, library_id: Optional[str] = None) -> bool:
         """Scan for new files — everywhere, or in one library.
