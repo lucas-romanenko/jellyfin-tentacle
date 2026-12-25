@@ -313,9 +313,8 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
     ready-to-watch notification (not for quality upgrades only: notify=False,
     unless a bad copy is being replaced). True when the series is in Jellyfin
     and its notification step ran: ready to watch (services.download_readiness)."""
-    import time
     from models.database import get_setting
-    from services.jellyfin import JellyfinService
+    from services.jellyfin import JellyfinService, wait_for_title
     try:
         if not tmdb_id:
             logger.warning(f"[Sonarr webhook] No TMDB ID for '{title}' — scan completed but cannot tag")
@@ -401,7 +400,9 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                         f"[Sonarr webhook] '{title}' not in Jellyfin yet, "
                         f"retrying in {wait}s (attempt {attempt + 1}/{max_attempts})"
                     )
-                    time.sleep(wait)
+                    jf_item = wait_for_title(jf, wait, tmdb_id, "Series", title=series_title, prefer_name=folder)
+                    if jf_item:
+                        break
                     if attempt == 1:
                         try:
                             jf.scan_library_without_cancelling()

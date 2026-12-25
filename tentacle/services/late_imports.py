@@ -11,6 +11,7 @@ lists it: then it gets its tags and goes into its playlists, as the webhook
 would have done. In memory only: after a restart, or past LOOK_MAX_SECONDS, the
 nightly sync picks it up as before.
 """
+import functools
 import logging
 import re
 import threading
@@ -18,8 +19,8 @@ import time
 
 logger = logging.getLogger(__name__)
 
-# Each look is a full Jellyfin listing, one per media type however many titles
-# wait. The limit covers a scan already running plus the one that follows it.
+# Each look is at most one full Jellyfin listing per media type, however many
+# titles wait. The limit covers a scan already running plus the one that follows it.
 LOOK_EVERY_SECONDS = 120
 LOOK_MAX_SECONDS = 3 * 3600
 
@@ -82,7 +83,7 @@ def look_once() -> int:
             wanted = {t: e for (kind, t), e in batch.items() if kind == media_type}
             if not wanted:
                 continue
-            listing = jf._fetch_all_items(jf_type, with_path=True)
+            listing = functools.cache(lambda: jf._fetch_all_items(jf_type, with_path=True))
             for tmdb_id, entry in wanted.items():
                 try:
                     finished = _finish(db, jf, listing, media_type, tmdb_id)
@@ -104,16 +105,22 @@ def look_once() -> int:
         db.close()
 
 
-def _finish(db, jf, listing: list, media_type: str, tmdb_id: int) -> bool:
+def _finish(db, jf, listing, media_type: str, tmdb_id: int) -> bool:
     """Tags and playlists for one title. True when there is nothing left to do."""
     from models.database import Movie, Series
+    from services.media_files import arr_path_parts
     from services.smartlists import add_item_to_matching_playlists
     from services.tagger import tentacle_owned_tags
     model = Movie if media_type == "movie" else Series
     row = db.query(model).filter(model.tmdb_id == tmdb_id).first()
     if row is None or (row.source or "").startswith("provider_") and row.downloaded_at is None:
         return True     # deleted again while it waited
-    item = _item_of(listing, row, media_type)
+    # Asked for by its title: while Jellyfin scans, the listing gets no answer in
+    # time, and this only looks while it scans. The listing when that finds nothing.
+    arr_path = row.radarr_path if media_type == "movie" else row.sonarr_path
+    item = jf.search_by_tmdb_id(tmdb_id, "Movie" if media_type == "movie" else "Series", title=row.title,
+                                file_name=(arr_path_parts(arr_path) or [None])[-1], quick=True)
+    item = item or _item_of(listing(), row, media_type)
     if item is None:
         return False
     # Only ever added to: the title can be two items (a VOD copy beside it).

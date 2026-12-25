@@ -45,6 +45,20 @@ PRUNE_POLL_MAX_SECONDS = 3 * 3600
 # an hour while one runs (each slow prune run coincided with one, #181).
 BUSY_LIBRARY_TASKS = ("RefreshLibrary", "RefreshGuide")
 
+# How often a webhook asks whether Jellyfin has its download by now (wait_for_title).
+TITLE_POLL_SECONDS = 3
+
+
+def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) -> Optional[dict]:
+    """Wait for a download to reach Jellyfin: found when it is there, not at
+    the end of a fixed wait. None after `seconds`."""
+    for _ in range(max(1, round(seconds / TITLE_POLL_SECONDS))):
+        time.sleep(TITLE_POLL_SECONDS)
+        found = jf.search_by_tmdb_id(tmdb_id, media_type, quick=True, **wanted)
+        if found:
+            return found
+    return None
+
 
 # The Radarr/Sonarr scans run inside library_scan_later() leave the Jellyfin
 # library scan to the job that runs them. Per thread: a webhook scan running
@@ -585,10 +599,35 @@ class JellyfinService:
         variants.add(stripped)
         return list(variants)
 
+    def _find_by_title(self, tmdb_id: int, media_type: str, title: str, name: str) -> Optional[dict]:
+        """The item with this title, TMDB id and file or folder name, asked for
+        by its title: a few hundredths of a second, where listing the library
+        takes seconds and, while Jellyfin scans, more than _get waits. None
+        says nothing: the item may go by another title there. A show counts
+        once Jellyfin has an episode of it: a playlist holds a show's
+        episodes, so one added before that stays out of it."""
+        try:
+            data = self._get("/Items", params={
+                "Recursive": "true", "IncludeItemTypes": media_type, "SearchTerm": title,
+                "Fields": "ProviderIds,Tags,Path", "Limit": 200})
+            for item in (data or {}).get("Items") or []:
+                if (item.get("ProviderIds") or {}).get("Tmdb") != str(tmdb_id) or \
+                        re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() != name.casefold():
+                    continue
+                if media_type == "Series":
+                    episodes = self._get("/Items", params={"ParentId": item["Id"], "Recursive": "true",
+                                                           "IncludeItemTypes": "Episode", "Limit": 1})
+                    if not (episodes or {}).get("Items"):
+                        return None
+                return item
+        except requests.RequestException as e:
+            logger.debug(f"[Jellyfin] search for '{title}' failed: {e}")
+        return None
+
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
                           file_name: str = None, with_path: bool = False,
-                          prefer_name: str = None) -> Optional[dict]:
+                          prefer_name: str = None, quick: bool = False) -> Optional[dict]:
         """Find a Jellyfin item by TMDB ID, with title+year fallback.
 
         Jellyfin has no server-side filter for a specific provider ID value.
@@ -602,8 +641,14 @@ class JellyfinService:
 
         prefer_name: of several items with the id, the one whose file or folder
         has this name; without one, the first.
+
+        quick: only the question by title (_find_by_title), not the listing.
         """
-        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name or prefer_name))
+        name = file_name or prefer_name
+        found = self._find_by_title(tmdb_id, media_type, title, name) if title and name else None
+        if found or quick:
+            return found
+        items = self._fetch_all_items(media_type, with_path=with_path or bool(name))
         tmdb_str = str(tmdb_id)
 
         def named(item, wanted):
