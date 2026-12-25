@@ -587,7 +587,8 @@ class JellyfinService:
 
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
-                          file_name: str = None, with_path: bool = False) -> Optional[dict]:
+                          file_name: str = None, with_path: bool = False,
+                          prefer_name: str = None) -> Optional[dict]:
         """Find a Jellyfin item by TMDB ID, with title+year fallback.
 
         Jellyfin has no server-side filter for a specific provider ID value.
@@ -598,20 +599,23 @@ class JellyfinService:
         case) matches. Right after a quality upgrade the listing can still hold
         the replaced file's item, which Jellyfin removes on its next scan, and
         a VOD copy of the same film shares its TMDB id.
+
+        prefer_name: of several items with the id, the one whose file or folder
+        has this name; without one, the first.
         """
-        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name))
+        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name or prefer_name))
         tmdb_str = str(tmdb_id)
 
+        def named(item, wanted):
+            return re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() == wanted.casefold()
+
         def same_file(item):
-            if not file_name:
-                return True
-            name = re.split(r"[\\/]", item.get("Path") or "")[-1]
-            return name.casefold() == file_name.casefold()
+            return not file_name or named(item, file_name)
 
         # Primary: match by TMDB ID
-        for item in items:
-            if item.get("ProviderIds", {}).get("Tmdb") == tmdb_str and same_file(item):
-                return item
+        same = [i for i in items if i.get("ProviderIds", {}).get("Tmdb") == tmdb_str and same_file(i)]
+        if same:
+            return next((i for i in same if prefer_name and named(i, prefer_name)), same[0])
 
         # Fallback: match by normalized title + year
         if title:
