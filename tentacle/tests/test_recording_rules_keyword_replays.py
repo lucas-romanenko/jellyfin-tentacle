@@ -128,8 +128,11 @@ class History(unittest.TestCase):
         self.booking("skipped", datetime(2026, 12, 8, 8, 0))
         self.booking("ended", datetime(2026, 12, 1, 0, 0), reason="Recorded")    # longer ago than four days
         rule = B.load_rules(self.db)[0]
+        self.booking("ended", datetime(2026, 12, 8, 2, 0), reason="Ended; Tentacle didn't see it record")
+        self.booking("preview", datetime(2026, 12, 8, 6, 0))
         self.booking("booked", datetime(2026, 12, 9, 14, 0))     # still to come: it may move
-        # not one that stopped early: its replay is the second chance
+        # not one that stopped early or wasn't seen recording (its replay is the
+        # second chance), a preview, or one still to come
         self.assertEqual([0], [r.start.hour for r in B.recorded(self.db, [rule], NOW).get(rule.id, [])])
 
     def test_a_booked_replay_is_cancelled(self):

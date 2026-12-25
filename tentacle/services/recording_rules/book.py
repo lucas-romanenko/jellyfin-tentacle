@@ -74,6 +74,9 @@ RECORDED = ("booked", "recording", "ended", "covered")
 
 
 STOPPED_EARLY = "Stopped before its end in Jellyfin"
+RECORDED_REASON = "Recorded"
+NOT_SEEN = "Ended; Tentacle didn't see it record"
+SET_THERE = "Recorded by Jellyfin (set there)"
 
 
 def recorded(db: Session, rules: list, now: datetime) -> dict:
@@ -81,8 +84,8 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
     ago, and what a keyword rule recorded then (a later showing of the same
     programme is a replay once the first has left the guide, #917). A
     keyword rule's row counts only once it has started (a booking still to
-    come may move: it is the same listing, not a replay) and not when its
-    first showing stopped early (its replay is the second chance)."""
+    come may move: it is the same listing, not a replay) and only when it
+    surely recorded."""
     mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
     if not mine:
         return {}
@@ -94,11 +97,12 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
         if not (b.state in RECORDED or (b.state == "preview" and rule.mode != "record")):
             continue
         if rule.kind == "keywords":
-            # (Whether its channel opened is known only in memory, since the
-            # last restart, so an "ended" row counts as recorded as the
-            # Recordings page says. A first showing Jellyfin dropped while
-            # Tentacle was down throughout is the one gap.)
-            if b.start > now or (b.state == "ended" and b.reason == STOPPED_EARLY):
+            # only what surely recorded: started, not a preview (its row goes
+            # once the listing leaves the guide), and an ended one seen
+            # recording (not stopped early: its replay is the second chance)
+            if b.start > now or b.state == "preview":
+                continue
+            if b.state == "ended" and b.reason not in (RECORDED_REASON, SET_THERE):
                 continue
         out.setdefault(b.rule_id, []).append(P.Recorded(
             b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
@@ -565,7 +569,7 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         before = row.state
         if row.state == "covered":
             if row.stop + post <= now:
-                row.state, row.reason = "ended", "Recorded by Jellyfin (set there)"
+                row.state, row.reason = "ended", SET_THERE
             elif _covering(timers, row.jellyfin_channel_id, row.start, set()) is None:
                 row.state, row.reason = "waiting", "The recording set in Jellyfin was cancelled"
             continue
@@ -587,7 +591,12 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
                     row.reason = "Set to record in Jellyfin"
             continue
         if row.stop + post <= now:
-            row.state, row.reason = "ended", "Recorded"
+            # Seen recording (by a scan, or its channel pulled) or not: a
+            # booking that went from booked to ended with no sign of either
+            # (Jellyfin unreachable throughout, then its timer gone) may have
+            # recorded nothing, and a keyword rule's replay of it still records.
+            seen = before == "recording" or _pulled(db, row, pre)
+            row.state, row.reason = "ended", (RECORDED_REASON if seen else NOT_SEEN)
         elif row.start - pre > now or (row.state == "booked" and not _pulled(db, row, pre) and _moved_away(row, items)):
             # (the second: a game put back in its last half hour. Its timer went
             # between two scans, nothing was recorded, and "ended" would have
