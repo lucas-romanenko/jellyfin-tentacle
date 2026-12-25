@@ -51,6 +51,7 @@ UNRELEASED_TTL = 60
 # take the whole pool, and every route failed until the read ended (#1020).
 _WANTED_WAIT = 5.0
 SEARCHING_LIMIT = 20
+UNRELEASED_LIMIT = 20   # Upcoming's first page; requests past it are always listed (#958)
 # Queue ids seen on the previous poll. When one disappears a download finished
 # (or was removed), so the wanted lists are re-read rather than showing that
 # title as "searching" again until the cache expires.
@@ -879,7 +880,7 @@ def _fetch_wanted(db: Session) -> dict:
     with _shown_lock:
         for sid in [k for k, (at, _) in _shown_ids.items() if now - at > SHOWN_IDS_KEEP]:
             _shown_ids.pop(sid, None)
-    result = {"unreleased": unreleased[:20], "searching": searching[:SEARCHING_LIMIT],
+    result = {"unreleased": unreleased[:UNRELEASED_LIMIT], "searching": searching[:SEARCHING_LIMIT],
               "_missing_ids": missing_ids,
               # Whole lists, un-enriched, for a non-admin's own titles: the
               # library-wide first 20 can hold none of theirs.
@@ -1103,6 +1104,34 @@ def get_activity(request: Request, db: Session = Depends(get_db),
                         and item["tvdb_id"] in downloading_tvdb_ids))
 
     unreleased = [u for u in unreleased if not _is_downloading(u)]
+    if "_unreleased_all" in wanted:
+        # Upcoming is the first UNRELEASED_LIMIT by date that this viewer may
+        # see, plus every later one someone they see asked for in Tentacle:
+        # the cap never hides a request (#958). Picked from the whole list,
+        # so other people's titles can't push theirs out.
+        from models.database import sees_others_downloads as _sees_others
+        if user and user.is_admin and _sees_others(user):
+            visible, asked = (lambda u: True), set(requester_ids)
+        elif user and user.is_admin:
+            visible = lambda u: requester_ids.get(req_key(u), user.id) == user.id  # noqa: E731
+            asked = user_requests
+        else:
+            visible = lambda u: req_key(u) in user_requests  # noqa: E731
+            asked = user_requests
+        pool = [u for u in wanted["_unreleased_all"] if visible(u) and not _is_downloading(u)]
+        unreleased = [dict(u) for k, u in enumerate(pool) if k < UNRELEASED_LIMIT or req_key(u) in asked]
+        # Posters: reuse the cached first page's, look up only the rest.
+        posters = {(u.get("media_type"), u.get("tmdb_id"), u.get("tvdb_id")): u.get("poster_path")
+                   for u in wanted["unreleased"]}
+        missing = []
+        for u in unreleased:
+            key = (u.get("media_type"), u.get("tmdb_id"), u.get("tvdb_id"))
+            if key in posters:
+                u.pop("radarr_poster", None); u.pop("sonarr_poster", None)
+                u["poster_path"] = posters[key]
+            else:
+                missing.append(u)
+        _enrich_posters(db, missing)
 
     # Same for searching: the moment a grab lands in the queue it is a download.
     # For a show, that episode is: the rest of its card is still being looked
@@ -1158,10 +1187,6 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # Non-admin: only show items they requested — picked from the whole
         # lists, then capped, so an admin's backlog can't push them out.
         downloads = [d for d in downloads if req_key(d) in user_requests]
-        if "_unreleased_all" in wanted:
-            unreleased = [dict(u) for u in wanted["_unreleased_all"]
-                          if req_key(u) in user_requests and not _is_downloading(u)][:20]
-            _enrich_posters(db, unreleased)
         if "_searching_all" in wanted:
             searching = [s for s in (_still_searching(dict(x)) for x in wanted["_searching_all"]
                                      if req_key(x) in user_requests) if s is not None]
