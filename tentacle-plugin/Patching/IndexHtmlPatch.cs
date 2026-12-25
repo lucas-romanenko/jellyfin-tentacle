@@ -98,8 +98,8 @@ public static class IndexHtmlPatch
 
     // Any stylesheet link or script tag this plugin injects (the tags built in PatchIndexHtml).
     private static readonly System.Text.RegularExpressions.Regex InjectedTag = new(
-        "<link rel=\"stylesheet\" href=\"/Tentacle/[a-z]+\\.css\\?v=[^\"]*\" />"
-        + "|<script src=\"/Tentacle/[a-z]+\\.js\\?v=[^\"]*\" defer></script>",
+        "<link rel=\"stylesheet\" href=\"(?:\\.\\.)?/Tentacle/[a-z]+\\.css\\?v=[^\"]*\" />"
+        + "|<script src=\"(?:\\.\\.)?/Tentacle/[a-z]+\\.js\\?v=[^\"]*\" defer></script>",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
@@ -150,33 +150,34 @@ public static class IndexHtmlPatch
             }
 
             var cacheBust = CacheBust;
-            var cssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/home.css?v={cacheBust}\" />";
-            var jsTag = $"<script src=\"/Tentacle/home.js?v={cacheBust}\" defer></script>";
-            var discoverCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/discover.css?v={cacheBust}\" />";
-            var discoverJsTag = $"<script src=\"/Tentacle/discover.js?v={cacheBust}\" defer></script>";
-            var detailsCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/details.css?v={cacheBust}\" />";
-            var detailsJsTag = $"<script src=\"/Tentacle/details.js?v={cacheBust}\" defer></script>";
-            var mdblistCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/mdblist.css?v={cacheBust}\" />";
-            var mdblistJsTag = $"<script src=\"/Tentacle/mdblist.js?v={cacheBust}\" defer></script>";
-            var tmdbJsTag = $"<script src=\"/Tentacle/tmdb.js?v={cacheBust}\" defer></script>";
-            var navbarCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/navbar.css?v={cacheBust}\" />";
-            var navbarJsTag = $"<script src=\"/Tentacle/navbar.js?v={cacheBust}\" defer></script>";
-            var mediabarCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/mediabar.css?v={cacheBust}\" />";
-            var mediabarJsTag = $"<script src=\"/Tentacle/mediabar.js?v={cacheBust}\" defer></script>";
-            var searchCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/search.css?v={cacheBust}\" />";
-            var searchJsTag = $"<script src=\"/Tentacle/search.js?v={cacheBust}\" defer></script>";
-            var livetvCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/livetv.css?v={cacheBust}\" />";
-            var livetvJsTag = $"<script src=\"/Tentacle/livetv.js?v={cacheBust}\" defer></script>";
-            var recordingsCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/recordings.css?v={cacheBust}\" />";
-            var recordingsJsTag = $"<script src=\"/Tentacle/recordings.js?v={cacheBust}\" defer></script>";
-            var favoritesCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/favorites.css?v={cacheBust}\" />";
-            var favoritesJsTag = $"<script src=\"/Tentacle/favorites.js?v={cacheBust}\" defer></script>";
-            var notifCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/notifications.css?v={cacheBust}\" />";
-            var notifJsTag = $"<script src=\"/Tentacle/notifications.js?v={cacheBust}\" defer></script>";
-            var loginCssTag = $"<link rel=\"stylesheet\" href=\"/Tentacle/login.css?v={cacheBust}\" />";
-            var loginJsTag = $"<script src=\"/Tentacle/login.js?v={cacheBust}\" defer></script>";
-            var playJsTag = $"<script src=\"/Tentacle/play.js?v={cacheBust}\" defer></script>";
-            var subsJsTag = $"<script src=\"/Tentacle/subs.js?v={cacheBust}\" defer></script>";
+            // Relative to the page (<base url>/web/), so they also load when Jellyfin has a Base URL.
+            var cssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/home.css?v={cacheBust}\" />";
+            var jsTag = $"<script src=\"../Tentacle/home.js?v={cacheBust}\" defer></script>";
+            var discoverCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/discover.css?v={cacheBust}\" />";
+            var discoverJsTag = $"<script src=\"../Tentacle/discover.js?v={cacheBust}\" defer></script>";
+            var detailsCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/details.css?v={cacheBust}\" />";
+            var detailsJsTag = $"<script src=\"../Tentacle/details.js?v={cacheBust}\" defer></script>";
+            var mdblistCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/mdblist.css?v={cacheBust}\" />";
+            var mdblistJsTag = $"<script src=\"../Tentacle/mdblist.js?v={cacheBust}\" defer></script>";
+            var tmdbJsTag = $"<script src=\"../Tentacle/tmdb.js?v={cacheBust}\" defer></script>";
+            var navbarCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/navbar.css?v={cacheBust}\" />";
+            var navbarJsTag = $"<script src=\"../Tentacle/navbar.js?v={cacheBust}\" defer></script>";
+            var mediabarCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/mediabar.css?v={cacheBust}\" />";
+            var mediabarJsTag = $"<script src=\"../Tentacle/mediabar.js?v={cacheBust}\" defer></script>";
+            var searchCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/search.css?v={cacheBust}\" />";
+            var searchJsTag = $"<script src=\"../Tentacle/search.js?v={cacheBust}\" defer></script>";
+            var livetvCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/livetv.css?v={cacheBust}\" />";
+            var livetvJsTag = $"<script src=\"../Tentacle/livetv.js?v={cacheBust}\" defer></script>";
+            var recordingsCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/recordings.css?v={cacheBust}\" />";
+            var recordingsJsTag = $"<script src=\"../Tentacle/recordings.js?v={cacheBust}\" defer></script>";
+            var favoritesCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/favorites.css?v={cacheBust}\" />";
+            var favoritesJsTag = $"<script src=\"../Tentacle/favorites.js?v={cacheBust}\" defer></script>";
+            var notifCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/notifications.css?v={cacheBust}\" />";
+            var notifJsTag = $"<script src=\"../Tentacle/notifications.js?v={cacheBust}\" defer></script>";
+            var loginCssTag = $"<link rel=\"stylesheet\" href=\"../Tentacle/login.css?v={cacheBust}\" />";
+            var loginJsTag = $"<script src=\"../Tentacle/login.js?v={cacheBust}\" defer></script>";
+            var playJsTag = $"<script src=\"../Tentacle/play.js?v={cacheBust}\" defer></script>";
+            var subsJsTag = $"<script src=\"../Tentacle/subs.js?v={cacheBust}\" defer></script>";
 
             content = content
                 .Replace("</head>", $"{cssTag}{discoverCssTag}{detailsCssTag}{mdblistCssTag}{navbarCssTag}{mediabarCssTag}{searchCssTag}{livetvCssTag}{recordingsCssTag}{favoritesCssTag}{notifCssTag}{loginCssTag}</head>")
