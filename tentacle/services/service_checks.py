@@ -14,6 +14,7 @@ from typing import Optional
 import requests
 
 from models.database import get_setting
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ def jellyfin_libraries(db) -> list:
     url, key = _jellyfin(db)
     if not url or not key:
         raise RuntimeError("Jellyfin isn't connected (Settings → Connections).")
-    r = requests.get(f"{url}/Library/VirtualFolders", headers={"X-Emby-Token": key}, timeout=TIMEOUT)
+    r = requests.get(f"{url}/Library/VirtualFolders", headers=jf_headers(key), timeout=TIMEOUT)
     r.raise_for_status()
     return [{"id": f.get("ItemId"), "name": f.get("Name"), "collection_type": f.get("CollectionType"),
              "locations": f.get("Locations") or []} for f in r.json()]
@@ -338,7 +339,7 @@ def create_jellyfin_music_library(db, name: str, path: str) -> dict:
     r = requests.post(f"{url}/Library/VirtualFolders",
                       params={"name": name, "collectionType": "music", "refreshLibrary": "true"},
                       json={"LibraryOptions": {"PathInfos": [{"Path": path}]}},
-                      headers={"X-Emby-Token": key}, timeout=TIMEOUT)
+                      headers=jf_headers(key), timeout=TIMEOUT)
     if r.status_code >= 400:
         raise RuntimeError(f"Jellyfin refused it (HTTP {r.status_code}): {r.text[:200]}")
     created = next((lib for lib in jellyfin_libraries(db) if lib["name"] == name), None)

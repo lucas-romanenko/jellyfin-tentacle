@@ -22,6 +22,7 @@ from services.tagger import refresh_recently_added_tags
 from routers.auth import require_admin
 import time
 import requests as _requests
+from services.jellyfin_auth import jf_headers
 
 # Jellyfin health check cache (avoid hitting /System/Info on every 30s dashboard refresh)
 _jf_health_cache = {"ok": None, "checked_at": 0}
@@ -632,7 +633,7 @@ def get_dashboard(db: Session = Depends(get_db)):
             try:
                 r = _requests.get(
                     f"{jf_url.rstrip('/')}/System/Info",
-                    headers={"X-Emby-Token": jf_key},
+                    headers=jf_headers(jf_key),
                     timeout=5,
                 )
                 jf_connected = r.ok

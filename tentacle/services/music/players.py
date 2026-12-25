@@ -12,6 +12,7 @@ from typing import Optional
 import requests
 
 from models.database import get_setting
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,7 @@ class JellyfinPlayer(Player):
         self.library_id = get_setting(db, "jellyfin_music_library_id")
 
     def _get(self, path, params=None):
-        r = requests.get(f"{self.url}{path}", params=params, headers={"X-Emby-Token": self.key}, timeout=TIMEOUT)
+        r = requests.get(f"{self.url}{path}", params=params, headers=jf_headers(self.key), timeout=TIMEOUT)
         r.raise_for_status()
         return r.json()
 
@@ -163,13 +164,13 @@ class JellyfinPlayer(Player):
         except (requests.RequestException, ValueError):
             empty = False
         if empty:
-            r = requests.post(f"{self.url}/Library/Refresh", headers={"X-Emby-Token": self.key}, timeout=TIMEOUT)
+            r = requests.post(f"{self.url}/Library/Refresh", headers=jf_headers(self.key), timeout=TIMEOUT)
             r.raise_for_status()
             logger.info("[Jellyfin] Music library is empty in Jellyfin: full library scan started")
             return
         # Refresh defaults both modes to None: new tracks would be created
         # from file names without reading their tags, and marked refreshed.
-        r = requests.post(f"{self.url}/Items/{self.library_id}/Refresh", headers={"X-Emby-Token": self.key},
+        r = requests.post(f"{self.url}/Items/{self.library_id}/Refresh", headers=jf_headers(self.key),
                           params={"Recursive": "true", "MetadataRefreshMode": "Default",
                                   "ImageRefreshMode": "Default", "ReplaceAllMetadata": "false",
                                   "ReplaceAllImages": "false"}, timeout=TIMEOUT)
@@ -213,7 +214,7 @@ class JellyfinPlayer(Player):
             raise RuntimeError("Jellyfin doesn't list this artist yet.")
         # Jellyfin takes the image base64-encoded in the body.
         r = requests.post(f"{self.url}/Items/{artist['Id']}/Images/Primary", data=base64.b64encode(data),
-                          headers={"X-Emby-Token": self.key, "Content-Type": _image_type(data)}, timeout=TIMEOUT)
+                          headers={**jf_headers(self.key), "Content-Type": _image_type(data)}, timeout=TIMEOUT)
         if r.status_code >= 400:
             raise RuntimeError(f"Jellyfin refused the picture (HTTP {r.status_code}).")
 

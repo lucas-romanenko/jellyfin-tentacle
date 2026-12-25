@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from models.database import (RecordingBooking, RecordingRule, RecordingRuleChannel, RecordingRuleTerm,
                              TentacleUser, get_db, get_setting)
 from routers.auth import get_user_from_request, require_admin, require_internal_or_admin
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -639,7 +640,7 @@ def _cancel_confirmed(db: Session, timer_id: str) -> bool:
     if not url or not key:
         return False
     try:
-        r = requests.get(f"{url}/Tentacle/TimerCancelled/{timer_id}", headers={"X-Emby-Token": key}, timeout=5)
+        r = requests.get(f"{url}/Tentacle/TimerCancelled/{timer_id}", headers=jf_headers(key), timeout=5)
         return r.status_code == 200
     except requests.RequestException:
         return False

@@ -41,7 +41,7 @@ class FakeJellyfin:
             def do_POST(self):
                 url = urlparse(self.path)
                 query = {k: v[0] for k, v in parse_qs(url.query).items()}
-                token = self.headers.get("X-Emby-Token")
+                token = (self.headers.get("Authorization") or "").removeprefix('MediaBrowser Token="').removesuffix('"') or None
                 status = 404
                 m = PLUGIN_MOVE.match(url.path)
                 if m and fake.plugin_status is not None:

@@ -60,6 +60,7 @@ from models.database import (
 from routers.auth import get_user_from_request, require_admin, require_internal_or_admin
 from services.ssrf import LookupFailed, check_url, is_safe_url, lan_origin_guard, refusal_text
 from urllib.parse import urljoin, urlsplit
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -1859,7 +1860,7 @@ def _jellyfin_timers(url: str, key: str):
     log for a bad key -- this runs every few seconds while live TV plays;
     failures are reported once per streak by _recording_lookup_done."""
     import requests
-    with requests.get(f"{url.rstrip('/')}/LiveTv/Timers", headers={"X-Emby-Token": key},
+    with requests.get(f"{url.rstrip('/')}/LiveTv/Timers", headers=jf_headers(key),
                       timeout=(3.0, 5.0)) as r:
         if r.status_code != 200:
             raise RuntimeError(f"Jellyfin answered HTTP {r.status_code} for /LiveTv/Timers"
@@ -1986,7 +1987,7 @@ def _tell_stopped_for_recording(channel_id: int) -> int:
         return 0
     finally:
         db.close()
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     told = 0
     try:
         r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960}, headers=headers, timeout=5)
@@ -5075,7 +5076,7 @@ def start_jellyfin_guide_refresh(db: Session) -> None:
     if not (jf_url and jf_key):
         return
     try:
-        headers = {"X-Emby-Token": jf_key}
+        headers = jf_headers(jf_key)
         tasks = req.get(f"{jf_url}/ScheduledTasks", headers=headers, timeout=10).json()
         guide_task = next((t for t in tasks if t.get("Key") == "RefreshGuide"), None)
         if guide_task:
@@ -5476,7 +5477,7 @@ def refresh_jellyfin_guide(db: Session = Depends(get_db)):
         raise HTTPException(400, "Jellyfin URL or API key not configured")
 
     import requests as req
-    headers = {"X-Emby-Token": jf_key, "Content-Type": "application/json"}
+    headers = {**jf_headers(jf_key), "Content-Type": "application/json"}
 
     # Pre-check: are there enabled channels missing EPG data?
     # If so, trigger a quick EPG sync first so new channels get guide data

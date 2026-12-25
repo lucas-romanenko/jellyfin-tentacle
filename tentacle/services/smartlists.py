@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from models.database import get_setting, TagRule, TentacleUser, DownloadRequest, Movie, Series
 from services.tagger import downloads_tag
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -337,7 +338,7 @@ def _seen_by_another_jellyfin_user(playlist_id: str, user_id: str, jellyfin_url:
     config of theirs is there to exclude it).
     """
     base = jellyfin_url.rstrip("/")
-    headers = {"X-Emby-Token": jellyfin_key}
+    headers = jf_headers(jellyfin_key)
     me = (user_id or "").replace("-", "").lower()
     try:
         r = requests.get(f"{base}/Users", headers=headers, timeout=10)
@@ -395,7 +396,7 @@ def _find_jellyfin_playlist(name: str, user_id: str, jellyfin_url: str, jellyfin
     try:
         r = requests.get(
             f"{jellyfin_url.rstrip('/')}/Users/{user_id}/Items",
-            headers={"X-Emby-Token": jellyfin_key},
+            headers=jf_headers(jellyfin_key),
             params={
                 "IncludeItemTypes": "Playlist",
                 "Recursive": "true",
@@ -459,7 +460,7 @@ def _create_jellyfin_playlist(name: str, user_id: str, jellyfin_url: str, jellyf
         r = requests.post(
             f"{jellyfin_url.rstrip('/')}/Playlists",
             headers={
-                "X-Emby-Token": jellyfin_key,
+                **jf_headers(jellyfin_key),
                 "Content-Type": "application/json",
             },
             json={
@@ -1598,7 +1599,7 @@ def _notify_jellyfin_plugin(db: Session, user: TentacleUser = None) -> dict:
     try:
         r = requests.post(
             f"{jellyfin_url.rstrip('/')}/Tentacle/Refresh",
-            headers={"X-Emby-Token": jellyfin_key},
+            headers=jf_headers(jellyfin_key),
             params=params,
             timeout=5,
         )

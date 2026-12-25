@@ -2439,7 +2439,7 @@ var Details = {
                 break;
 
             case 'download':
-                var downloadUrl = serverUrl + '/Items/' + item.Id + '/Download?api_key=' + api.accessToken();
+                var downloadUrl = serverUrl + '/Items/' + item.Id + '/Download?ApiKey=' + encodeURIComponent(api.accessToken());
                 // In Jellyfin's phone apps a link to a file opens in the page itself
                 // (a black page with no way back): hand it to the app's own download
                 // queue, as Jellyfin web's Download does (#877).

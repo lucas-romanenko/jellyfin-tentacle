@@ -303,7 +303,7 @@ class DirectProviderLinks(unittest.TestCase):
 
 class _FakeJellyfin:
     url = "http://jf.test"
-    headers = {"X-Emby-Token": "k"}
+    headers = {"Authorization": 'MediaBrowser Token="k"'}
 
     def __init__(self, policy=None, items=None):
         self.policy = {"EnableContentDownloading": True} if policy is None else policy
@@ -494,7 +494,7 @@ class TheVideoIsJellyfinsDownload(unittest.TestCase):
         method, url, sent = self.sent[0]
         self.assertEqual(f"http://jf.test/Items/{ITEM}/Download", url)
         self.assertEqual("bytes=4-", sent["range"])
-        self.assertEqual("k" * 32, sent["X-Emby-Token"])
+        self.assertEqual(f'MediaBrowser Token="{"k" * 32}"', sent["Authorization"])
 
     def test_a_strm_text_is_refused_in_words(self):
         from fastapi import HTTPException

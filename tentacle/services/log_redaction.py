@@ -33,6 +33,9 @@ _XTREAM_SHORT_PATH = re.compile(
 # A login in the URL itself: http://user:pass@host (a proxy, for example).
 _URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@\"']+:)[^/\s@\"']+@", re.IGNORECASE)
 
+# The Authorization header Tentacle sends Jellyfin: MediaBrowser Token="<token>" (#1013).
+_QUOTED_TOKEN = re.compile(r'(\bToken=")[^"]*"', re.IGNORECASE)
+
 _MARK = "_tentacle_redacting"
 
 
@@ -42,6 +45,7 @@ def redact(text: str) -> str:
     text = _XTREAM_PATH.sub(r"\1***/***/", text)
     text = _XTREAM_SHORT_PATH.sub(r"\1***/***/\2", text)
     text = _URL_USERINFO.sub(r"\1***@", text)
+    text = _QUOTED_TOKEN.sub(r'\1***"', text)
     return _SECRET_PARAM.sub(r"\1***", text)
 
 

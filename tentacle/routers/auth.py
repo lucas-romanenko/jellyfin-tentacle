@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 import requests
+from services.jellyfin_auth import jf_headers
 
 from models.database import (
     get_db, TentacleUser, get_setting, set_setting,
@@ -209,7 +210,7 @@ def _refresh_from_jellyfin(db: Session, user: TentacleUser) -> bool:
         return True
     try:
         r = requests.get(f"{jf_url.rstrip('/')}/Users/{user.jellyfin_user_id}",
-                         headers={"X-Emby-Token": jf_key}, timeout=5)
+                         headers=jf_headers(jf_key), timeout=5)
     except requests.RequestException as e:
         logger.warning(f"Could not re-check {user.display_name} with Jellyfin: {e}")
         return True
@@ -313,7 +314,7 @@ def _resolve_token_user(db: Session, api_key: str) -> Optional[str]:
     try:
         r = requests.get(
             f"{jf_url.rstrip('/')}/Users/Me",
-            headers={"X-Emby-Token": api_key},
+            headers=jf_headers(api_key),
             timeout=10,
         )
         if r.status_code != 200:
@@ -760,7 +761,7 @@ def get_managed_users(admin: TentacleUser = Depends(require_admin), db: Session 
     try:
         r = requests.get(
             f"{jf_url.rstrip('/')}/Users",
-            headers={"X-Emby-Token": jf_key},
+            headers=jf_headers(jf_key),
             timeout=10,
         )
         if r.status_code == 401:
@@ -817,7 +818,7 @@ def set_user_admin(body: SetAdminRequest, admin: TentacleUser = Depends(require_
         # Fetch current user policy from Jellyfin
         r = requests.get(
             f"{jf_url.rstrip('/')}/Users/{body.jellyfin_user_id}",
-            headers={"X-Emby-Token": jf_key},
+            headers=jf_headers(jf_key),
             timeout=10,
         )
         r.raise_for_status()
@@ -829,7 +830,7 @@ def set_user_admin(body: SetAdminRequest, admin: TentacleUser = Depends(require_
         # Update policy in Jellyfin
         pr = requests.post(
             f"{jf_url.rstrip('/')}/Users/{body.jellyfin_user_id}/Policy",
-            headers={"X-Emby-Token": jf_key, "Content-Type": "application/json"},
+            headers={**jf_headers(jf_key), "Content-Type": "application/json"},
             json=policy,
             timeout=10,
         )

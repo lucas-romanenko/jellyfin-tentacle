@@ -226,7 +226,7 @@ class APhoneCopyMadeForReal(unittest.TestCase):
                                           "-show_format", src], capture_output=True, check=True).stdout)
         p = C.plan(info, frozenset(), phone=True)
         args = C.ffmpeg_args(p, src, "t", out, "x264")
-        args = [a for a in args if a not in ("-headers", "X-Emby-Token: t\r\n")]
+        args = [a for a in args if a not in ("-headers", 'Authorization: MediaBrowser Token="t"\r\n')]
         for flag in ("-reconnect", "-reconnect_streamed", "-reconnect_on_network_error", "-reconnect_delay_max"):
             i = args.index(flag)
             del args[i:i + 2]
