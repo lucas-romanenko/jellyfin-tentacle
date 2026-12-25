@@ -770,6 +770,11 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   kills one with no progress for `STALL_S` (5 min) while nobody watches or
   records, and `_ffmpeg_until_made` starts it again from the start, at most
   3 times, then says it couldn't get it ready.
+- **Half a film**: ffmpeg ends without an error when its source breaks for
+  good, so `_ends_short` compares how far it got with the title's length (30 s
+  or 2%); a short one is started again like a stuck one, and kept only when
+  it ends at the same place twice. An MKV is read with `-fflags +ignidx`, not
+  `-seekable 0`: that made ffmpeg get the start of the file after a break.
 - **Background Fetch** (Chrome): only a page may start one (a service
   worker gets "not allowed in service worker environments"), so a push
   marks the record `waiting` and shows the message; the page started from
