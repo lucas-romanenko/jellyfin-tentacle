@@ -713,6 +713,15 @@ def _range_start(range_header: Optional[str]) -> int:
     return _range_bounds(range_header)[0]
 
 
+def _made_progress(since_open: int, seconds: float) -> bool:
+    """Whether a connection that ended had served the player, so the next drop
+    starts a new budget of attempts. One that sent nothing never does: it is
+    given up by the read timeout, which is itself as long as "it lasted", and
+    a provider that accepts and then says nothing was asked for ever, its
+    connection slot held for as long as the player waited."""
+    return since_open >= PROGRESS_RESET_BYTES or (since_open > 0 and seconds >= 30.0)
+
+
 # A page is never the film: a real file sent with a wrong type is still big.
 _PAGE_MAX_BYTES = 1 << 20
 
@@ -1338,7 +1347,7 @@ async def vod_stream(kind: str, token_file: str, request: Request, db: Session =
                 reader.resp = None
                 if pb.upstream is resp:
                     pb.upstream = None
-                if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+                if _made_progress(since_open, loop.time() - opened_at):
                     attempts = 0                # a connection that lasted or delivered resets the budget
                 if attempts >= RECONNECT_ATTEMPTS:
                     logger.error(f"[VOD] {owner}: stream lost after {sent} bytes, giving up: {reason}")
@@ -1755,7 +1764,7 @@ async def _download_body(dl: _Download, client, url, guard, headers, start, end,
                 continue                            # pre-empted: wait for a slot (top of the loop)
             if end is not None and start + sent > end:
                 return
-            if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+            if _made_progress(since_open, loop.time() - opened_at):
                 attempts = 0
             if attempts >= RECONNECT_ATTEMPTS:
                 logger.error(f"[VOD] {dl.owner}: download lost after {sent} bytes, giving up: {reason}")
