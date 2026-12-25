@@ -190,5 +190,56 @@ class TestRatingsPages(_ListCase):
         self.assertIn("watchlists", cm.exception.detail)
 
 
+class TestProfileAddresses(unittest.TestCase):
+    """IMDb's newer profile addresses (/user/p.<id>/watchlist) name the user by
+    a profile id; GraphQL's userProfile turns it into the ur… id the
+    watchlist query takes. Before, the address was "not an IMDb address"
+    and the list never refreshed."""
+    URL = "https://www.imdb.com/user/p.nsshhx4p6w4oqcv736ave4eyby/watchlist/"
+
+    def test_parsed_as_a_watchlist(self):
+        from routers import lists
+        got = lists._parse_imdb_url(self.URL)
+        self.assertEqual((got["type"], got["id"], got["page"]),
+                         ("user", "p.nsshhx4p6w4oqcv736ave4eyby", "watchlist"))
+
+    def test_read_through_the_resolved_user_id(self):
+        from routers import lists
+        bodies = []
+
+        def post(*a, **k):
+            q = k["json"]["query"]
+            bodies.append(q)
+            if "userProfile" in q:
+                return _Resp(200, {"data": {"userProfile": {"userId": "ur62440355"}}})
+            return _Resp(200, _watchlist_page([("tt0000101", "Movie One", "movie"),
+                                               ("tt0000201", "Show One", "tvSeries")]))
+
+        with mock.patch.object(lists.requests, "post", side_effect=post), \
+             mock.patch.object(lists.requests, "get", return_value=_Resp(503, None)):
+            got = lists.fetch_imdb_rss(self.URL)
+        self.assertEqual(len(got), 2)
+        self.assertFalse(got.partial)
+        self.assertIn('"p.nsshhx4p6w4oqcv736ave4eyby"', bodies[0])
+        self.assertIn('"ur62440355"', bodies[1])
+
+    def test_an_unknown_profile_says_so(self):
+        from routers import lists
+        gone = _Resp(200, {"errors": [{"message": "profileId could not be resolved",
+                                       "path": ["userProfile"],
+                                       "extensions": {"code": "BAD_USER_INPUT"}}],
+                           "data": {"userProfile": None}})
+        with mock.patch.object(lists.requests, "post", return_value=gone), \
+             mock.patch.object(lists.requests, "get") as get:
+            got = lists.fetch_imdb_rss(self.URL)
+        get.assert_not_called()
+        self.assertEqual(len(got), 0)
+        self.assertIn("could not find", got.note)
+
+    def test_adding_one_is_accepted(self):
+        from routers import lists
+        self.assertNotEqual(lists._parse_imdb_url(self.URL)["type"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()
