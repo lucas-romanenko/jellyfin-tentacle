@@ -24,6 +24,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
+from test_late_imports import no_thread
 from tmp_dirs import temp_dir
 
 TMDB = 333058
@@ -152,6 +153,9 @@ class SonarrWebhookEndToEnd(unittest.TestCase):
         self.r = download_readiness
         self.r.reset()
         self.addCleanup(self.r.reset)
+        # Not found in Jellyfin queues the title for late imports: keep its
+        # worker thread from starting and outliving this test.
+        no_thread(self)
         self.maker = _maker(self)
         db = self.maker()
         from models.database import Series
