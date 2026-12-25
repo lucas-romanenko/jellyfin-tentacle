@@ -331,9 +331,10 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   guard above holds (#800, user data, tombstone); Deletion Log reason
   `duplicates-rule`, `Duplicate.resolved_by = "rule"` + `resolved_why`.
   Stream first never contacts a provider: "plays" = not known-bad, provider
-  state ok, .strm on disk; no .strm (a film Radarr had first, which sync
-  never writes) = skip, never Keep Downloaded, whose tombstone would keep
-  the stream out for good (#911). More changes than `duplicates_rule_cap` (10) in
+  state ok, .strm on disk; a film Radarr had first (Radarr's row, no .strm:
+  sync never writes one) = skip, never Keep Downloaded, whose tombstone
+  would keep the stream out for good (#911); rule resolutions made that way
+  before go back to pending (every run except in download first). More changes than `duplicates_rule_cap` (10) in
   one run: nothing changes, summary state "held" until POST
   `/rule/run {confirm: n}` with n >= the changes. Summary JSON in
   `duplicates_rule_last`. Prefer-download list = `prefer_download` on

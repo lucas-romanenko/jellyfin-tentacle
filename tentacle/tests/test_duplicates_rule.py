@@ -317,6 +317,29 @@ class StreamFirst(_Base):
         self.assertIsNone(self.dup(1).resolved_by)
         self.assertEqual("keep_radarr", self.dup(2).resolution)
 
+    def test_the_clean_up_waits_on_the_page_while_the_rule_is_off_but_not_in_download_first(self):
+        self.downloaded_first(1, "Heat")
+        heat = self.dup(1)
+        heat.resolution, heat.resolved_by = "keep_radarr", "rule"
+        heat.resolved_why = "duplicates rule: no stream copy on disk"
+        self.db.commit()
+        self.set("duplicates_rule", "download")
+        self.run_rule()
+        self.assertEqual("keep_radarr", self.dup(1).resolution)
+        self.assertEqual(0, self.db.query(DeletionLog).count())
+        self.set("duplicates_rule", "off")
+        self.assertEqual({"state": "off"}, self.run_rule())
+        self.assertEqual("pending", self.dup(1).resolution)
+
+    def test_a_provider_film_whose_strm_is_gone_is_still_kept_as_a_download(self):
+        """A Keep Downloaded cut short after deleting the .strm (#332) is
+        finished as before: the row is still the provider's."""
+        strm, mkv = self.film(1, "Heat")
+        strm.unlink()
+        self.played = {"heat.mkv"}
+        d = self.decision(self.run_rule(), 1)
+        self.assertEqual(("keep_download", "no stream copy on disk"), (d["action"], d["why"]))
+
     def test_prefer_download_keeps_the_download(self):
         from routers import duplicates
         strm, mkv = self.film(1, "Heat")
