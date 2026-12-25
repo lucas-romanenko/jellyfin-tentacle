@@ -83,6 +83,7 @@ class Event:
     chosen: Optional[int] = 0            # index into options, None = nothing can be recorded
     state: str = "record"                # record | replay | waiting
     reason: str = ""
+    outranked: bool = False              # waiting for a higher-priority rule's recording
 
     @property
     def best(self) -> Option:
@@ -387,6 +388,7 @@ class Window:
     start: datetime
     stop: datetime
     title: str
+    priority: Optional[int] = None      # the rule's, for a rule's recording (None: set elsewhere)
 
 
 def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str) -> list:
@@ -423,7 +425,7 @@ def fit(plans: list, held: list, limit_of) -> list:
             continue   # a skipped replay, or decided with its first showing below
         choice = _first_fitting(e, windows, limit_of)
         if choice is not None:
-            e.chosen = choice
+            e.chosen, e.outranked = choice, False
             windows.append(_window(e, e.options[choice]))
             if e.state == "waiting":
                 e.state = "record"
@@ -431,6 +433,9 @@ def fit(plans: list, held: list, limit_of) -> list:
         busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key)
         e.chosen, e.state = None, "waiting"
         e.reason = _busy_reason(limit_of(e.best.airing.provider_id), busy)
+        # a better rule's game has the connection: a timer this rule set
+        # earlier gives way (book._apply), or the first to start would win
+        e.outranked = any(w.priority is not None and w.priority > e.rule.priority for w in busy)
         # its later showing, when there is one
         for r in replays.get(id(e.best), ()):
             if r.rule is not e.rule:
@@ -452,7 +457,7 @@ def _padded(e: Event, o: Option) -> tuple:
 
 def _window(e: Event, o: Option) -> Window:
     s, t = _padded(e, o)
-    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title)
+    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority)
 
 
 def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:
