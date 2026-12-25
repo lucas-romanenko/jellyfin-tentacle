@@ -749,15 +749,33 @@ def _import_dates(sonarr: "SonarrService", url: str, now: datetime) -> Optional[
         return None
 
 
-def scan_sonarr_library(db: Session) -> dict:
+def scan_sonarr_library(db: Session, follow_up=None) -> dict:
     """
     Scan Sonarr library and:
     1. Record downloaded series in Tentacle DB with full TMDB metadata
     2. Write NFO files with tags for Jellyfin to read
     3. Detect duplicates with VOD content
+    4. Check every series' tags in Jellyfin
+
+    follow_up() runs before step 4 when the scan found no new series: that
+    check lists the whole library (seconds, or up to its timeouts while Jellyfin
+    is busy), and the episode the scan is for needs nothing from it. A new series does: the
+    Jellyfin library scan that finds it is asked for at the end of step 4 (#819).
     """
     with _scan_lock:
-        return _scan_sonarr_library(db)
+        stats = _scan_sonarr_library(db)
+    if "error" in stats:
+        return stats
+    if follow_up and not stats["new"]:
+        follow_up()
+    with _scan_lock:
+        _push_series_tags(db, stats)
+    logger.info(
+        f"Sonarr scan complete: {stats['new']} new, {stats['updated']} updated, "
+        f"{stats['enriched']} enriched from TMDB, "
+        f"{stats['nfo_written']} NFOs written, {stats['duplicates']} duplicates found"
+    )
+    return stats
 
 
 def _scan_sonarr_library(db: Session) -> dict:
@@ -1247,8 +1265,11 @@ def _scan_sonarr_library(db: Session) -> dict:
     except Exception as e:
         db.rollback()
         logger.error(f"Sonarr scan: putting shows into one series failed: {e}")
+    return stats
 
-    # Push tags to Jellyfin, then trigger a library scan so it picks up new NFOs
+
+def _push_series_tags(db: Session, stats: dict) -> None:
+    """Push tags to Jellyfin, then trigger a library scan so it picks up new NFOs"""
     jellyfin_url = get_setting(db, "jellyfin_url")
     jellyfin_key = get_setting(db, "jellyfin_api_key")
     jellyfin_uid = get_setting(db, "jellyfin_user_id", "")
@@ -1266,7 +1287,9 @@ def _scan_sonarr_library(db: Session) -> dict:
             tags_pushed = 0
             tags_failed = 0       # writes Jellyfin refused
             tags_not_found = 0    # tagged titles Jellyfin hasn't listed (not scanned yet)
-            for tmdb_id, db_series in all_series_by_tmdb.items():
+            all_series = db.query(Series).all()
+            for db_series in all_series:
+                tmdb_id = db_series.tmdb_id
                 if not db_series.tags:
                     continue
                 jf_item = jf_lookup.get(tmdb_id)
@@ -1297,7 +1320,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             logger.info(
                 f"Jellyfin tag sync (series): {tags_pushed} pushed, {tags_failed} failed, "
                 f"{tags_not_found} not in Jellyfin yet, "
-                f"{len(all_series_by_tmdb)} total series checked"
+                f"{len(all_series)} total series checked"
             )
         except Exception as e:
             logger.warning(f"Jellyfin tag push failed (series): {e}")
@@ -1318,10 +1341,3 @@ def _scan_sonarr_library(db: Session) -> dict:
                                     "one scan after it ends")
                 except Exception as e:
                     logger.warning(f"Failed to trigger Jellyfin scan: {e}")
-
-    logger.info(
-        f"Sonarr scan complete: {stats['new']} new, {stats['updated']} updated, "
-        f"{stats['enriched']} enriched from TMDB, "
-        f"{stats['nfo_written']} NFOs written, {stats['duplicates']} duplicates found"
-    )
-    return stats

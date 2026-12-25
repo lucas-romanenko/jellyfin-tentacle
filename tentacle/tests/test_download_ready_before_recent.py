@@ -183,7 +183,7 @@ class SonarrWebhookEndToEnd(unittest.TestCase):
         db = self.maker()
         try:
             with mock.patch("models.database.SessionLocal", self.maker), \
-                    mock.patch.object(sonarr, "scan_sonarr_library", lambda db: None), \
+                    mock.patch.object(sonarr, "scan_sonarr_library", lambda db, follow_up=None: None), \
                     mock.patch.object(sonarr, "WEBHOOK_QUIET_SECONDS", 0.01), \
                     mock.patch.object(sonarr, "WEBHOOK_MAX_WAIT_SECONDS", 0.05), \
                     mock.patch("services.jellyfin.JellyfinService", fake), \
