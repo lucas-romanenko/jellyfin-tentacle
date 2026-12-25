@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Reflection;
 using Jellyfin.Plugin.Tentacle.HomeScreen;
+using Jellyfin.Plugin.Tentacle.Services;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -627,12 +628,8 @@ public class TentacleHomeController : ControllerBase
         }
         else
         {
-            // Group episodes by series
-            var grouped = VisibleEntries(playlist, user)
-                .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
-                .Select(g => g.Key)
-                .Where(i => i != null)
-                .ToList();
+            // One show for all of its episodes
+            var grouped = PlaylistTitles.Read(_libraryManager, playlist, user);
 
             // Apply sort from home config (same pattern as hero sort)
             // For "datecreated", trust the playlist order set by the Python backend
@@ -673,17 +670,6 @@ public class TentacleHomeController : ControllerBase
 
         return Ok(new QueryResult<BaseItemDto>(dtos));
     }
-
-    /// <summary>
-    /// A playlist's entries this user may see, in playlist order: the same filter as
-    /// Jellyfin's <c>/Items?ParentId={playlist}</c>. <c>GetLinkedChildren(user)</c> keeps
-    /// only items from libraries the user has access to; <c>IsVisible</c> adds parental
-    /// rating and tags. <c>IsVisible</c> alone does not check library access, so a
-    /// shared or public playlist, or a list holding titles from a library the user
-    /// can't open, showed those titles in the row.
-    /// </summary>
-    private static IEnumerable<BaseItem> VisibleEntries(Playlist playlist, Jellyfin.Database.Implementations.Entities.User user)
-        => playlist.GetLinkedChildren(user).Where(i => i.IsVisible(user));
 
     /// <summary>
     /// Returns a version counter that increments whenever playlists are modified.
@@ -801,13 +787,8 @@ public class TentacleHomeController : ControllerBase
         var heroCacheKey = $"hero:{playlist.Id:N}:{playlist.DateLastSaved.Ticks}:{userId:N}:{hero.RequireLogo}:{hero.RequireTrailer}:{heroSort}:{descending}";
         if (!_sectionCache.TryGetValue(heroCacheKey, out var cachedHero) || DateTime.UtcNow >= cachedHero.Expiry)
         {
-            var rawItems = VisibleEntries(playlist, user).ToArray();
-
-            // Group episodes by series, then optionally filter for polished hero look
-            var grouped = rawItems
-                .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
-                .Select(g => g.Key)
-                .Where(i => i != null);
+            // One show for all of its episodes, then optionally filter for polished hero look
+            var grouped = PlaylistTitles.Read(_libraryManager, playlist, user);
 
             // When require_logo is true, only show items with both backdrop AND logo (title image)
             // When false, only require a backdrop image
