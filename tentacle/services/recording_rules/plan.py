@@ -84,6 +84,9 @@ class Event:
     state: str = "record"                # record | replay | waiting
     reason: str = ""
     outranked: bool = False              # waiting for a higher-priority rule's recording
+    busy: list = field(default_factory=list)   # outranked: the windows in its way
+    limit: int = 0                       # outranked: its provider's Streams at once
+    off: bool = False                    # skipped by someone, or over: records nothing, takes no connection
 
     @property
     def best(self) -> Option:
@@ -389,6 +392,7 @@ class Window:
     stop: datetime
     title: str
     priority: Optional[int] = None      # the rule's, for a rule's recording (None: set elsewhere)
+    event: Optional["Event"] = None     # the game itself (None: set elsewhere)
 
 
 def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str) -> list:
@@ -421,8 +425,8 @@ def fit(plans: list, held: list, limit_of) -> list:
             replays.setdefault(id(e.replay_of), []).append(e)
     decided = set()
     for e in events:
-        if e.state == "replay" or id(e) in decided:
-            continue   # a skipped replay, or decided with its first showing below
+        if e.state == "replay" or e.off or id(e) in decided:
+            continue   # a skipped replay, not recorded any more, or decided with its first showing below
         choice = _first_fitting(e, windows, limit_of)
         if choice is not None:
             e.chosen, e.outranked = choice, False
@@ -432,9 +436,10 @@ def fit(plans: list, held: list, limit_of) -> list:
             continue
         busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key)
         e.chosen, e.state = None, "waiting"
-        e.reason = _busy_reason(limit_of(e.best.airing.provider_id), busy)
+        e.busy, e.limit = busy, limit_of(e.best.airing.provider_id)
+        e.reason = _busy_reason(e.limit, busy)
         # a better rule's game has the connection: a timer this rule set
-        # earlier gives way (book._apply), or the first to start would win
+        # earlier gives way (book._give_way), or the first to start would win
         e.outranked = any(w.priority is not None and w.priority > e.rule.priority for w in busy)
         # its later showing, when there is one
         for r in replays.get(id(e.best), ()):
@@ -457,7 +462,7 @@ def _padded(e: Event, o: Option) -> tuple:
 
 def _window(e: Event, o: Option) -> Window:
     s, t = _padded(e, o)
-    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority)
+    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority, e)
 
 
 def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:

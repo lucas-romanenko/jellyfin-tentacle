@@ -463,6 +463,7 @@ def preview_rule(body: RuleBody, request: Request, db: Session = Depends(get_db)
             limits[pid] = provider_stream_limit(db, db.get(Provider, pid) if pid else None)
         return limits[pid]
 
+    book._set_aside(db, others)
     book.fit_plans(others + [pl], [], limit_of)
     # how far the guide reaches: regular listings (an event channel's name can
     # carry any date)
