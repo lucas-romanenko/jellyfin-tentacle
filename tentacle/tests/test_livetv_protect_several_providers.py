@@ -3,7 +3,8 @@ and films takes a slot on its own account only if that account has one.
 
 Run from the tentacle/ directory:  python -m unittest tests.test_livetv_protect_several_providers
 
-Protection stops every viewer and film, on every provider, and used to hand
+Protection stopped every viewer and film, on every provider (since #923 only
+the recording's own account's), and used to hand
 the recording a slot whenever it had stopped any -- also when the one it
 stopped was on provider B and provider A, the recording's, was full with
 another recording. A then carried two streams over its "Streams at once".
@@ -46,7 +47,9 @@ class ProtectSeveralProviders(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first.preempted, "a recording inside its programme was stopped")
 
     async def test_the_account_counts_while_the_others_are_being_stopped(self):
-        viewer = await self.take("live", "b1", B)
+        # The viewer is on A: protection stops only the recording's own
+        # account's viewers (#923).
+        viewer = await self.take("live", "a-viewer", A)
         going = asyncio.Event()
 
         async def slow_stop():
@@ -65,7 +68,8 @@ class ProtectSeveralProviders(unittest.IsolatedAsyncioTestCase):
         await self.take("vod", "a-film", A)
         self.slots.set_protect(True)
         self.assertIsNotNone(await self.take("recording", "a1", A))
-        self.assertEqual(["a1"], [l.owner for l in self.slots.leases.values()])
+        # A's film is stopped; B's viewer, on another account, is left be (#923).
+        self.assertEqual(["a1", "b1"], sorted(l.owner for l in self.slots.leases.values()))
 
     async def test_random_opens_never_overfill_an_account(self):
         for seed in range(300):
