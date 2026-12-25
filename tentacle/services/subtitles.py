@@ -18,7 +18,9 @@ What happens instead:
   ffmpeg. A provider title is read through the relay on a "background"
   slot (routers/vod.py BACKGROUND_HEADER): the lowest rank, someone who
   wants to watch takes it, the read waits and carries on from its byte; it
-  belongs to no playback, so nobody stopping or moving on cuts it. A
+  belongs to no playback, so nobody stopping or moving on cuts it. While
+  someone watches that very title, the read shares their playback (the
+  player first) instead of waiting for them to stop (#1063). A
   downloaded file is read from disk.
 - Each language is written beside the title as `<name>.<lang>[.sdh|.forced].srt`,
   where every Jellyfin app finds it, and Jellyfin is asked to look again.
