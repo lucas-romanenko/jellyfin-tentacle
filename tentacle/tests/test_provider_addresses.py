@@ -163,6 +163,8 @@ class Net:
         kind = "api" if "player_api.php" in url else "live" if "/live/" in url else "vod"
         self.calls.append((host, kind))
         answer = self.answers.get(host, {}).get(kind, requests.ConnectTimeout("timed out"))
+        if isinstance(answer, list):    # one answer per call, the last one repeats
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if isinstance(answer, Exception):
             raise answer
         if kw.get("stream"):
@@ -266,6 +268,91 @@ class TestOneAddress(_Db):
         self.db.expire_all()
         self.assertTrue(all((a.last_result or {}).get("word") == pa.WORKS for a in self.p.addresses))
         self.assertFalse(pa.progress(self.p.id)["running"])
+
+    def _test_all(self, answers):
+        net = Net(answers)
+        sleeps = []
+        make = sessionmaker(bind=self.db.bind)
+        with mock.patch.object(pa, "SessionLocal", make), mock.patch.object(pa.requests, "get", net.get):
+            self.assertTrue(pa.test_all(self.p.id, sleep=sleeps.append))
+        self.db.expire_all()
+        self.net, self.sleeps = net, sleeps
+        return {a.url: a for a in self.p.addresses}
+
+    def test_after_its_own_stream_got_no_answer_test_all_waits_and_tests_again(self):
+        """#919: the provider keeps counting a timed-out test connection for
+        minutes; the addresses after it said "in use" for Tentacle's own
+        connection. Once a login says the account is free, they are tested
+        again, and counted once in the history."""
+        pa.add_from_text(self.db, self.p, "cf.bearsp.xyz bearsclub.online")
+        busy = {"user_info": {"auth": 1, "status": "Active", "active_cons": "1", "max_connections": "1"}}
+        answers = {
+            "bearsk.xyz": {"api": _Resp(body=LOGIN_OK), "live": requests.ReadTimeout("read timed out"),
+                           "vod": _Resp()},
+            # busy at the run, busy at the first two logins after it, then free
+            "cf.bearsp.xyz": {"api": [_Resp(body=busy), _Resp(body=busy), _Resp(body=busy), _Resp(body=LOGIN_OK)],
+                              "live": _Resp(), "vod": _Resp()},
+            "bearsclub.online": {"api": [_Resp(body=busy), _Resp(body=LOGIN_OK)], "live": _Resp(), "vod": _Resp()},
+        }
+        by = self._test_all(answers)
+        self.assertEqual(1, Net.most)
+        self.assertEqual("login works, streams no answer", by["http://bearsk.xyz"].last_result["word"])
+        for url in ("http://cf.bearsp.xyz", "http://bearsclub.online"):
+            with self.subTest(url):
+                self.assertEqual(pa.WORKS, by[url].last_result["word"])
+                self.assertEqual(1, len(by[url].history))
+        self.assertEqual(2, self.sleeps.count(pa.OWN_HOLD_POLL))
+
+    def test_still_counted_after_the_wait_says_why(self):
+        pa.add_from_text(self.db, self.p, "cf.bearsp.xyz")
+        busy = {"user_info": {"auth": 1, "status": "Active", "active_cons": "1", "max_connections": "1"}}
+        answers = {
+            "bearsk.xyz": {"api": _Resp(body=LOGIN_OK), "live": requests.ReadTimeout("read timed out"),
+                           "vod": _Resp()},
+            "cf.bearsp.xyz": {"api": [_Resp(body=busy)], "live": _Resp(), "vod": _Resp()},
+        }
+        by = self._test_all(answers)
+        r = by["http://cf.bearsp.xyz"].last_result
+        self.assertEqual(pa.LOGIN_ONLY, r["word"])
+        self.assertEqual(pa.HELD_BY_TEST, r["streams_skipped"])
+        self.assertEqual(pa.OWN_HOLD_WAIT, sum(s for s in self.sleeps if s == pa.OWN_HOLD_POLL))
+        self.assertNotIn("live", {k for h, k in self.net.calls if h == "cf.bearsp.xyz"})
+
+    def test_no_wait_when_every_stream_answered(self):
+        """In use without a timeout first is someone else: no wait, no retest."""
+        pa.add_from_text(self.db, self.p, "cf.bearsp.xyz")
+        busy = {"user_info": {"auth": 1, "status": "Active", "active_cons": "1", "max_connections": "1"}}
+        answers = {
+            "bearsk.xyz": {"api": _Resp(body=LOGIN_OK), "live": _Resp(), "vod": _Resp()},
+            "cf.bearsp.xyz": {"api": [_Resp(body=busy)], "live": _Resp(), "vod": _Resp()},
+        }
+        by = self._test_all(answers)
+        self.assertEqual(pa.IN_USE, by["http://cf.bearsp.xyz"].last_result["streams_skipped"])
+        self.assertNotIn(pa.OWN_HOLD_POLL, self.sleeps)
+        self.assertEqual(1, [h for h, k in self.net.calls].count("cf.bearsp.xyz"))
+
+    def test_the_wait_stops_when_someone_starts_watching(self):
+        pa.add_from_text(self.db, self.p, "cf.bearsp.xyz")
+        busy = {"user_info": {"auth": 1, "status": "Active", "active_cons": "1", "max_connections": "1"}}
+        answers = {
+            "bearsk.xyz": {"api": _Resp(body=LOGIN_OK), "live": requests.ReadTimeout("read timed out"),
+                           "vod": _Resp()},
+            "cf.bearsp.xyz": {"api": [_Resp(body=busy)], "live": _Resp(), "vod": _Resp()},
+        }
+        real_sleep_calls = []
+
+        def sleep_then_watch(s):
+            real_sleep_calls.append(s)
+            if s == pa.OWN_HOLD_POLL:
+                self.watching = True
+        net = Net(answers)
+        make = sessionmaker(bind=self.db.bind)
+        with mock.patch.object(pa, "SessionLocal", make), mock.patch.object(pa.requests, "get", net.get):
+            pa.test_all(self.p.id, sleep=sleep_then_watch)
+        self.db.expire_all()
+        self.assertEqual(1, real_sleep_calls.count(pa.OWN_HOLD_POLL))
+        r = next(a for a in self.p.addresses if a.url == "http://cf.bearsp.xyz").last_result
+        self.assertEqual(pa.IN_USE, r["streams_skipped"])
 
     def test_no_login_in_what_is_kept(self):
         self.p.password = "s3cret-pass"
