@@ -1808,6 +1808,11 @@ schedule or score service: games are found in the guide Tentacle serves.
   before it starts, row `waiting`), once that game is set in Jellyfin; an
   equal or lower one keeps it (#1074). A game someone skipped or stopped
   takes no connection (`book._set_aside`).
+  Two windows clash only when each one's padded start is before the other's
+  programme end (`Window.end`): a recording in its after-padding gives its
+  connection to one whose programme starts (#300), so a game starting in
+  another's after-padding is booked (#1074). One whose pre-padding starts
+  inside the other's programme still waits (its opens would be refused).
   Reruns (`plan.rerun`, unless the rule records replays): a team listing is
   checked against the team's real games (`schedule.py`, no key, per team
   every 6 h, kept in `DATA_DIR/team_logos/schedule-*.json`; ESPN's team
