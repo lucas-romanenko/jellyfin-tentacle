@@ -71,6 +71,15 @@ class KeywordReplayOfARecording(unittest.TestCase):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
         self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
 
+    def test_a_tournament_game_that_stopped_early_gets_its_replay(self):
+        # games in one arena share a title and description: the last one
+        # decides (B stopped early: its replay is its second chance)
+        title, about = "Live: IIHF World Junior Championship", "From Rogers Place."
+        done = [P.Recorded(datetime(2026, 12, 7, 19, 0), title, description=about),
+                P.Recorded(datetime(2026, 12, 8, 19, 0), title, description=about, ok=False)]
+        items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), "IIHF World Junior Championship", about))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
+
     def test_without_skip_replays_it_records(self):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
         self.assertEqual(["c5"], kept(P.plan_rule(iihf(skip_replays=False), items, NOW, None, [recorded_live()])))
@@ -126,16 +135,17 @@ class History(unittest.TestCase):
         self.booking("ended", datetime(2026, 12, 8, 0, 0), reason="Recorded")
         self.booking("ended", datetime(2026, 12, 8, 4, 0), reason="Stopped before its end in Jellyfin")
         self.booking("skipped", datetime(2026, 12, 8, 8, 0))
-        self.booking("ended", datetime(2026, 12, 1, 0, 0), reason="Recorded")    # longer ago than four days
-        rule = B.load_rules(self.db)[0]
         self.booking("ended", datetime(2026, 12, 8, 2, 0), reason="Ended; Tentacle didn't see it record")
         self.booking("preview", datetime(2026, 12, 8, 6, 0))
         self.booking("booked", datetime(2026, 12, 9, 14, 0))     # still to come: it may move
-        # not one that stopped early or wasn't seen recording (its replay is the
-        # second chance), a preview, or one still to come
-        self.assertEqual([0], [r.start.hour for r in B.recorded(self.db, [rule], NOW).get(rule.id, [])])
+        self.booking("ended", datetime(2026, 12, 1, 0, 0), reason="Recorded")    # longer ago than four days
+        rule = B.load_rules(self.db)[0]
+        got = [(r.start.hour, r.ok) for r in B.recorded(self.db, [rule], NOW).get(rule.id, [])]
+        # only the first surely recorded: stopped early, not seen recording or
+        # skipped make the replay the second chance; no previews
+        self.assertEqual([(0, True), (2, False), (4, False), (8, False), (14, False)], got)
 
-    def test_a_booked_replay_is_cancelled(self):
+    def test_a_replay_booked_already_is_kept(self):
         from models.database import RecordingBooking
         from services.recording_rules import book as B
         self.booking("ended", LIVE_AT, reason="Recorded")
@@ -152,9 +162,20 @@ class History(unittest.TestCase):
             self.addCleanup(pt.stop)
         with mock.patch("routers.livetv.provider_stream_limit", lambda db, p: 1):
             summary = B.scan(self.db, jf=jf, now=NOW, airings=items)
-        self.assertEqual(1, summary["cancelled"])
-        self.assertEqual([("DELETE", "/LiveTv/Timers/t9")], jf.writes)
-        self.assertEqual(["ended"], [b.state for b in self.db.query(RecordingBooking).all()])
+        # booked as the second chance (or before #917): never undone by it
+        self.assertEqual(0, summary["cancelled"])
+        self.assertEqual([], jf.writes)
+        self.assertEqual(["ended", "booked"], [b.state for b in self.db.query(RecordingBooking)
+                                               .order_by(RecordingBooking.start).all()])
+
+    def test_a_new_replay_isnt_booked(self):
+        from models.database import RecordingBooking
+        from services.recording_rules import book as B
+        self.booking("ended", LIVE_AT, reason="Recorded")
+        items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
+        rule = B.load_rules(self.db)[0]
+        p = P.plan_rule(rule, items, NOW, None, B.recorded(self.db, [rule], NOW).get(rule.id, ()))
+        self.assertEqual([], kept(p))
 
 
 if __name__ == "__main__":

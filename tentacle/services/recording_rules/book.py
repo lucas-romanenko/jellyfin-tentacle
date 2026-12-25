@@ -79,13 +79,20 @@ NOT_SEEN = "Ended; Tentacle didn't see it record"
 SET_THERE = "Recorded by Jellyfin (set there)"
 
 
+def surely_recorded(b: RecordingBooking) -> bool:
+    """Seen recording (or Jellyfin's own timer): not ended early, not ended
+    unseen."""
+    return b.state in ("booked", "recording", "covered") or (
+        b.state == "ended" and b.reason in (RECORDED_REASON, SET_THERE))
+
+
 def recorded(db: Session, rules: list, now: datetime) -> dict:
     """rule id → [plan.Recorded]: a team rule's games since MATCHUP_WINDOW
-    ago, and what a keyword rule recorded then (a later showing of the same
-    programme is a replay once the first has left the guide, #917). A
-    keyword rule's row counts only once it has started (a booking still to
-    come may move: it is the same listing, not a replay) and only when it
-    surely recorded."""
+    ago; a keyword rule's bookings then (#917: a later showing of a "Live:"
+    programme it recorded is a replay once the first has left the guide),
+    each with `ok` (it surely recorded; a row that stopped early, waited or
+    was skipped makes its replay the second chance) and its pool key (a
+    listing the rule booked already isn't undone)."""
     mine = {r.id: r for r in rules if r.kind in ("team", "keywords")}
     if not mine:
         return {}
@@ -94,19 +101,17 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
     for b in db.query(RecordingBooking).filter(RecordingBooking.rule_id.in_(list(mine)),
                                                RecordingBooking.start >= since).order_by(RecordingBooking.start):
         rule = mine[b.rule_id]
-        if not (b.state in RECORDED or (b.state == "preview" and rule.mode != "record")):
-            continue
         if rule.kind == "keywords":
-            # only what surely recorded: started, not a preview (its row goes
-            # once the listing leaves the guide), and an ended one seen
-            # recording (not stopped early: its replay is the second chance)
-            if b.start > now or b.state == "preview":
-                continue
-            if b.state == "ended" and b.reason not in (RECORDED_REASON, SET_THERE):
-                continue
+            if b.state == "preview":
+                continue    # its row goes once the listing leaves the guide
+            ok = b.start <= now and surely_recorded(b)
+        elif b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
+            ok = True
+        else:
+            continue
         out.setdefault(b.rule_id, []).append(P.Recorded(
             b.start, b.title or "", b.sub_title or "", b.description or "", b.channel_name or "",
-            bool(b.from_event)))
+            bool(b.from_event), ok=ok, pool_key=b.pool_key or ""))
     return out
 
 
@@ -612,11 +617,17 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone and the channel never opened")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "The channel didn't open; booking it again", None
         elif row.stop <= now and (row.state == "recording" or _pulled(db, row, pre)):
+            # (its channel pulled: kept as "recording", the pull list is lost
+            # on a restart before the padded end)
+            row.state, row.reason = "recording", "Recording now"
             # A guide refresh deletes the timer once its programme has left the
             # guide (Jellyfin's RefreshTimers), while the recording runs on
             # through its post-padding: "Recorded" at the padded end. Jellyfin
             # may still have called the timer "New" (#1035): then Tentacle's own
             # pull of the channel in the window says it ran.
+            if row.state != before:
+                row.updated_at = now
+                summary["changed"] = True
             continue
         else:
             row.state, row.reason = "ended", STOPPED_EARLY
