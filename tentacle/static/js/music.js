@@ -63,7 +63,7 @@ function _musicAlbumCard(a, opts = {}) {
   return `<div class="lib-card music" onclick="openMusicAlbum('${escapeJS(a.mbid)}')">
       <div class="lib-card-poster">${cover}${opts.quietOwned && a.status === 'in_library' ? '' : `<div class="lib-card-source">${_musicBadge(a)}</div>`}${addBtn}</div>
       <div class="lib-card-info">
-        <div class="lib-card-title" title="${escapeAttr(a.title)}">${escapeAttr(a.title)}</div>
+        <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(a.title)}">${escapeAttr(a.title)}</div>
         <div class="lib-card-meta">${sub}</div>
       </div>
     </div>`;
@@ -188,7 +188,7 @@ function _musicSongCard(s) {
   return `<div class="lib-card music" onclick="openMusicSong('${escapeJS(s.title)}', '${escapeJS(s.artist_mbid)}')">
       <div class="lib-card-poster">${cover}${a.status !== 'available' ? `<div class="lib-card-source">${_musicBadge(a)}</div>` : ''}${addBtn}</div>
       <div class="lib-card-info">
-        <div class="lib-card-title" title="${escapeAttr(s.title)}">${escapeAttr(s.title)}</div>
+        <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(s.title)}">${escapeAttr(s.title)}</div>
         <div class="lib-card-meta">${escapeAttr(s.artist)}</div>
         <div class="lib-card-meta" title="${escapeAttr(a.title)}">from ${escapeAttr(a.title)}${a.year ? ' (' + a.year + ')' : ''}</div>
       </div>
