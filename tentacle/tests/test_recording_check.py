@@ -332,7 +332,7 @@ class TheStart(Base):
         # #924: a plugin from before marked a clock that went back "ok" (333 s in 11610 s)
         from models.database import RecordingCheck
         self.jf.add(ID, "Live: NHL Hockey", NOW - timedelta(hours=5))
-        self.db.add(RecordingCheck(item_id=ID, state="ok", duration=332.9, wall=11609.8, attempts=0, premiere_set=1,
+        self.db.add(RecordingCheck(item_id=ID, state="ok", duration=332.9, wall=11609.8, attempts=1, premiere_set=1,
                                    created_at=NOW - timedelta(days=1), updated_at=NOW - timedelta(days=1)))
         self.db.commit()
         self.jf.answers[ID] = (200, {"state": "ok", "duration": 332.9, "wall": 11609.8})
@@ -406,7 +406,7 @@ class ThePlugin(unittest.TestCase):
         src = _src("Services/RecordingRetime.cs")
         locked = src[src.index("private static async Task<Outcome> RunLocked"):src.index("public static async Task<double?> Probe")]
         move = locked.index("File.Move(temp, path, overwrite: true)")
-        for check in ("TooLong(after.Value, wall)", "TooShort(after.Value, copied)", "copied < size * MinSizeShare", "file.LastWriteTimeUtc != written",
+        for check in ("TooLong(after.Value, wall)", "TooShort(after.Value, copied)", "after < was", "copied < size * MinSizeShare", "file.LastWriteTimeUtc != written",
                       "if (dryRun)", "DateTime.UtcNow - written < Settle"):
             self.assertLess(locked.index(check), move, check)
         self.assertIn('"." + Path.GetFileName(path) + ".retime.tmp"', src)   # hidden, same folder: one rename
@@ -441,10 +441,28 @@ class TheRecipeOnAFile(unittest.TestCase):
         rec = d / "recording.ts"
         rec.write_bytes((d / "a.ts").read_bytes() + (d / "b.ts").read_bytes())
         self.assertGreater(self.probe(rec), 18 * 3600)
+        self.recipe(rec, d / "copy.ts")
+        self.assertAlmostEqual(40, self.probe(d / "copy.ts"), delta=2)
+
+    def recipe(self, rec, copy):
         args = re.search(r'new\[\]\s*\{\s*("-nostdin".*?)\}', _src("Services/RecordingRetime.cs"), re.S).group(1)
         args = [a for a in re.findall(r'"([^"]*)"|(\binput\b|\boutput\b)', args)]
-        argv = [lit or (str(rec) if var == "input" else str(d / "copy.ts")) for lit, var in args]
+        argv = [lit or (str(rec) if var == "input" else str(copy)) for lit, var in args]
         subprocess.run(["ffmpeg", *argv], check=True, timeout=120)
+
+    def test_a_clock_that_went_back_and_a_piece_of_the_file(self):
+        # the second half's clock starts 15 s before the first's: 40 s of video show 5 s
+        d = Path(temp_dir(self))
+        self.part(d / "a.ts", 19351)
+        self.part(d / "b.ts", 19351 - 15)
+        rec = d / "Live: Game, 1.ts"
+        rec.write_bytes((d / "a.ts").read_bytes() + (d / "b.ts").read_bytes())
+        self.assertLess(self.probe(rec), 10)
+        size = rec.stat().st_size
+        start = size // 10 // 188 * 188
+        piece = self.probe(f"subfile,,start,{start},end,{start + size // 4},,:{rec}")
+        self.assertAlmostEqual(40, piece * 4, delta=6)          # how the plugin measures it
+        self.recipe(rec, d / "copy.ts")
         self.assertAlmostEqual(40, self.probe(d / "copy.ts"), delta=2)
 
 
@@ -505,7 +523,8 @@ class TheWindowOnAFile(unittest.TestCase):
         # the copy (".….retime.tmp") probes as `probed-after` when there is one
         (d / "ffprobe").write_text(
             f"#!/bin/sh\nfor a; do f=$a; done\n"
-            f"case $f in *.retime.tmp) [ -f '{d / 'probed-after'}' ] && exec cat '{d / 'probed-after'}';; esac\n"
+            f"case $f in *.retime.tmp) [ -f '{d / 'probed-after'}' ] && exec cat '{d / 'probed-after'}';;\n"
+            f"subfile,,*) echo \"$f\" >> '{d / 'pieces'}'; cat '{d / 'probed-piece'}' 2>/dev/null || echo N/A; exit;; esac\n"
             f"cat '{d / 'probed'}' 2>/dev/null || echo 8262.0\n")
         # fails, unless `copy-size` says how big a copy to write (the last argument)
         (d / "ffmpeg").write_text(
@@ -514,12 +533,15 @@ class TheWindowOnAFile(unittest.TestCase):
         for tool in ("ffprobe", "ffmpeg"):
             (d / tool).chmod(0o755)
 
-    def check(self, name, created, start=None, size=8_262_474_792, probed=None, after=None, copy_size=None):
+    def check(self, name, created, start=None, size=8_262_474_792, probed=None, after=None, copy_size=None, piece=None):
         """(state, wall) for a recording `name` last written an hour ago;
         `created` and `start` from its last write; ffprobe says `probed` s (8262 s),
-        `after` s for the copy; ffmpeg writes a `copy_size` byte copy (else fails)."""
+        `after` s for the copy, `piece` s for each 64 MB piece of it; ffmpeg writes a
+        `copy_size` byte copy (else fails)."""
         rec = self.dir / name
-        for file, value in (("probed", probed), ("probed-after", after), ("copy-size", copy_size)):
+        self.addCleanup((self.dir / "pieces").unlink, missing_ok=True)
+        for file, value in (("probed", probed), ("probed-after", after), ("copy-size", copy_size),
+                            ("probed-piece", piece)):
             if value is not None:
                 (self.dir / file).write_text(f"{value}\n")
                 self.addCleanup((self.dir / file).unlink, missing_ok=True)
@@ -592,6 +614,41 @@ class TheWindowOnAFile(unittest.TestCase):
                                  start=lambda w: w - timedelta(seconds=19559), size=1_510_000_000, probed=1473.0)
         self.assertEqual(("ok", 19559.0), (state, wall))
         self.assertFalse(self.ran_ffmpeg())
+
+    # Dec 2026: a clock that went back less far. A 4 h 37 min game (12.7 GB) showed 47 min:
+    # 36 Mbit/s, under the 60, so "ok". Short for its window says nothing by itself, but 64 MB
+    # pieces from inside the file say how long its bytes are.
+
+    def test_a_clock_that_went_back_an_hour_or_three_is_copied(self):
+        # sizes scaled down (the check wants size + 2 GB free beside the file): 47 min shown,
+        # 64 MB last 960 s, so the 1 GB hold 4 h
+        state, wall = self.check("Live: World Junior, game 1.ts", lambda w: w - timedelta(seconds=14400),
+                                 size=1_000_000_000, probed=2831.0, piece=960.0, after=14310.0, copy_size=999_990_000)
+        self.assertEqual(("retimed", 14400.0), (state, wall))
+        pieces = (self.dir / "pieces").read_text().splitlines()
+        self.assertEqual(3, len(pieces))
+        for p in pieces:
+            start, end = map(int, re.search(r"^subfile,,start,(\d+),end,(\d+),,:/", p).groups())
+            self.assertEqual((0, 64 * 1024 * 1024), (start % 188, end - start))
+
+    def test_a_good_short_recording_is_measured_and_left(self):
+        # began late or a split's later part: its pieces say what the file says
+        state, _ = self.check("Game - 1.ts", lambda w: w - timedelta(seconds=14400),
+                              size=1_000_000_000, probed=2831.0, piece=190.0)
+        self.assertEqual("ok", state)
+        self.assertEqual(3, len((self.dir / "pieces").read_text().splitlines()))
+        self.assertFalse(self.ran_ffmpeg())
+
+    def test_a_recording_that_fills_its_window_is_not_measured(self):
+        state, _ = self.check("Game.ts", lambda w: w - timedelta(seconds=14400),
+                              size=1_000_000_000, probed=13900.0, piece=960.0)
+        self.assertEqual("ok", state)
+        self.assertFalse((self.dir / "pieces").exists())
+
+    def test_a_copy_that_is_shorter_still_is_not_swapped_in(self):
+        state, _ = self.check("Game.ts", lambda w: w - timedelta(seconds=14400), size=1_000_000_000,
+                              probed=2831.0, piece=960.0, after=2700.0, copy_size=999_990_000)
+        self.assertEqual("not_fixed", state)
 
     # #931 (Rob, 5 Nov 2026, UTC-5): a recording that didn't stop normally keeps the DateCreated
     # Jellyfin gave it while recording: local time stamped as UTC, west of UTC hours before the

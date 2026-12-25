@@ -109,8 +109,8 @@ def _due(row: Optional[RecordingCheck], now: datetime) -> bool:
         return True
     if row.state == "no_window" and row.wall is None and not row.attempts:
         return True         # from a plugin that had only DateCreated (#900): asked once more
-    if row.state == "ok" and row.duration and row.wall and row.duration * 2 < row.wall and not row.attempts:
-        return True         # far shorter than its window, from a plugin before #924 (a clock that went back): once more
+    if row.state == "ok" and row.duration and row.wall and row.duration < row.wall * 0.7 and (row.attempts or 0) < 2:
+        return True         # far shorter than its window: from a plugin that couldn't tell a clock that went back, once more
     if row.state == "not_fixed" and row.wall is not None and row.wall < 60 and not row.attempts:
         return True         # judged by v1.42's 1 s window (#900, #931): once more
     if (row.state == "failed" and row.detail == NO_DURATION and row.attempts == MAX_ATTEMPTS

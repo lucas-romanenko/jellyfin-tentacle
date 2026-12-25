@@ -121,7 +121,11 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   probes as seconds) and is copied too, and so is no duration at all
   (#1033: a clock that stepped back twice probes `duration=N/A`; a file
   ffmpeg can't read fails at the copy, a copy without a duration is never
-  swapped in); short for its window alone isn't (split parts, late starts). On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
+  swapped in). Short for its window alone isn't (split parts, late starts):
+  under 0.7 of the window, ffprobe times three 64 MB pieces inside the file
+  (`subfile,,start,N,end,M,,:path`, a few MB read), and only when they say the
+  file holds over 1.5 x the probed length is it a clock that went back less far
+  (a 4 h 37 min game that shows 47 min) and copied. On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
   -c copy -f mpegts`, nice 19, one at a time) writes `.<name>.retime.tmp`
   beside it; the copy replaces it (one rename, mtime kept) only when its
   length fits the window and its bytes, it has 95 % of the bytes and the file didn't
