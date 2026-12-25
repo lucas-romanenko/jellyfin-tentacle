@@ -102,11 +102,9 @@ def recorded(db: Session, rules: list, now: datetime) -> dict:
         rule = mine[b.rule_id]
         if rule.kind == "keywords":
             if b.state == "preview":
-                if rule.mode == "record":
-                    continue
-                ok = True   # what it would have recorded, as for team rules
-            else:
-                ok = b.start <= now and surely_recorded(b)
+                continue    # its row goes once the listing leaves the guide
+            # skipped: someone said no to the programme, its replay too
+            ok = b.start <= now and (surely_recorded(b) or b.state == "skipped")
         elif b.state in RECORDED or (b.state == "preview" and rule.mode != "record"):
             ok = True
         else:
@@ -367,7 +365,8 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
             # last missed is its second chance, not a replay of an earlier one
             # with the same title and description (a tournament's games)
             if row.state != "failed" or not (row.reason or "").startswith("Not recorded"):
-                row.state, row.reason = "failed", f"Not recorded: {row.reason or 'no connection was free'}"[:250]
+                cause = (row.reason or "no connection was free").split(";")[0].removeprefix("Waiting: ")
+                row.state, row.reason = "failed", f"Not recorded: {cause}"[:250]
                 summary["changed"] = True
             continue
         if row.state in ("preview", "waiting", "failed", "lost") and row.stop > now - timedelta(hours=1):
@@ -392,7 +391,8 @@ def _stale_slot(a, existing: dict) -> bool:
     day = timedelta(hours=24)
     for b in existing.values():
         if b.pool_key == a.pool_key and (b.title or "") == (a.title or "") \
-                and abs((a.start - b.start) - day) <= timedelta(hours=2) and b.state != "waiting":
+                and abs((a.start - b.start) - day) <= timedelta(hours=2) and b.state != "waiting" \
+                and not (b.state == "failed" and (b.reason or "").startswith("Not recorded")):
             return True
     return False
 
@@ -610,13 +610,17 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
                 row.state = "booked"
                 if row.reason != "Set to record in Jellyfin":
                     row.reason = "Set to record in Jellyfin"
+            if row.state != before:
+                row.updated_at = now
+                summary["changed"] = True
             continue
         if row.stop + post <= now:
             # Seen recording (by a scan, or its channel pulled) or not: a
-            # booking that went from booked to ended with no sign of either
+            # booking that went from booked to ended and whose channel surely
+            # never opened
             # (Jellyfin unreachable throughout, then its timer gone) may have
             # recorded nothing, and a keyword rule's replay of it still records.
-            seen = before == "recording" or _pulled(db, row, pre)
+            seen = before == "recording" or _pull_seen(db, row, pre) is not False
             row.state, row.reason = "ended", (RECORDED_REASON if seen else NOT_SEEN)
         elif row.start - pre > now or (row.state == "booked" and not _pulled(db, row, pre) and _moved_away(row, items)):
             # (the second: a game put back in its last half hour. Its timer went

@@ -511,7 +511,7 @@ def _booking_json(b: RecordingBooking, rules: dict) -> dict:
         "start": b.start.isoformat() + "Z", "stop": b.stop.isoformat() + "Z",
         "pre_padding_minutes": (b.pre_padding_seconds or 0) // 60, "post_padding_minutes": (b.post_padding_seconds or 0) // 60,
         "state": b.state, "reason": b.reason, "why": b.why, "from_event": bool(b.from_event),
-        "recorded": b.state != "ended" or book.surely_recorded(b),
+        "recorded": book.surely_recorded(b) if b.state == "ended" else None,
         "jellyfin_timer_id": b.jellyfin_timer_id, "jellyfin_channel_id": b.jellyfin_channel_id,
         "jellyfin_program_id": b.jellyfin_program_id,
     }

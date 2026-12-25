@@ -1860,13 +1860,15 @@ schedule or score service: games are found in the guide Tentacle serves.
   lost row whose time passed is kept as `failed` "Not recorded: ...", not
   deleted) makes the replay the second chance; once that recorded, the next
   is a replay again. A listing with a booking of the same programme within
-  45 min (booked already, maybe moved) is never undone by it. A preview-mode
-  rule's previews count as recorded (team rules alike). Seen recording is
+  45 min (booked already, maybe moved) is never undone by it. A skipped
+  showing counts as decided (its replay is skipped too); previews don't
+  count (their rows go once the listing leaves the guide). Seen recording is
   kept on the row: a booking whose channel is pulled while Jellyfin calls it
   "New" (#1035) or after its timer went in the padding is set `recording`
-  (the pull list is memory only); one that goes from booked to ended with
-  neither gets "Ended; Tentacle didn't see it record" (History: amber
-  "Ended", `recorded: false`). `run_scan` also runs for recording/covered
+  (the pull list is memory only); one that goes from booked to ended whose
+  channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
+  "Ended", `recorded: false`; null for rows not ended). A kept "Not
+  recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
   rows. Not caught: a guide that never writes `Live:`, no description, a
   renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
   needs the title parsed as a game).

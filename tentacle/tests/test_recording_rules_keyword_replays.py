@@ -153,9 +153,9 @@ class History(unittest.TestCase):
         self.booking("ended", datetime(2026, 12, 1, 0, 0), reason="Recorded")    # longer ago than four days
         rule = B.load_rules(self.db)[0]
         got = [(r.start.hour, r.ok) for r in B.recorded(self.db, [rule], NOW).get(rule.id, [])]
-        # only the first surely recorded: stopped early, not seen recording or
-        # skipped make the replay the second chance; no previews
-        self.assertEqual([(0, True), (2, False), (4, False), (8, False), (14, False)], got)
+        # stopped early or not seen recording make the replay the second
+        # chance; skipped (someone said no) counts as decided; no previews
+        self.assertEqual([(0, True), (2, False), (4, False), (8, True), (14, False)], got)
 
     def test_a_replay_booked_already_is_kept(self):
         from models.database import RecordingBooking
@@ -195,7 +195,7 @@ class History(unittest.TestCase):
             B.scan(self.db, jf=self.T.FakeJellyfin([]), now=NOW, airings=[])
         row = self.db.query(RecordingBooking).one()
         self.assertEqual("failed", row.state)
-        self.assertTrue(row.reason.startswith("Not recorded: Waiting"), row.reason)
+        self.assertEqual("Not recorded: the provider's connection is in use then", row.reason)
         rule = B.load_rules(self.db)[0]
         self.assertEqual([False], [r.ok for r in B.recorded(self.db, [rule], NOW)[rule.id]])
 
