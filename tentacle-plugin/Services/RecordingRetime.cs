@@ -16,7 +16,8 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// (<c>-fflags +genpts+discardcorrupt -c copy</c>: its MPEG-TS input carries on across a
 /// timestamp jump instead of keeping it) into a hidden temp file next to it. Far too short for
 /// its own bytes (the clock went back, #924) or no duration at all (it went back further, #1033)
-/// is copied the same way. The copy takes the
+/// is copied the same way, and so is one much shorter than its window whose own pieces say it
+/// holds more (the clock went back less far: a 4 h game that shows 47 min). The copy takes the
 /// recording's place (one rename) only when its length fits the window and its bytes, it
 /// kept nearly every byte and the recording didn't change meanwhile; otherwise the copy is
 /// deleted and the recording stays as it was.
@@ -41,6 +42,14 @@ public static class RecordingRetime
     /// <summary>A window this short for the file's size isn't its real one (no recording is sent this fast).</summary>
     public const double MaxBitsPerSecond = 60_000_000;
 
+    /// <summary>A length under this share of the window is measured by the file's bytes (<see cref="LengthByBytes"/>).</summary>
+    public const double ShortShare = 0.7;
+
+    /// <summary>The bytes must hold this many times the probed length before it counts as too short.</summary>
+    public const double HoldsMore = 1.5;
+
+    private const long SliceBytes = 64L * 1024 * 1024;
+
     private const long SpareBytes = 2L * 1024 * 1024 * 1024;
 
     private static readonly SemaphoreSlim OneAtATime = new(1, 1);
@@ -63,6 +72,36 @@ public static class RecordingRetime
     /// began late); no recording is sent at over <see cref="MaxBitsPerSecond"/>.
     /// </summary>
     public static bool TooShort(double duration, long size) => size * 8 / Math.Max(duration, 1) > MaxBitsPerSecond;
+
+    /// <summary>
+    /// How long the file is by its bytes: ffprobe times three pieces of 64 MB inside it (it reads
+    /// only their ends, not the recording), and the middle answer is taken for the whole. Unlike the
+    /// window this tells a clock that went back from a good short recording (a split's later part,
+    /// one that began late): that one's pieces say what the file says. Null for a small file or
+    /// pieces ffprobe can't time.
+    /// </summary>
+    private static async Task<double?> LengthByBytes(string ffprobe, string path, long size, CancellationToken cancellationToken)
+    {
+        if (size < SliceBytes * 4)
+        {
+            return null;
+        }
+
+        var lengths = new List<double>();
+        foreach (var share in new[] { 0.1, 0.5, 0.9 })
+        {
+            var start = (long)(size * share) / 188 * 188;      // a whole MPEG-TS packet
+            var end = Math.Min(size, start + SliceBytes);
+            var piece = string.Create(CultureInfo.InvariantCulture, $"subfile,,start,{start},end,{end},,:{path}");
+            if (await Probe(ffprobe, piece, cancellationToken).ConfigureAwait(false) is { } seconds && seconds > 0)
+            {
+                lengths.Add(seconds * size / (end - start));
+            }
+        }
+
+        lengths.Sort();
+        return lengths.Count == 3 ? lengths[1] : null;
+    }
 
     /// <summary>
     /// When a recording began (#900): the earliest of Jellyfin's DateCreated, the programme's
@@ -210,7 +249,10 @@ public static class RecordingRetime
         // clock stepped back twice probes duration=N/A): copied the same way. A file ffmpeg
         // can't read fails at the copy, and a copy without a duration is never swapped in.
         var duration = await Probe(ffprobe, path, cancellationToken).ConfigureAwait(false);
-        if (duration is { } probed && !TooLong(probed, wall) && !TooShort(probed, size))
+        if (duration is { } probed && !TooLong(probed, wall) && !TooShort(probed, size)
+            && !(probed < wall * ShortShare
+                 && await LengthByBytes(ffprobe, path, size, cancellationToken).ConfigureAwait(false) is { } holds
+                 && holds > probed * HoldsMore))
         {
             return new Outcome("ok", duration, wall);
         }
@@ -239,7 +281,8 @@ public static class RecordingRetime
 
             var after = await Probe(ffprobe, temp, cancellationToken).ConfigureAwait(false);
             var copied = new FileInfo(temp).Length;
-            if (after is null || TooLong(after.Value, wall) || TooShort(after.Value, copied) || copied < size * MinSizeShare)
+            var shorter = duration is { } was && !TooLong(was, wall) && after < was;      // was too short, and still is
+            if (after is null || shorter || TooLong(after.Value, wall) || TooShort(after.Value, copied) || copied < size * MinSizeShare)
             {
                 logger?.LogWarning(
                     "[Tentacle] Recording {Path}: the copy isn't right ({After} s, {Copied} of {Size} bytes); left as it was",
