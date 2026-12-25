@@ -5496,6 +5496,13 @@ function _activityPoster(path) {
 const _actArmed = {};   // key -> ms until which "Remove" waits for its second click
 const _actBusy = {};    // key -> 'search' | 'remove' while a request is out
 function _actKey(item) { return `${item.media_type}:${item.tmdb_id || 0}:${item.tvdb_id || 0}`; }
+// A show's Searching line (#260): which episode is still missing and how many have already
+// arrived, so a card that looks unchanged doesn't hide an episode ready to watch. Movies: ''.
+function _actSearchingLine(item) {
+  if (item.media_type !== 'series' || !item.episode) return '';
+  const disk = item.episodes_on_disk || 0;
+  return `Missing ${item.episode}` + (disk > 0 ? ` · ${disk} downloaded` : '');
+}
 function _actItem(key) { return ((_activityData && _activityData.searching) || []).find(x => _actKey(x) === key); }
 function _actBody(item) {
   return { media_type: item.media_type === 'series' ? 'series' : 'movie', tmdb_id: item.tmdb_id || 0, tvdb_id: item.tvdb_id || 0 };
@@ -5820,7 +5827,7 @@ function renderActivity(data) {
       return `<div class="activity-card" data-morph-key="s:${escapeAttr(key)}"${_actOpenAttrs(item)}>
         <div class="activity-poster">${poster}</div>
         <div class="activity-info">
-          ${_actTitle(item, escapeAttr(item.title) + (item.episode ? ' · ' + escapeAttr(item.episode) : ''))}
+          ${_actTitle(item, escapeAttr(item.title) + (isShow && item.episode ? ' · ' + escapeAttr(_actSearchingLine(item)) : (item.episode ? ' · ' + escapeAttr(item.episode) : '')))}
           <div class="activity-meta">${escapeAttr(item.year || '')} · Looking for a release ${reqByLabel}</div>
           ${item.check ? `<div class="activity-check ${escapeAttr(item.check.state)}" title="${escapeAttr(item.check.summary)}">${escapeAttr(item.check.short)}</div>` : ''}
           <div class="activity-countdown activity-searching">${waited ? 'Searching for ' + escapeAttr(waited) : 'Searching'}</div>
@@ -5848,7 +5855,7 @@ function renderActivity(data) {
       return `<div class="activity-card" data-morph-key="r:${escapeAttr(item.media_type || '')}:${escapeAttr(String(item.tmdb_id || 0))}:${escapeAttr(item.episode || '')}"${_actOpenAttrs(item)}>
         <div class="activity-poster">${poster}</div>
         <div class="activity-info">
-          ${_actTitle(item, escapeAttr(item.title) + (item.episode ? ' · ' + escapeAttr(item.episode) : ''))}
+          ${_actTitle(item, escapeAttr(item.title) + (isShow && item.episode ? ' · ' + escapeAttr(_actSearchingLine(item)) : (item.episode ? ' · ' + escapeAttr(item.episode) : '')))}
           <div class="activity-meta">${item.year || ''} · Ready to watch ${_actFor(item)}</div>
           ${hrs ? `<div class="activity-countdown" style="color:var(--green)">${hrs}</div>` : ''}
           ${_watchOk(item.jellyfin) ? `<div class="activity-actions">${watchButtons(item.jellyfin, 'btn btn-xs')}</div>` : ''}
