@@ -165,6 +165,11 @@ def _join_request(db: Session, tmdb_id: int, media_type: str, user_id: Optional[
     someone cancel and delete rights over the admin's own add."""
     if user_id is None:
         return
+    if media_type == "movie":
+        from models.database import Movie
+        have = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+        if have is not None and (have.source == "radarr" or have.radarr_path):
+            return  # already downloaded (a VOD row can hold Radarr's file too)
     asked = db.query(DownloadRequest.id).filter(
         DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type).first()
     if asked:

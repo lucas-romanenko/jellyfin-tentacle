@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser, drop_own_interest
+from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser, drop_own_interest, names_text, acts_for_everyone_refusal
 from routers.auth import get_user_from_request
 from services.download_health import classify_queue_item, get_stall_state
 
@@ -1283,11 +1283,6 @@ class ArrTitle(BaseModel):
     indexer_id: Optional[int] = None
 
 
-def _names(names: list) -> str:
-    """"Ann", "Ann and Ben", "Ann, Ben and Cy"."""
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-
-
 def _can_manage(db: Session, user: TentacleUser, title: ArrTitle) -> bool:
     """Admins, or the user who asked for it — the same rule as deleting a download."""
     if user.is_admin:
@@ -1426,6 +1421,9 @@ def grab_release(title: ArrTitle, db: Session = Depends(get_db),
     """Download one release from a check — including one the profile rejected."""
     if not _can_manage(db, user, title):
         raise HTTPException(403, "You can only manage titles you requested")
+    refusal = acts_for_everyone_refusal(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if refusal:
+        raise HTTPException(409, refusal)
     if not title.guid or title.indexer_id is None:
         raise HTTPException(400, "Which release? (guid and indexer_id)")
     from services import arr_insight
@@ -1454,6 +1452,9 @@ def stop_missing(title: ArrTitle, db: Session = Depends(get_db),
         raise HTTPException(400, "Only shows have episodes to stop looking for")
     if not _can_manage(db, user, title):
         raise HTTPException(403, "You can only manage titles you requested")
+    refusal = acts_for_everyone_refusal(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if refusal:
+        raise HTTPException(409, refusal)
     svc, rec = _find_arr_record(db, title, strict=not user.is_admin)
     name = rec.get("title", "")
     missing = _missing_aired(svc.get_episodes(rec["id"]))
@@ -1557,9 +1558,12 @@ def remove_from_arr(title: ArrTitle, request: Request, db: Session = Depends(get
         # goes; Radarr/Sonarr keep looking for the others.
         name = (getattr(row, "title", None) or "This title") if row is not None else "This title"
         _after_arr_change(title)
-        logger.info(f"Activity: {user.display_name} dropped their request for '{name}'; kept for {', '.join(others)}")
+        from services import live_updates
+        live_updates.tell_clients("activity", user_ids=[user.id])   # their own other screens
+        who = names_text(others)
+        logger.info(f"Activity: {user.display_name} dropped their request for '{name}'; kept for {who}")
         return {"ok": True, "title": name, "files_deleted": False, "kept_for_others": True,
-                "message": f"{name} is off your list. It stays for {_names(others)}, who asked for it too"}
+                "message": f"{name} is off your list. It stays for {who}, who asked for it too"}
     if title.media_type == "series" and not title.delete_downloaded:
         on_disk = _series_files_on_disk(db, title, row, strict=not user.is_admin)
         if on_disk:

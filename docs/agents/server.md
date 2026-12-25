@@ -122,8 +122,11 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   their Activity and `notify_requesters` tells each of them when it's ready.
   Radarr/Sonarr still get one add. A non-admin's Activity remove drops only
   their own row while others remain (`drop_own_interest`); the last one
-  removes the title as before; deleting a download someone else asked for
-  too is refused (409) for a non-admin. All rows go when the download goes. `DownloadHistory` (services/download_history.py)
+  removes the title as before. What acts on the title for everyone (delete
+  the download, replace a bad copy, pick a release, stop looking for
+  episodes) is refused (409, `acts_for_everyone_refusal`) for a non-admin
+  while someone else asked for it too, and `can_delete`/`can_replace` say
+  false then. All rows go when the download goes. `DownloadHistory` (services/download_history.py)
   keeps every download sent for a person (`media_requests.record_download_request`:
   straight away, `via` "approved by X" with the day asked, or a list), never
   deleted with the title, for the admins' Requests → Downloads

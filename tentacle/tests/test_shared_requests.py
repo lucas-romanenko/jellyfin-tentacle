@@ -85,6 +85,13 @@ class SecondRequester(_Base):
         self.ask_movie(self.ben, EXISTS, already_owned=lambda tid: True)
         self.assertEqual([self.ann.id], self.requesters(603))
 
+    def test_a_vod_film_whose_radarr_file_is_on_disk_is_not_taken_over(self):
+        self.ask_movie(self.ann, ADDED)
+        self.db.add(mdb.Movie(tmdb_id=603, title="The Matrix", source="provider_1", radarr_path="/movies/m.mkv"))
+        self.db.commit()
+        self.ask_movie(self.ben, EXISTS)
+        self.assertEqual([self.ann.id], self.requesters(603))
+
     def test_a_show_sonarr_already_has(self):
         self.db.add(mdb.DownloadRequest(tmdb_id=1399, media_type="series", user_id=self.ann.id))
         self.db.commit()
@@ -203,6 +210,31 @@ class CancelDropsOnlyYourInterest(_Base):
         self.assertTrue(r["kept_for_others"])
         self.assertEqual(1, self.db.query(mdb.Series).count())
         self.assertEqual([self.ann.id], self.requesters(1399, "series"))
+
+
+class ChangesForEveryone(CancelDropsOnlyYourInterest):
+    def test_ben_cannot_replace_or_pick_a_release_for_ann_too(self):
+        from routers import library
+        with self.assertRaises(HTTPException) as e:
+            library.replace_copy("movie", 603, library.ReplaceCopyBody(), db=self.db, user=self.ben)
+        self.assertEqual(409, e.exception.status_code)
+        with self.assertRaises(HTTPException) as e:
+            activity.grab_release(activity.ArrTitle(media_type="movie", tmdb_id=603, guid="g", indexer_id=1),
+                                  db=self.db, user=self.ben)
+        self.assertEqual(409, e.exception.status_code)
+        self.assertIn("Ann", e.exception.detail)
+
+    def test_the_names_fall_back_when_the_other_person_is_gone(self):
+        self.db.query(mdb.TentacleUser).filter(mdb.TentacleUser.id == self.ann.id).delete()
+        self.db.commit()
+        r = self.remove(self.ben)
+        self.assertIn("Someone else", r["message"])
+
+    def test_after_dropping_out_bens_history_reads_removed(self):
+        from services import download_history as H
+        self.remove(self.ben)
+        mine = [i for i in H.listing(self.db)["items"] if i["person"] == "Ben"]
+        self.assertNotEqual("downloading", mine[0]["status"])
 
 
 class Migration(unittest.TestCase):

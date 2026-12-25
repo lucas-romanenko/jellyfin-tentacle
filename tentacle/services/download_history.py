@@ -132,7 +132,10 @@ def listing(db: Session, user_id: Optional[int] = None) -> dict:
     ready = {"movie": _library_rows(db, "movie", ids["movie"]),
              "series": _library_rows(db, "series", ids["series"])}
     known = {"movie": _any_rows(db, Movie, ids["movie"]), "series": _any_rows(db, Series, ids["series"])}
-    standing = {(r.media_type, r.tmdb_id) for r in db.query(DownloadRequest.media_type, DownloadRequest.tmdb_id)}
+    # Per person (#959): someone who dropped their own interest reads "removed"
+    # while another person's request still stands.
+    standing = {(r.user_id, r.media_type, r.tmdb_id)
+                for r in db.query(DownloadRequest.user_id, DownloadRequest.media_type, DownloadRequest.tmdb_id)}
 
     lookups, filled = 0, False
     items = []
@@ -151,7 +154,7 @@ def listing(db: Session, user_id: Optional[int] = None) -> dict:
                 filled = True
         if h.tmdb_id in ready.get(h.media_type, {}):
             status, since = "ready", None
-        elif (h.media_type, h.tmdb_id) in standing:
+        elif (h.user_id, h.media_type, h.tmdb_id) in standing:
             status, since = "downloading", None
         else:
             status, since = "removed", _removed_at(db, h)

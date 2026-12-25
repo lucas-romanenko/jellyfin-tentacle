@@ -392,7 +392,8 @@ def get_item_detail(
                 DownloadRequest.media_type == media_type,
                 DownloadRequest.user_id == user.id,
             ).first()
-            result["can_delete"] = bool(has_request)
+            from models.database import others_who_asked
+            result["can_delete"] = bool(has_request) and not others_who_asked(db, user, tmdb_id, media_type)
 
     # ▶ Play / Open in Jellyfin (services/watch_links.py)
     from services import watch_links
@@ -724,14 +725,12 @@ def delete_download(
         ).first()
         if not has_request:
             raise HTTPException(403, "You can only delete content you requested")
-        from models.database import requester_ids
-        others = [uid for uid in requester_ids(db, tmdb_id, media_type) if uid != user.id]
-        if others:
+        from models.database import acts_for_everyone_refusal
+        refusal = acts_for_everyone_refusal(db, user, tmdb_id, media_type)
+        if refusal:
             # Someone else asked for it too (#959): the files stay for them.
             # Refused rather than "deleted" (every client reads a 2xx as gone).
-            names = [u.display_name for u in db.query(TentacleUser).filter(TentacleUser.id.in_(others))]
-            who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-            raise HTTPException(409, f"{who or 'Someone else'} asked for it too, so it stays in the library")
+            raise HTTPException(409, refusal)
 
     # Check item exists in Tentacle DB
     model = Movie if media_type == "movie" else Series
@@ -1172,6 +1171,10 @@ def replace_copy(media_type: str, tmdb_id: int, body: ReplaceCopyBody, db: Sessi
             DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type,
             DownloadRequest.user_id == user.id).first():
         raise HTTPException(403, "You can only replace content you requested")
+    from models.database import acts_for_everyone_refusal
+    refusal = acts_for_everyone_refusal(db, user, tmdb_id, media_type)
+    if refusal:
+        raise HTTPException(409, refusal)
     try:
         if media_type == "movie":
             result = replace_movie(db, tmdb_id, user_name=user.display_name)

@@ -1591,7 +1591,32 @@ def drop_own_interest(db, user, tmdb_id: int, media_type: str):
     ).delete()
     db.commit()
     names = {u.id: u.display_name for u in db.query(TentacleUser).filter(TentacleUser.id.in_(others))}
-    return [names[uid] for uid in others if uid in names]
+    return [names.get(uid) for uid in others]
+
+
+def names_text(names: list) -> str:
+    """"Ann", "Ann and Ben", "Ann, Ben and Cy"; "Someone else" for none."""
+    names = [n for n in names if n] or ["Someone else"]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def others_who_asked(db, user, tmdb_id: int, media_type: str) -> list:
+    """The ids of everyone but `user` who asked for this title (#959)."""
+    return [uid for uid in requester_ids(db, tmdb_id, media_type) if uid != user.id]
+
+
+def acts_for_everyone_refusal(db, user, tmdb_id: int, media_type: str):
+    """A change that acts on the title for everyone who asked for it (stop
+    looking, pick a release, replace a copy, delete the files): a non-admin
+    may make it only while nobody else asked for it too (#959). Returns the
+    refusal text, or None when allowed (the caller checks their request)."""
+    if user.is_admin:
+        return None
+    others = others_who_asked(db, user, tmdb_id, media_type)
+    if not others:
+        return None
+    names = {u.id: u.display_name for u in db.query(TentacleUser).filter(TentacleUser.id.in_(others))}
+    return f"{names_text([names.get(uid) for uid in others])} asked for it too, so only an admin can change it for everyone"
 
 
 def notify_requesters(db, tmdb_id: int, media_type: str, title: str, message: str,
