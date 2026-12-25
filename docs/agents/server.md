@@ -2030,7 +2030,7 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   off). Off: deletes only images whose tag is still the stored one.
   Title folders (Jellyfin makes a Folder for 2+ files): the newest child's
   picture, or the league card when it is a game; follows the newest while
-  still Tentacle's. The key is only ever in the `X-Emby-Token` header.
+  still Tentacle's. The key is only ever in the `Authorization: MediaBrowser Token="…"` header.
 
 ## After a recording (`services/recording_check.py`, #869)
 

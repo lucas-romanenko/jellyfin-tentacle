@@ -69,7 +69,7 @@ class TestNotifyNeedsASession(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.json()["notified"])
         post.assert_called_once()
-        self.assertEqual(post.call_args.kwargs["headers"]["X-Emby-Token"], "ADMINKEY")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], 'MediaBrowser Token="ADMINKEY"')
 
 
 if __name__ == "__main__":

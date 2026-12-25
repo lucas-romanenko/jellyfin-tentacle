@@ -160,7 +160,7 @@ class Clients(unittest.TestCase):
         calls = sorted((c.kwargs["params"]["topics"], c.kwargs["params"]["userIds"]) for c in post.call_args_list)
         self.assertEqual([("activity,notifications,requests", ANN), ("activity,requests", ADMIN)], calls)
         self.assertEqual("http://jf:8096/Tentacle/Notify", post.call_args.args[0])
-        self.assertEqual({"X-Emby-Token": "k" * 32}, post.call_args.kwargs["headers"])
+        self.assertEqual({"Authorization": f'MediaBrowser Token="{"k" * 32}"'}, post.call_args.kwargs["headers"])
 
 
 class Requests(unittest.TestCase):

@@ -9,6 +9,7 @@ import logging
 import threading
 
 import requests
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ def refresh_jellyfin_guide(jf_url: str, jf_key: str, then_tag: bool = False) -> 
     Raises requests.RequestException if Jellyfin cannot be reached, and
     GuideRefreshError if it has no RefreshGuide task.
     """
-    headers = {"X-Emby-Token": jf_key, "Content-Type": "application/json"}
+    headers = {**jf_headers(jf_key), "Content-Type": "application/json"}
 
     with _guide_lock:
         by_path: dict[str, list[dict]] = {}

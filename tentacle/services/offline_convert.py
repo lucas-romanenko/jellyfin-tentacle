@@ -54,6 +54,8 @@ import shutil
 import time
 import uuid
 from pathlib import Path
+
+from services.jellyfin_auth import jf_auth_value
 from typing import Optional
 
 from services.family import FamilyError
@@ -305,7 +307,7 @@ def input_args(url: str, token: str, matroska: bool) -> list:
     at its end. Not `-seekable 0`, which did that too: ffmpeg then asked again
     after a break without a Range, got the start of the file instead of the
     rest, and the copy ended early."""
-    return (["-headers", f"X-Emby-Token: {token}\r\n",
+    return (["-headers", f"Authorization: {jf_auth_value(token)}\r\n",
              "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
              "-reconnect_delay_max", "30"]
             + (["-fflags", "+ignidx"] if matroska else []) + ["-i", url])
@@ -563,7 +565,7 @@ async def probe(url: str, token: str, item_id: str) -> dict:
         raise FamilyError(CANT, 409)
     proc = await asyncio.create_subprocess_exec(
         ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format",
-        "-probesize", "10M", "-analyzeduration", "10M", "-headers", f"X-Emby-Token: {token}\r\n", url,
+        "-probesize", "10M", "-analyzeduration", "10M", "-headers", f"Authorization: {jf_auth_value(token)}\r\n", url,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=180)

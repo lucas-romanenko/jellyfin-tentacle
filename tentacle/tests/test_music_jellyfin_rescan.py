@@ -25,7 +25,7 @@ class _FakeJellyfin(BaseHTTPRequestHandler):
     def _record(self):
         u = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        type(self).log.append((self.command, u.path, q, self.headers.get("X-Emby-Token")))
+        type(self).log.append((self.command, u.path, q, (self.headers.get("Authorization") or "").removeprefix('MediaBrowser Token="').removesuffix('"') or None))
         return u.path, q
 
     def do_GET(self):

@@ -122,7 +122,7 @@ class HealthCheck(Base_):
         with mock.patch("services.provider_health.requests.get", side_effect=get):
             ph.check_providers(self.db, confirm_delay=None)
         self.assertTrue(seen)
-        self.assertEqual(seen[0]["headers"], {"X-Emby-Token": KEY})
+        self.assertEqual(seen[0]["headers"], {"Authorization": f'MediaBrowser Token="{KEY}"'})
 
 
 class WithoutJellyfin(Base_):

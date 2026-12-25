@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, List
 from services.exceptions import JellyfinConnectionError
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -450,7 +451,7 @@ class JellyfinService:
         self.user_id = user_id
         self.session = requests.Session()
         self.session.headers.update({
-            "X-Emby-Token": api_key,
+            **jf_headers(api_key),
             "Content-Type": "application/json",
         })
 

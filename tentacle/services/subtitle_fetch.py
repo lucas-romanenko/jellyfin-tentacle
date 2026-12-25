@@ -14,6 +14,7 @@ from typing import Optional
 
 from models.database import SubtitleFile, SubtitleTried
 from services import watch_prefs
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ def _search(db, item_id: str, lang: str) -> list:
     if not url or not key:
         return []
     r = requests.get(f"{url}/Items/{item_id}/RemoteSearch/Subtitles/{lang}", params={"isPerfectMatch": "false"},
-                     headers={"X-Emby-Token": key}, timeout=60)
+                     headers=jf_headers(key), timeout=60)
     r.raise_for_status()
     return r.json() or []
 
@@ -34,7 +35,7 @@ def _download(db, subtitle_id: str) -> bytes:
     import requests
     from services.subtitles import _jellyfin
     url, key = _jellyfin(db)
-    r = requests.get(f"{url}/Providers/Subtitles/Subtitles/{subtitle_id}", headers={"X-Emby-Token": key}, timeout=60)
+    r = requests.get(f"{url}/Providers/Subtitles/Subtitles/{subtitle_id}", headers=jf_headers(key), timeout=60)
     r.raise_for_status()
     return r.content
 

@@ -16,6 +16,7 @@ from models.database import get_db, Setting, get_setting, set_setting, tentacle_
 from routers.auth import require_admin, get_user_from_request
 from services.music.settings import SECRET_KEYS as MUSIC_SECRET_KEYS
 from services.secret_mask import looks_masked
+from services.jellyfin_auth import jf_headers
 
 _log = logging.getLogger(__name__)
 
@@ -399,7 +400,7 @@ def test_connection(body: ConnectionTest, db: Session = Depends(get_db)):
         try:
             r = requests.get(
                 f"{url.rstrip('/')}/System/Info",
-                headers={"X-Emby-Token": key},
+                headers=jf_headers(key),
                 timeout=10
             )
             if r.status_code == 401:
@@ -560,7 +561,7 @@ def connection_status(db: Session = Depends(get_db)):
         try:
             r = requests.get(
                 f"{url.rstrip('/')}/{health_path}",
-                headers={auth_header: key},
+                headers=auth_header(key),
                 timeout=5,
             )
             if r.status_code == 401:
@@ -573,7 +574,7 @@ def connection_status(db: Session = Depends(get_db)):
                 # here while every plugin notify fails 403 in silence.
                 e = requests.get(
                     f"{url.rstrip('/')}/{elevation_path}",
-                    headers={auth_header: key},
+                    headers=auth_header(key),
                     timeout=5,
                 )
                 if e.status_code == 403:
@@ -593,9 +594,9 @@ def connection_status(db: Session = Depends(get_db)):
         futs = {
             # /Plugins requires elevation. /System/Configuration does not: any
             # signed-in user may read it, so probing it let a non-admin key pass (#129).
-            "jellyfin": executor.submit(_test, jf_url, jf_key, "System/Info", "X-Emby-Token", "Plugins"),
-            "radarr": executor.submit(_test, radarr_url, radarr_key, "api/v3/system/status", "X-Api-Key"),
-            "sonarr": executor.submit(_test, sonarr_url, sonarr_key, "api/v3/system/status", "X-Api-Key"),
+            "jellyfin": executor.submit(_test, jf_url, jf_key, "System/Info", jf_headers, "Plugins"),
+            "radarr": executor.submit(_test, radarr_url, radarr_key, "api/v3/system/status", lambda k: {"X-Api-Key": k}),
+            "sonarr": executor.submit(_test, sonarr_url, sonarr_key, "api/v3/system/status", lambda k: {"X-Api-Key": k}),
         }
         results = {}
         for name, fut in futs.items():

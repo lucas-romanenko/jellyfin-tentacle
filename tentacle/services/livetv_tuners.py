@@ -48,6 +48,7 @@ from models.database import (
 from services import livetv_lineups as L
 from services import livetv_locations as P
 from services.youtube import follows as F
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,8 @@ class Jellyfin:
 
     def __init__(self, url: str, key: str):
         self.url = url.rstrip("/")
-        self.headers = {"X-Emby-Token": key, "Content-Type": "application/json"}
+        self.key = key
+        self.headers = {**jf_headers(key), "Content-Type": "application/json"}
 
     def get(self, path: str, **params):
         r = requests.get(self.url + path, headers=self.headers, params=params or None, timeout=30)
@@ -526,7 +528,7 @@ def refresh_and_wait(db, jf: Jellyfin) -> bool:
     so "not running" alone isn't "done"."""
     from services.jellyfin_guide import refresh_jellyfin_guide
     since = datetime.utcnow().replace(microsecond=0)
-    refresh_jellyfin_guide(jf.url, jf.headers["X-Emby-Token"], then_tag=False)
+    refresh_jellyfin_guide(jf.url, jf.key, then_tag=False)
     deadline = time.monotonic() + GUIDE_WAIT_SECONDS
     idle_since = time.monotonic()
     while time.monotonic() < deadline:

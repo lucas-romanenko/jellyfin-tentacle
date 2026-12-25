@@ -42,6 +42,7 @@ import logging
 import threading
 import time
 from typing import Iterable, Optional
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +222,7 @@ def post_notify(url: str, key: str, topics_of: dict) -> None:
     for jf_id, topics in topics_of.items():
         by_topics.setdefault(tuple(sorted(topics)), []).append(jf_id)
     for topics, users in by_topics.items():
-        r = requests.post(f"{url}/Tentacle/Notify", headers={"X-Emby-Token": key},
+        r = requests.post(f"{url}/Tentacle/Notify", headers=jf_headers(key),
                           params={"userIds": ",".join(sorted(users)), "topics": ",".join(topics)},
                           timeout=5)
         if r.status_code == 404:

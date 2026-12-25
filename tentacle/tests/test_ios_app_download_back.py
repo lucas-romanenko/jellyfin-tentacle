@@ -109,21 +109,21 @@ class DownloadInJellyfinApps(unittest.TestCase):
                          "the page navigated to the raw file (black page in the iOS app)")
         self.assertEqual(1, len(log["shell"]), "nothing was handed to the app's download queue")
         info = log["shell"][0]
-        self.assertEqual("http://jf/Items/i1/Download?api_key=TOKEN", info["url"])
+        self.assertEqual("http://jf/Items/i1/Download?ApiKey=TOKEN", info["url"])
         self.assertEqual("Movie (2020).mkv", info["filename"])
         self.assertEqual("i1", info["item"]["Id"])
         self.assertEqual("S1", info["serverId"])
 
     def test_a_browser_still_downloads_with_a_link(self):
         log = self.download("undefined")
-        self.assertEqual(["http://jf/Items/i1/Download?api_key=TOKEN"], log["clicked"])
+        self.assertEqual(["http://jf/Items/i1/Download?ApiKey=TOKEN"], log["clicked"])
         self.assertEqual([], log["shell"])
 
     def test_a_vod_title_is_saved_as_the_video_it_is_not_as_a_strm(self):
         # The plugin's Download hook sends the video (StrmDownloadFilter); the
         # iOS app names the file after what it is given, and plays it by that name.
         info = self.download(APP_SHELL, VOD)["shell"][0]
-        self.assertEqual("http://jf/Items/i1/Download?api_key=TOKEN", info["url"])
+        self.assertEqual("http://jf/Items/i1/Download?ApiKey=TOKEN", info["url"])
         self.assertEqual("Movie (2020).mkv", info["filename"])
 
     def test_a_vod_title_whose_address_names_no_type_is_an_mp4(self):

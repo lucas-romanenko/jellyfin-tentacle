@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from typing import Callable, Optional
 
 from models.database import get_setting
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def jellyfin_playing(db) -> bool:
     import requests
     try:
         r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960},
-                         headers={"X-Emby-Token": key}, timeout=10)
+                         headers=jf_headers(key), timeout=10)
         r.raise_for_status()
         return any(s.get("NowPlayingItem") for s in r.json())
     except Exception as e:

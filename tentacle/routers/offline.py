@@ -24,6 +24,7 @@ from services import family as F
 from services import offline
 from services import offline_convert as C
 from services import offline_saves as S
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -143,7 +144,7 @@ async def video(item_id: str, request: Request, can: str = "", device: str = "pc
         raise _refusal(e)
     except (ValueError, KeyError, TypeError):
         raise HTTPException(502, C.BROKE)
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     for name in ("range", "if-range"):
         if request.headers.get(name):
             headers[name] = request.headers[name]

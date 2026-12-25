@@ -456,7 +456,7 @@
   function authHeaders() {
     var a = api();
     var t = a && typeof a.accessToken === 'function' ? a.accessToken() : '';
-    return t ? { 'X-Emby-Token': t } : {};
+    return t ? { 'Authorization': 'MediaBrowser Token="' + t + '"' } : {};
   }
 
   // ── Route detection ────────────────────────────────────────────────

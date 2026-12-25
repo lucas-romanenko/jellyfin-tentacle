@@ -846,7 +846,7 @@ class Safety(Base):
             jf.read_file("a", 200, 10)
         for call in get.call_args_list + post.call_args_list + delete.call_args_list:
             self.assertNotIn("SECRETKEY", repr(call.args) + repr(call.kwargs.get("params")))
-            self.assertEqual("SECRETKEY", call.kwargs["headers"]["X-Emby-Token"])
+            self.assertEqual('MediaBrowser Token="SECRETKEY"', call.kwargs["headers"]["Authorization"])
         self.assertEqual(["bytes=100-109", "bytes=0-0", "bytes=200-209"],
                          [c.kwargs["headers"]["Range"] for c in get.call_args_list[-3:]])
         self.assertEqual("http://jf:8096/Items/a/File", get.call_args_list[-1].args[0])

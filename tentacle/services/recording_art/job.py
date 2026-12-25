@@ -77,6 +77,7 @@ from services.recording_art import logos as L
 from services.recording_art import what as W
 from services.recording_rules import match as M
 from services.recording_rules import schedule as S
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ class Jellyfin:
 
     def __init__(self, url: str, key: str):
         self.url = url.rstrip("/")
-        self.headers = {"X-Emby-Token": key}
+        self.headers = jf_headers(key)
 
     def get(self, path: str, **params):
         r = requests.get(self.url + path, headers=self.headers, params=params or None, timeout=30)

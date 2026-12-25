@@ -78,6 +78,7 @@ from services import vod_index_cache, vod_tokens
 from services.ssrf import check_url, is_safe_url, lan_origin_guard, refusal_text
 from services.xtream_client import quote_cred
 from routers import livetv
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -489,7 +490,7 @@ def _jellyfin_watched_titles(url: str, key: str) -> Optional[dict]:
     if not url or not key:
         return None
     import requests
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     try:
         r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960}, headers=headers, timeout=5)
         r.raise_for_status()

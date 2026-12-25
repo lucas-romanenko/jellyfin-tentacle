@@ -86,7 +86,7 @@ public class TentacleController : ControllerBase
     /// <summary>
     /// Full refresh: clears caches and broadcasts a library-changed event.
     /// Called by Tentacle server after every sync.
-    /// Requires Jellyfin API key auth (X-Emby-Token header).
+    /// Requires Jellyfin API key auth (Authorization: MediaBrowser Token="..." header).
     /// With <paramref name="userId"/> (a save of that user's home or toolbar) it clears
     /// only the home caches, for that user, and tells only that user's clients; ratings,
     /// TMDB and Discover stay cached and nobody else reloads.

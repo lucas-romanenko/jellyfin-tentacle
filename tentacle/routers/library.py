@@ -22,6 +22,7 @@ from services.media_files import delete_movie_files, delete_series_files
 from services.cleaner import clean_list_title
 from services.logstream import library_event_generator, emit_library_event
 from services.tmdb import TMDBService
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -545,7 +546,7 @@ def _deletion_authorised(request: Request, db: Session, media_type: str, tmdb_id
         return False
     try:
         r = requests.post(f"{jf_url.rstrip('/')}/Tentacle/Deletions/{media_type}/{tmdb_id}/Confirm",
-                          headers={"X-Emby-Token": jf_key}, timeout=5)
+                          headers=jf_headers(jf_key), timeout=5)
         return r.status_code == 200
     except Exception as e:
         logger.warning(f"[Library] Could not ask Jellyfin to confirm a deletion: {e}")

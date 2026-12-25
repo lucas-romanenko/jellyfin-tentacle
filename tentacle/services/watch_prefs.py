@@ -16,6 +16,7 @@ import logging
 from typing import Optional
 
 from models.database import TentacleUser, get_setting, set_setting
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ def sync_to_jellyfin(db, user: TentacleUser, reset: bool = False) -> bool:
     key = get_setting(db, "jellyfin_api_key", "") or ""
     if not url or not key or not user.jellyfin_user_id:
         return False
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     try:
         r = requests.get(f"{url}/Users/{user.jellyfin_user_id}", headers=headers, timeout=10)
         r.raise_for_status()
