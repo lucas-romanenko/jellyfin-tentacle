@@ -48,7 +48,7 @@ class PluginOnJellyfin12(unittest.TestCase):
             if f.name == "JellyfinCompat.cs":
                 continue
             for n, line in enumerate(src.splitlines(), 1):
-                if re.search(r"\b_\w+\.GetBaseItemDtos\(|\b_\w+\.AddItemToPlaylistAsync\(|\b_userManager\.Users\b|\b_users\.Users\b", line):
+                if re.search(r"(?<!JellyfinCompat)\.GetBaseItemDtos\(|(?<!JellyfinCompat)\.AddItemToPlaylistAsync\(|[Uu]ser(?:s|Manager)\.Users\b", line):
                     bad.append(f"{f.relative_to(PLUGIN)}:{n}: {line.strip()}")
         self.assertEqual(bad, [])
 

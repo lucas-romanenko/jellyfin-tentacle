@@ -60,7 +60,7 @@ static IEnumerable<MethodInfo> AllMethods(Type t, BindingFlags f) {
   if (t.IsInterface) foreach (var i in t.GetInterfaces()) r = r.Concat(i.GetMethods(f));
   return r;
 }
-static string Norm(Type t) { var n = t.IsGenericParameter ? "!" : (t.IsGenericType ? t.GetGenericTypeDefinition().FullName! : (t.IsArray ? Norm(t.GetElementType()!) + "[]" : t.IsByRef ? Norm(t.GetElementType()!) + "&" : t.FullName ?? t.Name)); return n; }
+static string Norm(Type t) { var n = t.IsGenericParameter ? "!" : (t.IsGenericType && !t.IsGenericTypeDefinition ? t.GetGenericTypeDefinition().FullName! + "[" + string.Join(",", t.GetGenericArguments().Select(Norm)) + "]" : t.IsGenericType ? t.GetGenericTypeDefinition().FullName! : (t.IsArray ? Norm(t.GetElementType()!) + "[]" : t.IsByRef ? Norm(t.GetElementType()!) + "&" : t.FullName ?? t.Name)); return n; }
 static string Norm2(string s) => s;
 sealed class SigProv : ISignatureTypeProvider<string, object?> {
   readonly MetadataReader md; public SigProv(MetadataReader m) { md = m; }
@@ -81,7 +81,7 @@ sealed class SigProv : ISignatureTypeProvider<string, object?> {
   public string GetArrayType(string e, ArrayShape s) => e + "[]";
   public string GetByReferenceType(string e) => e + "&";
   public string GetPointerType(string e) => e + "*";
-  public string GetGenericInstantiation(string g, ImmutableArray<string> a) => g;
+  public string GetGenericInstantiation(string g, ImmutableArray<string> a) => g + "[" + string.Join(",", a) + "]";
   public string GetGenericMethodParameter(object? c, int i) => "!";
   public string GetGenericTypeParameter(object? c, int i) => "!";
   public string GetFunctionPointerType(MethodSignature<string> s) => "fnptr";

@@ -46,14 +46,17 @@ public static class JellyfinCompat
             .Where(m => m.GetParameters() is var p && p.Length >= 3
                         && p[0].ParameterType == typeof(Guid)
                         && p[1].ParameterType == typeof(IReadOnlyCollection<Guid>)
-                        && p[^1].ParameterType == typeof(Guid))
+                        && p[^1].ParameterType == typeof(Guid)
+                        // only an int? position (null = at the end): a plain int would need a
+                        // value, and 0 puts the items at the top
+                        && p.Skip(2).SkipLast(1).All(x => x.ParameterType == typeof(int?)))
             .OrderBy(m => m.GetParameters().Length)
             .FirstOrDefault()
         ?? throw new MissingMethodException("IPlaylistManager", "AddItemToPlaylistAsync"));
 
     /// <summary>Every Jellyfin user.</summary>
     public static IEnumerable<User> GetUsers(IUserManager userManager)
-        => (IEnumerable<User>)UsersGetter.Value.Invoke(userManager, null)!;
+        => (IEnumerable<User>)Invoke(UsersGetter.Value, userManager, Array.Empty<object?>())!;
 
     /// <summary>GetBaseItemDtos(items, options, user): no owner, the visibility check kept.</summary>
     public static IReadOnlyList<BaseItemDto> GetBaseItemDtos(IDtoService dto, IReadOnlyList<BaseItem> items, DtoOptions options, User? user)
