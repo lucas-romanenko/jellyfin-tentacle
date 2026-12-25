@@ -2220,15 +2220,22 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
     items = _resort_by_db_date(items, config, db)
 
     # Deduplicate items — Jellyfin can return the same content twice if it exists
-    # in multiple libraries (e.g. "TV Shows" + "4K TV"). Keep first occurrence only.
+    # in multiple libraries (e.g. "TV Shows" + "4K TV"). Keep first occurrence only,
+    # a real file before a stream: "Downloaded Movies" showed the provider's copy
+    # of a film that is also downloaded, and playing it used the stream.
     # Keyed on the type too: TMDB numbers films and shows separately, so a film
     # and a show with the same TMDB id are two titles (#384).
+    def is_stream(item):
+        return (item.get("Path") or "").lower().endswith(".strm")
+
+    has_file = {(i.get("Type"), (i.get("ProviderIds") or {}).get("Tmdb"))
+                for i in items if i.get("Path") and not is_stream(i)}
     seen_tmdb = set()
     deduped = []
     for item in items:
         tmdb_id = (item.get("ProviderIds") or {}).get("Tmdb")
         key = (item.get("Type"), tmdb_id)
-        if tmdb_id and key in seen_tmdb:
+        if tmdb_id and (key in seen_tmdb or key in has_file and is_stream(item)):
             continue
         if tmdb_id:
             seen_tmdb.add(key)
