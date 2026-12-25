@@ -667,6 +667,7 @@ def _scan_radarr_library(db: Session) -> dict:
                     if jf.scan_library_without_cancelling():
                         logger.info("Triggered Jellyfin library scan after NFO updates")
                     else:
+                        stats["jellyfin_scan_waits"] = True
                         logger.info("Jellyfin is scanning its library already: not cancelling it, "
                                     "one scan after it ends")
                 except Exception as e:

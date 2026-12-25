@@ -241,6 +241,20 @@ def write_nfos(db: Session = Depends(get_db)):
 webhook_router = APIRouter(prefix="/api/radarr", tags=["radarr"])
 
 
+def _tell_jellyfin_the_folder(db: Session, db_movie, title: str) -> None:
+    """Jellyfin was scanning already when this film arrived: it would be listed
+    after that scan or the one after it (half an hour each on a large library)."""
+    from models.database import get_setting
+    from services.jellyfin import JellyfinService
+    try:
+        jf = JellyfinService(get_setting(db, "jellyfin_url"), get_setting(db, "jellyfin_api_key"),
+                             get_setting(db, "jellyfin_user_id", ""))
+        if jf.notify_film_folder(db_movie.radarr_path):
+            logger.info(f"[Radarr webhook] Told Jellyfin the folder of '{title}': it is scanning already")
+    except Exception as e:
+        logger.warning(f"[Radarr webhook] Could not tell Jellyfin the folder of '{title}': {e}")
+
+
 def _remove_downloaded_movie(db: Session, tmdb_id: int, title: str, arr_folder: Optional[str],
                              clean_up_if_gone: bool = False, movie_removed: bool = False) -> int:
     """A download's file is gone: drop its row (a VOD title's row stays and
@@ -494,7 +508,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
         pub = download_readiness.begin("movie", tmdb_id, title, "", "radarr") if event_type == "Download" else None
         ready = False
         try:
-            scan_radarr_library(db)
+            stats = scan_radarr_library(db)
 
             db_movie = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
             if not db_movie:
@@ -511,6 +525,8 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                 if not db_movie.date_added:
                     db_movie.date_added = datetime.utcnow()
                 db.commit()
+                if (stats or {}).get("jellyfin_scan_waits"):
+                    _tell_jellyfin_the_folder(db, db_movie, title)
 
             list_items = db.query(ListItem).filter(
                 ListItem.tmdb_id == tmdb_id, ListItem.of_type("movie")).all()
