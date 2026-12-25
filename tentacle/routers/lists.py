@@ -270,8 +270,9 @@ def _parse_imdb_url(url: str) -> dict:
         slug = m.group(1)
         chart_type = _IMDB_CHART_MAP.get(slug)
         return {"type": "chart", "id": slug, "chart_type": chart_type}
-    # /user/ur62440355/watchlist or /user/ur62440355/ratings
-    m = re.search(r'/user/(ur\d+)(?:/([\w-]+))?', url)
+    # /user/ur62440355/watchlist or /user/ur62440355/ratings, and IMDb's
+    # newer profile addresses /user/p.<profile id>/watchlist
+    m = re.search(r'/user/(ur\d+|p\.[a-z0-9]+)(?:/([\w-]+))?', url)
     if m:
         # /user/ur…/ and /user/ur…/watchlist are the watchlist; anything
         # else (ratings) only Radarr's movies-only service ever read.
@@ -331,6 +332,23 @@ def _fetch_imdb_graphql_watchlist(user_id: str) -> "ListFetch":
     return _fetch_imdb_graphql_items(
         f'predefinedList(classType: WATCH_LIST, userId: "{user_id}")',
         "predefinedList", user_id)
+
+
+def _imdb_user_id_of_profile(profile_id: str) -> tuple:
+    """(ur… id, "") for a p.… profile id, or ("", what to tell the user).
+
+    `profile_id` is p.[a-z0-9]+ only (the URL parser), so it is safe in the
+    query text."""
+    try:
+        data = _imdb_gql('{ userProfile(input: {profileId: "%s"}) { userId } }' % profile_id)
+    except Exception as e:
+        logger.warning(f"IMDb profile {profile_id} failed: {e}")
+        return "", f"Not refreshed: IMDb did not answer ({_imdb_error_text(e)})."
+    user_id = ((data.get("data") or {}).get("userProfile") or {}).get("userId") or ""
+    if re.fullmatch(r"ur\d+", user_id):
+        return user_id, ""
+    return "", ("Not refreshed: IMDb could not find this profile "
+                "(deleted, or the address is wrong).")
 
 
 def _fetch_imdb_graphql_items(root: str, key: str, label: str) -> "ListFetch":
@@ -487,7 +505,13 @@ def fetch_imdb_rss(url: str, bearer_token: str = "") -> list:
                                  else "IMDb returned no items")
 
     if parsed["type"] == "user" and parsed.get("page") == "watchlist":
-        items = _fetch_imdb_graphql_watchlist(parsed["id"])
+        user_id = parsed["id"]
+        if user_id.startswith("p."):
+            user_id, note = _imdb_user_id_of_profile(user_id)
+            if not user_id:
+                return ListFetch([], source="imdb", complete=False, note=note)
+            parsed["id"] = user_id
+        items = _fetch_imdb_graphql_watchlist(user_id)
         if items or getattr(items, "refused", False):
             return items
         error = getattr(items, "error", "")

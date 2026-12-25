@@ -74,7 +74,7 @@ Subscribe to curated content lists from IMDb, Trakt, and Letterboxd. Lists autom
 
 | Source | What you need |
 |--------|--------------|
-| **IMDb** | The list, chart or watchlist URL (e.g., `https://www.imdb.com/list/ls062911411/`, `https://www.imdb.com/chart/top/`, `https://www.imdb.com/user/ur12345678/watchlist`); the list or watchlist must be public on IMDb |
+| **IMDb** | The list, chart or watchlist URL (e.g., `https://www.imdb.com/list/ls062911411/`, `https://www.imdb.com/chart/top/`, `https://www.imdb.com/user/ur12345678/watchlist` or `https://www.imdb.com/user/p.abc123/watchlist`); the list or watchlist must be public on IMDb |
 | **Trakt** | The list URL (e.g., `https://trakt.tv/lists/...`) |
 | **Letterboxd** | The list URL (e.g., `https://letterboxd.com/dave/list/...`) |
 

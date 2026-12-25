@@ -310,7 +310,8 @@ same tags hide non-kids channels from kids on one lineup.
   own pages send; `_imdb_gql()` in `routers/lists.py`, #1045). A private or
   missing list comes back 200 with `errors[].extensions.code` FORBIDDEN or
   RESOURCE_NOT_FOUND. Watchlists: `predefinedList(classType: WATCH_LIST,
-  userId: "ur…")`; there is no RATINGS class. Radarr's list service
+  userId: "ur…")`; there is no RATINGS class. Newer profile addresses
+  (`/user/p.…/`) resolve with `userProfile(input: {profileId}) { userId }`. Radarr's list service
   (`radarrapi.servarr.com/v1/list/imdb/…`) answers 503 for every list since
   then (Radarr/Radarr#12262).
 - **Settings for Radarr/Sonarr** in Tentacle: use the Docker network address
