@@ -257,6 +257,12 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
         gives_way = held is not None and _slot_gives_way(rule, ev, opt, held, jf, timers, now)
         if held is not None:
             keep.add((held.pool_key, held.start))
+            if _outranked(rule, ev, held, jf, timers) and cancel(db, jf, held, "scan", ev.reason, now,
+                                                                 state="waiting"):
+                summary["waiting"] += 1
+                summary["changed"] = True
+                held.updated_at = now
+                continue
             if not gives_way:
                 continue
         a = opt.airing
@@ -378,6 +384,16 @@ def _slot_gives_way(rule: P.Rule, ev: P.Event, opt, held: RecordingBooking, jf, 
         return False
     starts = held.start - timedelta(seconds=held.pre_padding_seconds or 0)
     return starts - TOLERANCE > now
+
+
+def _outranked(rule: P.Rule, ev: P.Event, held: RecordingBooking, jf, timers) -> bool:
+    """A game this rule booked whose connection a higher-priority rule's game
+    has taken since (#1074: the Leafs game listed after the Raptors game was
+    booked). Both timers would stay, and the one that starts first keeps the
+    connection, so the booking's timer is cancelled and it shows as waiting.
+    Only Tentacle's own timer, before it starts (cancel() checks that)."""
+    return (rule.mode == "record" and ev.state == "waiting" and ev.outranked and held.state == "booked"
+            and bool(held.jellyfin_timer_id) and jf is not None and timers is not None)
 
 
 def _held_booking(rule: P.Rule, ev: P.Event, existing: dict) -> Optional[RecordingBooking]:
