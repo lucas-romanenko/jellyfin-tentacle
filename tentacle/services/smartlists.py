@@ -2156,6 +2156,10 @@ def _process_single_playlist(jf, folder: Path, config: dict, user_id: str, stats
         _playlist_refresh_lock.release()
 
 
+def _nothing_matches(jf, query: dict) -> bool:
+    return jf.nothing_matches(**{k: v for k, v in query.items() if k not in ("sort_by", "sort_order", "limit")})
+
+
 def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str, stats: dict, db: Session = None,
                                     reorder: bool = False):
     name = config.get("Name", "Unknown")
@@ -2182,6 +2186,8 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
         logger.warning(f"[SmartLists] '{name}': query failed ({e}) — leaving playlist unchanged")
         stats["errors"] = stats.get("errors", 0) + 1
         return
+
+    found = bool(items)   # Jellyfin answered; the filters below may still leave nothing
 
     # YouTube videos (services/youtube) are ordinary Movie items. A native rule
     # (genre/rating/year) only matches them by accident — "Year > 2020" matches
@@ -2295,14 +2301,14 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
 
         # M5 guard: query_items() also returns [] when the underlying request
         # fails silently (timeout / connection reset → _get returns None). If
-        # the query came back empty but the playlist currently has items, treat
-        # it as a likely transient failure and leave the playlist untouched
-        # rather than wiping it. A genuine "all items removed" case will be
-        # picked up on the next successful run.
-        if not item_ids and current_ordered_ids:
+        # the query came back empty but the playlist currently has items, ask
+        # Jellyfin once more in a way that tells the two apart, and empty the
+        # playlist only when it says that nothing matches. Skipping every time
+        # kept the last title of a list for good: each run looked the same.
+        if not item_ids and current_ordered_ids and not found and not _nothing_matches(jf, query):
             logger.warning(
                 f"[SmartLists] '{name}': query returned 0 items but playlist has "
-                f"{len(current_ordered_ids)} — skipping clear (likely transient failure)"
+                f"{len(current_ordered_ids)} — skipping clear (Jellyfin didn't confirm that nothing matches)"
             )
             stats["updated"] += 1
             stats["processed"] += 1
