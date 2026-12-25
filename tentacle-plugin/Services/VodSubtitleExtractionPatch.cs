@@ -90,6 +90,45 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
         Callers[g.ToString("N")] = (token, DateTime.UtcNow);
     }
 
+    // Which subtitle tracks of a media source were asked for lately.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string SourceId, int Index), DateTime> Wanted = new();
+
+    /// <summary>Remember that this track of the media source (or item) was asked for.</summary>
+    public static void RememberWanted(string id, int index)
+    {
+        if (index < 0 || !Guid.TryParse(id, out var g))
+        {
+            return;
+        }
+
+        if (Wanted.Count > 500)
+        {
+            Wanted.Clear();
+        }
+
+        Wanted[(g.ToString("N"), index)] = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Whether these tracks are only the rest of the file: another track of it was asked for lately,
+    /// and none of these. Jellyfin always wants every text track of a file before it answers for one,
+    /// so a language nobody reads made each request for a subtitle Tentacle had ready wait until the
+    /// whole film was read again. Unknown (nothing asked for lately): false, they are extracted.
+    /// </summary>
+    public static bool NobodyAskedFor(IReadOnlyList<string> outputPaths)
+    {
+        var targets = outputPaths.Select(CacheTarget).ToList();
+        if (targets.Count == 0 || targets.Any(t => t is null))
+        {
+            return false;
+        }
+
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(30);
+        var source = targets[0]!.Value.SourceId;
+        var wanted = Wanted.Where(w => w.Key.SourceId == source && w.Value > since).Select(w => w.Key.Index).ToHashSet();
+        return wanted.Count > 0 && !targets.Any(t => wanted.Contains(t!.Value.Index));
+    }
+
     private static string CallerToken(IReadOnlyList<string> outputPaths)
     {
         var target = outputPaths.Select(CacheTarget).FirstOrDefault(t => t is not null);
@@ -205,7 +244,7 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
 
             var token = CallerToken(outputPaths);
             __result = FromTentacleOrWhole(__instance, ____mediaEncoder.EncoderPath, InputUrl(inputPath), partialArgs,
-                outputPaths, token, cancellationToken);
+                outputPaths, FileIndexes(args, outputPaths), token, cancellationToken);
             return false;
         }
         catch (Exception ex)
@@ -227,12 +266,40 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
             : null;
     }
 
-    private static async Task FromTentacleOrWhole(object encoder, string ffmpeg, string url, string args,
-        List<string> outputPaths, string token, CancellationToken cancellationToken)
+    /// <summary>
+    /// Each output's track number inside the file, from Jellyfin's own <c>-map 0:n</c>. Not the number in
+    /// the output's name: Jellyfin counts the subtitle files beside a title first, so the ones Tentacle
+    /// writes move every track inside the file up, and its "4" became the file's "2".
+    /// </summary>
+    public static Dictionary<string, int> FileIndexes(string args, IReadOnlyList<string> outputPaths)
     {
-        var got = await FromTentacle(outputPaths, token, cancellationToken).ConfigureAwait(false);
+        var found = new Dictionary<string, int>();
+        foreach (var output in outputPaths)
+        {
+            var end = args.IndexOf("\"" + output + "\"", StringComparison.Ordinal);
+            var map = end < 0 ? -1 : args.LastIndexOf("-map 0:", end, StringComparison.Ordinal);
+            if (map >= 0 && int.TryParse(args[(map + 7)..end].Split(' ')[0], out var index))
+            {
+                found[output] = index;
+            }
+        }
+
+        return found;
+    }
+
+    private static async Task FromTentacleOrWhole(object encoder, string ffmpeg, string url, string args,
+        List<string> outputPaths, Dictionary<string, int> fileIndexes, string token, CancellationToken cancellationToken)
+    {
+        var got = await FromTentacle(outputPaths, fileIndexes, token, cancellationToken).ConfigureAwait(false);
         if (got > 0)
         {
+            return;
+        }
+
+        if (NobodyAskedFor(outputPaths))
+        {
+            _logger?.LogInformation(
+                "[Tentacle] {Count} other subtitle track(s) of Tentacle VOD {Url} not read: nobody asked for them", outputPaths.Count, url);
             return;
         }
 
@@ -243,11 +310,12 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
     /// Tentacle's copies of the tracks Jellyfin wants, written where Jellyfin
     /// keeps them. How many there were (0: Jellyfin reads the file itself).
     /// </summary>
-    private static async Task<int> FromTentacle(List<string> outputPaths, string token, CancellationToken cancellationToken)
+    private static async Task<int> FromTentacle(List<string> outputPaths, Dictionary<string, int> fileIndexes, string token, CancellationToken cancellationToken)
     {
         var baseUrl = Plugin.Instance?.Configuration?.TentacleUrl?.TrimEnd('/');
         var srts = outputPaths.Where(p => p.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
-            .Select(p => (Path: p, Target: CacheTarget(p))).Where(x => x.Target is not null).ToList();
+            .Select(p => (Path: p, Target: CacheTarget(p), Index: fileIndexes.GetValueOrDefault(p, -1)))
+            .Where(x => x.Target is not null && x.Index >= 0).ToList();
         if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token) || srts.Count == 0)
         {
             _logger?.LogInformation(
@@ -273,10 +341,10 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
                 ? t.EnumerateArray().Where(e => e.ValueKind == System.Text.Json.JsonValueKind.Number).Select(e => e.GetInt32()).ToHashSet()
                 : new HashSet<int>();
             var n = 0;
-            foreach (var (path, target) in srts.Where(x => have.Contains(x.Target!.Value.Index)))
+            foreach (var (path, _, index) in srts.Where(x => have.Contains(x.Index)))
             {
                 using var one = await TentacleClient.GetAsync(
-                    $"{baseUrl}/api/subtitles/{sourceId}/stream/{target!.Value.Index}.srt?{key}", cancellationToken).ConfigureAwait(false);
+                    $"{baseUrl}/api/subtitles/{sourceId}/stream/{index}.srt?{key}", cancellationToken).ConfigureAwait(false);
                 if (!one.IsSuccessStatusCode)
                 {
                     continue;
