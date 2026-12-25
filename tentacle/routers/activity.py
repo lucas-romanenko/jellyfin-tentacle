@@ -1122,7 +1122,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         if user and user.is_admin and _sees_others(user):
             visible, asked = (lambda u: True), set(requester_ids)
         elif user and user.is_admin:
-            visible = lambda u: requester_ids.get(req_key(u), user.id) == user.id  # noqa: E731
+            visible = lambda u: not_others(req_key(u))  # noqa: E731
             asked = user_requests
         else:
             visible = lambda u: req_key(u) in user_requests  # noqa: E731
