@@ -444,22 +444,31 @@ var Details = {
                 });
             }
 
-            var similarPromise = self.fetchSimilar(api, itemId).catch(function() { return []; });
+            // More Like This takes seconds on a large library: it joins the page
+            // when it is there, the rest doesn't wait. A season doesn't show it.
+            var similar = [], drawn = false;
+            if (item.Type !== 'Season') {
+                self.fetchSimilar(api, itemId).catch(function() { return []; }).then(function(list) {
+                    if (stale()) return;
+                    similar = list;
+                    if (drawn) self.addSimilar(panel, similar);
+                });
+            }
             var castPromise = Promise.resolve(item.People || []);
             var seasonsPromise = item.Type === 'Series' ? self.fetchSeasons(api, itemId).catch(function() { return []; }) : Promise.resolve([]);
             var episodesPromise = (item.Type === 'Episode' && item.SeasonId) ? self.fetchEpisodes(api, item.SeriesId, item.SeasonId).catch(function() { return []; }) : ((item.Type === 'Season' && item.SeriesId) ? self.fetchEpisodes(api, item.SeriesId, item.Id).catch(function() { return []; }) : Promise.resolve([]));
 
-            return Promise.all([similarPromise, castPromise, seasonsPromise, episodesPromise]).then(function(results) {
+            return Promise.all([castPromise, seasonsPromise, episodesPromise]).then(function(results) {
                 if (stale()) return;
-                var similar = results[0];
-                var cast = results[1];
-                var seasons = results[2];
-                var episodes = results[3];
+                var cast = results[0];
+                var seasons = results[1];
+                var episodes = results[2];
                 
                 if (item.Type === 'Season') {
                     self.renderSeasonDetails(item, episodes);
                 } else {
                     self.renderDetails(item, similar, cast, seasons, episodes, [], { title: '', items: [] });
+                    drawn = true;
                     Promise.all([
                         self.fetchSpecialFeatures(api, item).catch(function() { return []; }),
                         self.fetchCollectionItems(api, item).catch(function() { return { title: '', items: [] }; })
@@ -681,6 +690,53 @@ var Details = {
         }).catch(function() {
             return null;
         });
+    },
+
+    SECTION_ARROWS: '<div class="moonfin-section-arrows">' +
+        '<button class="moonfin-section-arrow moonfin-arrow-left" aria-label="Scroll left">' +
+            '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>' +
+        '</button>' +
+        '<button class="moonfin-section-arrow moonfin-arrow-right" aria-label="Scroll right">' +
+            '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>' +
+        '</button>' +
+    '</div>',
+
+    similarSection: function(similar) {
+        if (!similar.length) return '';
+        var self = this;
+        var serverUrl = window.ApiClient.serverAddress();
+        var cards = similar.slice(0, 12).map(function(sim) {
+            var simPosterTag = sim.ImageTags ? sim.ImageTags.Primary : null;
+            var simPosterUrl = simPosterTag ? serverUrl + '/Items/' + sim.Id + '/Images/Primary?maxHeight=400&quality=80' : '';
+            var simWatched = sim.UserData && sim.UserData.Played;
+            var simFavorite = sim.UserData && sim.UserData.IsFavorite;
+            return '<div class="moonfin-similar-card moonfin-focusable" data-item-id="' + self.escAttr(sim.Id) + '" data-type="' + self.escAttr(sim.Type) + '" tabindex="0">' +
+                '<div class="moonfin-similar-poster">' +
+                    (simPosterUrl ? '<img src="' + simPosterUrl + '" alt="" loading="lazy">' : '') +
+                    (simFavorite ? self.buildFavoriteIndicator() : '') +
+                    (simWatched ? self.buildWatchedIndicator() : '') +
+                '</div>' +
+                '<span class="moonfin-similar-title">' + self.esc(sim.Name) + '</span>' +
+            '</div>';
+        }).join('');
+        return '<div class="moonfin-section moonfin-more-like-this">' +
+            '<div class="moonfin-section-header">' +
+                '<h3 class="moonfin-section-title">More Like This</h3>' +
+                this.SECTION_ARROWS +
+            '</div>' +
+            '<div class="moonfin-section-scroll">' + cards + '</div>' +
+        '</div>';
+    },
+
+    // The page is already on screen: add the row below it, and leave what is
+    // there (focus, scroll position, ratings, an open menu) alone.
+    addSimilar: function(panel, similar) {
+        var sections = panel.querySelector('.moonfin-sections');
+        if (!sections || !similar.length || sections.querySelector('.moonfin-more-like-this')) return;
+        sections.insertAdjacentHTML('beforeend', this.similarSection(similar));
+        var row = sections.querySelector('.moonfin-more-like-this');
+        this.setupSimilarCards(row);
+        this.setupScrollArrows(row);
     },
 
     renderDetails: function(item, similar, cast, seasons, episodes, features, collections) {
@@ -930,14 +986,7 @@ var Details = {
         
         var metadataHtml = metadataRows.length > 0 ? '<div class="moonfin-metadata-group">' + metadataRows.join('') + '</div>' : '';
 
-        var arrowsHtml = '<div class="moonfin-section-arrows">' +
-            '<button class="moonfin-section-arrow moonfin-arrow-left" aria-label="Scroll left">' +
-                '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>' +
-            '</button>' +
-            '<button class="moonfin-section-arrow moonfin-arrow-right" aria-label="Scroll right">' +
-                '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>' +
-            '</button>' +
-        '</div>';
+        var arrowsHtml = this.SECTION_ARROWS;
 
         var castHtml = cast.slice(0, 15).map(function(person) {
             var personImg = person.PrimaryImageTag ? 
@@ -951,20 +1000,7 @@ var Details = {
             '</div>';
         }).join('');
 
-        var similarHtml = similar.slice(0, 12).map(function(sim) {
-            var simPosterTag = sim.ImageTags ? sim.ImageTags.Primary : null;
-            var simPosterUrl = simPosterTag ? serverUrl + '/Items/' + sim.Id + '/Images/Primary?maxHeight=400&quality=80' : '';
-            var simWatched = sim.UserData && sim.UserData.Played;
-            var simFavorite = sim.UserData && sim.UserData.IsFavorite;
-            return '<div class="moonfin-similar-card moonfin-focusable" data-item-id="' + self.escAttr(sim.Id) + '" data-type="' + self.escAttr(sim.Type) + '" tabindex="0">' +
-                '<div class="moonfin-similar-poster">' +
-                    (simPosterUrl ? '<img src="' + simPosterUrl + '" alt="" loading="lazy">' : '') +
-                    (simFavorite ? self.buildFavoriteIndicator() : '') +
-                    (simWatched ? self.buildWatchedIndicator() : '') +
-                '</div>' +
-                '<span class="moonfin-similar-title">' + self.esc(sim.Name) + '</span>' +
-            '</div>';
-        }).join('');
+        var similarHtml = this.similarSection(similar);
 
         var seasonsHtml = seasons.length > 0 ? (
             '<div class="moonfin-section">' +
@@ -1165,14 +1201,7 @@ var Details = {
                             '<div class="moonfin-section-scroll">' + castHtml + '</div>' +
                         '</div>' : '') +
                     
-                    (similar.length > 0 ? 
-                        '<div class="moonfin-section">' +
-                            '<div class="moonfin-section-header">' +
-                                '<h3 class="moonfin-section-title">More Like This</h3>' +
-                                arrowsHtml +
-                            '</div>' +
-                            '<div class="moonfin-section-scroll">' + similarHtml + '</div>' +
-                        '</div>' : '') +
+                    similarHtml +
                 '</div>' +
             '</div>';
 
@@ -1486,6 +1515,18 @@ var Details = {
         }
     },
 
+    setupSimilarCards: function(root) {
+        var self = this;
+        var similarCards = root.querySelectorAll('.moonfin-similar-card');
+        for (var j = 0; j < similarCards.length; j++) {
+            (function(card) {
+                card.addEventListener('click', function() {
+                    self.showDetails(card.getAttribute('data-item-id'), card.getAttribute('data-type'));
+                });
+            })(similarCards[j]);
+        }
+    },
+
     setupPanelListeners: function(panel, item) {
         var self = this;
         
@@ -1501,14 +1542,7 @@ var Details = {
             })(actionBtns[i]);
         }
 
-        var similarCards = panel.querySelectorAll('.moonfin-similar-card');
-        for (var j = 0; j < similarCards.length; j++) {
-            (function(card) {
-                card.addEventListener('click', function() {
-                    self.showDetails(card.getAttribute('data-item-id'), card.getAttribute('data-type'));
-                });
-            })(similarCards[j]);
-        }
+        this.setupSimilarCards(panel);
 
         var seasonCards = panel.querySelectorAll('.moonfin-season-card');
         for (var k = 0; k < seasonCards.length; k++) {
