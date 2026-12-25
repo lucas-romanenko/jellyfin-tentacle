@@ -305,8 +305,11 @@ class KeywordHit:
 def match_keywords(listing: Listing, terms: list, excludes: list, match_all: bool,
                    description: bool) -> KeywordHit:
     """Typed words, whole words, accents and case folded: any (or every) term
-    in the title (and the description when asked), and no excluded one."""
-    text = listing.text(description=description)
+    in the title (and the description when asked), and no excluded one. A
+    word may ask for the guide's own mark: "Live" with "IIHF" and every word
+    needed is the live games without their replays."""
+    marked = fold(listing.title) if is_live_title(listing.title) else ""
+    text = listing.text(description=description) + marked
     terms = [t for t in terms if fold(t).strip()]
     if not terms:
         return KeywordHit(False)
@@ -315,7 +318,7 @@ def match_keywords(listing: Listing, terms: list, excludes: list, match_all: boo
         if found:
             return KeywordHit(False, near=f"“{found[0]}” but not every word")
         return KeywordHit(False)
-    bad = any_of(listing.text(description=True), excludes)
+    bad = any_of(listing.text(description=True) + marked, excludes)
     if bad:
         return KeywordHit(False, near=f"“{found[0]}” but it says “{bad}”")
     return KeywordHit(True, why=" + ".join(f"“{t}”" for t in found))
