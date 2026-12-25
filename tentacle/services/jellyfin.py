@@ -2220,6 +2220,12 @@ def _path_tail(path, parts: int):
     return "/".join(pieces[-parts:]).casefold()
 
 
+# Jellyfin lists a download only once a scan has passed it. One newer than this
+# and not listed is "not yet", not "removed": deleting its row took the download
+# request with it, and nobody was told the title was ready.
+SWEEP_LEAVES_NEW_HOURS = 24
+
+
 def sweep_orphaned_downloads(db) -> int:
     """Remove Tentacle DB records for downloaded content no longer in Jellyfin.
 
@@ -2311,11 +2317,17 @@ def sweep_orphaned_downloads(db) -> int:
             return True
         return False
 
+    from datetime import datetime, timedelta
+    new_since = datetime.utcnow() - timedelta(hours=SWEEP_LEAVES_NEW_HOURS)
+
+    def _new(row):
+        return row.downloaded_at is not None and row.downloaded_at > new_since
+
     orphan_movies = [m for m in radarr_movies
-                     if not _still_listed(m.tmdb_id, jf_movie_ids, _path_tail(m.radarr_path, 2),
+                     if not _new(m) and not _still_listed(m.tmdb_id, jf_movie_ids, _path_tail(m.radarr_path, 2),
                                           jf_movie_tails, m.title)]
     orphan_series = [s for s in sonarr_series
-                     if not _still_listed(s.tmdb_id, jf_series_ids, _path_tail(s.sonarr_path, 1),
+                     if not _new(s) and not _still_listed(s.tmdb_id, jf_series_ids, _path_tail(s.sonarr_path, 1),
                                           jf_series_tails, s.title)]
 
     allowance = max(SWEEP_MIN_ALLOWANCE, int(total_rows * SWEEP_MAX_FRACTION))
@@ -2510,6 +2522,8 @@ def run_full_jellyfin_pipeline(db, log_prefix: str = "Pipeline", refresh_playlis
         stats["library_scan"] = jf.wait_for_library_scan(max_wait=120)
     except Exception as e:
         logger.warning(f"[{log_prefix}] Library scan failed: {e}")
+    # Before the listings below, so they saw the whole library when this is False
+    stats["scan_still_running"] = jf.library_scan_running()
 
     # Step 3: Push tags
     try:
