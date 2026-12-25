@@ -913,17 +913,23 @@ class _StreamSlots:
         return victims
 
     async def _clear_and_grant(self, kind: str, owner: "str | None", stream_key: "str | None",
-                               films_only: bool) -> "_Lease | None":
+                               films_only: bool, limit: int = 0, provider_id: "int | None" = None,
+                               provider_limit: int = 0) -> "_Lease | None":
         """A recording under protection: stop every viewer and film pull and
         take a slot in the same step, before anything is awaited -- so a
         waiter woken while the victims stop finds a recording running (and
-        is refused), never a free slot. None when there was nothing to stop
-        (the ordinary path decides then). Every victim freed a slot, so the
-        count never goes over the limit."""
+        is refused), never a free slot. None when there was nothing to stop,
+        or when that left no room on this recording's own account: the slots
+        freed may be another provider's (#704), and its own may be held by a
+        recording. The ordinary path decides then."""
         victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"))
         if not victims:
             return None
-        lease = self._grant(kind, owner, stream_key)
+        if not self._fits(limit, provider_id, provider_limit):
+            await self._stop_victims(victims, owner)
+            self._wake()
+            return None
+        lease = self._grant(kind, owner, stream_key, provider_id)
         try:
             await self._stop_victims(victims, owner)
         except asyncio.CancelledError:
@@ -1269,9 +1275,9 @@ class _StreamSlots:
         cap = unattended_cap(plimit, account_max) if kind in _UNATTENDED_KINDS and pid is not None else None
         if self.protect:
             if kind == "recording":
-                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain)
+                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain,
+                                                    limit=limit, provider_id=pid, provider_limit=plimit)
                 if lease is not None:
-                    lease.provider_id = pid
                     return lease
             elif self.recording_active() and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
