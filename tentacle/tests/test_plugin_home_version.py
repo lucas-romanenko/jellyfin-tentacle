@@ -70,12 +70,14 @@ class RefreshIsScopedToTheUser(unittest.TestCase):
                      "TentacleTmdbController.ClearCache", "ClearSettingsCache"):
             self.assertNotIn(kept, scoped)
 
-    def test_without_a_user_everything_is_cleared_as_before(self):
+    def test_without_a_user_everything_but_the_ratings_is_cleared(self):
         full = self.REFRESH[self.REFRESH.index("else", self.REFRESH.index("if (homeOnly)")):]
         for cleared in ("_homeScreenManager.ClearCache()", "TentacleHomeController.ClearSectionCache()",
-                        "TentacleDiscoverController.ClearCache()", "MdbListCacheService.Clear()",
-                        "TentacleTmdbController.ClearCache()", "TentacleConfigController.ClearCache()"):
+                        "TentacleDiscoverController.ClearCache()", "TentacleMdbListController.ClearSettingsCache()",
+                        "TentacleTmdbController.ClearSettingsCache()", "TentacleConfigController.ClearCache()"):
             self.assertIn(cleared, full)
+        # The ratings themselves stay (test_plugin_ratings_backoff.py)
+        self.assertNotIn("MdbListCacheService.Clear()", full)
 
     BROADCAST = _block(TENTACLE, "private async Task<int> BroadcastLibraryChanged(")
 

@@ -126,7 +126,9 @@ public class TentacleController : ControllerBase
         const int playlistCount = 0;
 
         // Step 2: Clear caches. A home save only needs the user's home config (and their
-        // cached row contents); the 7-day ratings, TMDB and Discover caches stay.
+        // cached row contents); the Discover cache stays. The MDBList and TMDB ratings stay
+        // either way: this runs at every playlist change, a hundred times a day on a busy
+        // install, and each MDBList rating read again counts against the key's daily limit.
         if (homeOnly)
         {
             _homeScreenManager.ClearCache(userId);
@@ -138,8 +140,7 @@ public class TentacleController : ControllerBase
             TentacleHomeController.ClearSectionCache();
             TentacleDiscoverController.ClearCache();
             TentacleMdbListController.ClearSettingsCache();
-            Services.MdbListCacheService.Clear();
-            TentacleTmdbController.ClearCache();
+            TentacleTmdbController.ClearSettingsCache();
             TentacleConfigController.ClearCache();
         }
 
