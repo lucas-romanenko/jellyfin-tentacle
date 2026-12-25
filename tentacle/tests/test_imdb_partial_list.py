@@ -29,6 +29,8 @@ def _fresh_db():
 
 
 class _Resp:
+    headers = {}
+
     def __init__(self, status=200, payload=None):
         self.status_code = status
         self._payload = payload
