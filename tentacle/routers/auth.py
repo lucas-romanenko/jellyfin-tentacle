@@ -439,7 +439,7 @@ def _has_internal_secret(request: Request, db: Session) -> bool:
     if not provided:
         return False
     secret = get_setting(db, "internal_secret", "")
-    return bool(secret) and hmac.compare_digest(provided, secret)
+    return bool(secret) and hmac.compare_digest(provided.encode(), secret.encode())
 
 
 def require_internal_or_admin(request: Request, db: Session = Depends(get_db)):

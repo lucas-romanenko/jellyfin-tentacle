@@ -39,7 +39,7 @@ def _check_webhook_auth(request: Request, db: Session) -> None:
         )
         return
     provided = request.headers.get("X-Tentacle-Secret") or request.query_params.get("secret") or ""
-    if not (provided and hmac.compare_digest(provided, secret)):
+    if not (provided and hmac.compare_digest(provided.encode(), secret.encode())):
         logger.warning("[Sonarr webhook] Rejected webhook with missing/invalid secret")
         raise HTTPException(401, "Invalid or missing webhook secret")
 

@@ -1657,7 +1657,10 @@ def _normalize_proxy_url(url: str) -> str:
     """
     from urllib.parse import unquote, urlparse
     for _ in range(3):
-        if urlparse(url).scheme in ("http", "https"):
+        try:
+            if urlparse(url).scheme in ("http", "https"):
+                return url
+        except ValueError:      # "http://[::1": refused by the allowlist check
             return url
         decoded = unquote(url)
         if decoded == url:
