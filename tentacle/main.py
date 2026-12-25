@@ -6,6 +6,7 @@ FastAPI app with all routers
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import MutableHeaders
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -250,6 +251,7 @@ def _run_scheduled_sync():
 
         # Run full Jellyfin pipeline: library scan → wait → push tags → refresh playlists → home config
         logger.info("Running Jellyfin pipeline (scan, tags, playlists)")
+        pipeline_stats = {}
         try:
             from services.jellyfin import run_full_jellyfin_pipeline
             # The per-user pass below refreshes every playlist for every user;
@@ -307,10 +309,11 @@ def _run_scheduled_sync():
         # Deliberately BEFORE the EPG sync: that ends by starting Jellyfin's guide
         # refresh, and reading the whole library while Jellyfin rewrites its
         # guide is exactly when the listing timed out (#27).
+        # With the scan still running it waits for services.after_scan.
         logger.info("Sweeping orphaned downloads")
         try:
             from services.jellyfin import sweep_orphaned_downloads
-            orphans = sweep_orphaned_downloads(db)
+            orphans = 0 if pipeline_stats.get("scan_still_running") else sweep_orphaned_downloads(db)
             if orphans:
                 log_activity(db, "orphan_sweep", f"Removed {orphans} orphaned download(s) from DB")
         except Exception as e:
@@ -486,6 +489,14 @@ def _run_scheduled_sync():
             _rollback(db)
             logger.error(f"Artwork sync failed: {e}")
 
+        if pipeline_stats.get("scan_still_running"):
+            try:
+                from services import after_scan
+                after_scan.finish(db)
+            except Exception as e:
+                _rollback(db)
+                logger.error(f"Second look after Jellyfin's scan failed: {e}")
+
         logger.info("Scheduled sync complete")
     except Exception as e:
         _rollback(db)
@@ -615,6 +626,13 @@ def reschedule_music_reconcile(time_str: str = None) -> bool:
                       replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=3600)
     logger.info(f"Music check scheduled: daily at {hour:02d}:{minute:02d}")
     return True
+
+
+def _schedule_memory(scheduler) -> None:
+    """Memory that finished threads freed goes back to the system (services/memory.py)."""
+    from services import memory
+    scheduler.add_job(memory.give_back, IntervalTrigger(minutes=memory.EVERY_MINUTES), id="memory",
+                      replace_existing=True, max_instances=1, coalesce=True)
 
 
 def schedule_once(fn, delay_seconds: int, job_id: str) -> None:
@@ -805,6 +823,8 @@ def setup_scheduler(db):
         coalesce=True,
     )
     logger.info("Release checks for searching titles scheduled: every 10 min")
+
+    _schedule_memory(scheduler)
 
     # Stream health: daily rotating-batch probe of VOD streams + recheck of
     # known-bad entries (auto-clears recovered streams).
@@ -1466,6 +1486,21 @@ async def _tmdb_unreachable(request: Request, exc: TMDBConnectionError):
     logger.warning(f"{request.method} {request.url.path}: {exc}")
     return JSONResponse(status_code=503, content={"detail": "TMDB could not be reached. Try again later."})
 
+
+@app.exception_handler(RequestValidationError)
+async def _refused_body(request: Request, exc: RequestValidationError):
+    # FastAPI's own answer repeats the refused value. NaN, Infinity or half an
+    # emoji can't be written as JSON, so that 422 became a 500 with a traceback.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"type": e["type"], "loc": [str(p).encode("utf-8", "replace").decode() if isinstance(p, str) else p
+                                    for p in e["loc"]], "msg": e["msg"]} for e in exc.errors()]})
+
+@app.exception_handler(UnicodeEncodeError)
+async def _half_a_character(request: Request, exc: UnicodeEncodeError):
+    # Half an emoji ("\\ud83d") inside a free-form body: nothing can store it.
+    if exc.reason == "surrogates not allowed":
+        return JSONResponse(status_code=400, content={"detail": "The text contains a broken character"})
+    return await global_exception_handler(request, exc)
 
 @app.exception_handler(OverflowError)
 async def _id_out_of_range(request: Request, exc: OverflowError):

@@ -47,7 +47,11 @@ Tentacle's own reads of a title ahead of time (its subtitles, read by
 services.subtitles: the request carries BACKGROUND_HEADER) work the same
 way on a "background" lease, below downloads. They are not tied to anyone
 watching: someone starting to play takes the slot, the read waits and
-carries on from its byte.
+carries on from its byte. A read of the very title someone is watching
+doesn't wait for them to stop (#1063: the subtitle they picked came after
+the film): it shares their playback as Jellyfin's work for the title
+(`_ride`), reading only while the player isn't, and goes back to a slot of
+its own when the playback ends.
 
 Both unattended kinds keep to fewer connections than viewers (#996,
 routers.livetv `unattended_cap`): the panel's max_connections, else 1. On a
@@ -709,6 +713,15 @@ def _range_start(range_header: Optional[str]) -> int:
     return _range_bounds(range_header)[0]
 
 
+def _made_progress(since_open: int, seconds: float) -> bool:
+    """Whether a connection that ended had served the player, so the next drop
+    starts a new budget of attempts. One that sent nothing never does: it is
+    given up by the read timeout, which is itself as long as "it lasted", and
+    a provider that accepts and then says nothing was asked for ever, its
+    connection slot held for as long as the player waited."""
+    return since_open >= PROGRESS_RESET_BYTES or (since_open > 0 and seconds >= 30.0)
+
+
 # A page is never the film: a real file sent with a wrong type is still big.
 _PAGE_MAX_BYTES = 1 << 20
 
@@ -1334,7 +1347,7 @@ async def vod_stream(kind: str, token_file: str, request: Request, db: Session =
                 reader.resp = None
                 if pb.upstream is resp:
                     pb.upstream = None
-                if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+                if _made_progress(since_open, loop.time() - opened_at):
                     attempts = 0                # a connection that lasted or delivered resets the budget
                 if attempts >= RECONNECT_ATTEMPTS:
                     logger.error(f"[VOD] {owner}: stream lost after {sent} bytes, giving up: {reason}")
@@ -1438,6 +1451,95 @@ async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit:
     return lease
 
 
+def _playing(owner: str) -> "Optional[_Playback]":
+    """A running playback of this title (`owner` names it) that Tentacle's own
+    read of it can share (#1063); None when nobody plays it or its first
+    answer (the file's size) isn't in yet."""
+    for pb in _playbacks.values():
+        if pb.owner == owner and not pb.stopped.is_set() and pb.size:
+            return pb
+    return None
+
+
+async def _ride(pb: _Playback, dl: "_Download", client, url, guard, headers, pos: int, end, last):
+    """Tentacle's own read of a title someone is watching, through their
+    playback (#1063): its one provider connection, as Jellyfin's work for the
+    title (`_Reader.work`), so the player comes first and this reads only
+    while the player is not reading (its buffer full). Yields the bytes from
+    `pos`; returns at the end of the range, or when the playback has ended
+    (its viewer stopped: the read then carries on on a slot of its own).
+
+    Why: on an account that carries one stream, a background read waited for
+    the account to be free (#996), so a subtitle someone picked while
+    watching a converted film arrived only after they stopped."""
+    loop = asyncio.get_running_loop()
+    reader = _Reader(dl.client, work=True)
+    reader.waiting = False      # it wants the connection only while the player doesn't
+    pb.waiters.append(reader)
+    pb.active_bodies += 1       # a playback isn't given up for idle while this reads through it
+
+    def alive() -> bool:
+        return not pb.stopped.is_set() and _playbacks.get(pb.token) is pb and not dl.superseded
+
+    logger.info(f"[VOD] {dl.owner}: background read shares the playback from byte {pos} "
+                f"(someone is watching it)")
+    try:
+        while alive():
+            if last is not None and pos > last:
+                return
+            if reader.resp is None:
+                if not await _wait_turn(pb, reader) or not alive():
+                    return
+                async with pb.open_lock:
+                    if pb.holder is not reader:
+                        continue
+                    await pb.settle()
+                    rng = f"bytes={pos}-" + (str(end) if end is not None else "")
+                    try:
+                        again = await _open_with_retry(client, "GET", url, dict(headers, Range=rng), guard,
+                                                       dl.owner, stopped=lambda: not alive())
+                    except HTTPException:
+                        return                      # carries on on a slot of its own
+                    got = _content_range(again.headers.get("content-range"))[0]
+                    if again.status_code != 206 or got not in (None, pos) or pb.holder is not reader:
+                        pb.close_upstream(again)
+                        return
+                    reader.resp = again
+                    reader.since = reader.last_chunk = loop.time()
+                    pb.upstream = again
+            resp = reader.resp
+            try:
+                async for chunk in resp.aiter_bytes():
+                    if not alive() or reader.resp is not resp:
+                        break
+                    pos += len(chunk)
+                    yield chunk
+                    reader.last_chunk = loop.time()
+                    if pb.waiters and pb.holder is reader:
+                        nxt = _next_turn(pb, reader, reader.last_chunk)
+                        if nxt is not None:
+                            pb.take(nxt)            # the player wants data: it goes first
+                            break
+            except (httpx.HTTPError, httpx.StreamError):
+                pass
+            if reader.resp is resp and pb.holder is reader:
+                # The body ended or dropped: the next pass reopens from `pos`.
+                pb.close_upstream(resp)
+                reader.resp = None
+                if pb.upstream is resp:
+                    pb.upstream = None
+                if last is None or pos <= last:
+                    await asyncio.sleep(RESUME_FIRST_DELAY)
+    finally:
+        if reader.resp is not None:
+            if pb.upstream is reader.resp:
+                pb.upstream = None
+            pb.close_upstream(reader.resp)
+            reader.resp = None
+        pb.active_bodies -= 1
+        pb.hand_on(reader)
+
+
 async def _download(db, request: Request, kind: str, token_file: str, url: str, guard, ua: str, owner: str,
                     lease_kind: str = "download"):
     """A title downloaded to watch offline, or read by Tentacle in the
@@ -1467,21 +1569,29 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
                 old.lease = None
     slot_args = (limit, pid, provider_limit, protect, account_max)
     got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
+    shared = None
     if got is None and lease_kind == "background":
         # Tentacle's own read (#996): it waits, its request open, while the
         # account is in use (ffmpeg's -rw_timeout covers it), instead of
-        # being refused while someone watches.
-        logger.info(f"[VOD] {owner}: background read waits — the provider connection is in use")
+        # being refused while someone watches. When that someone watches
+        # this very title, it shares their playback instead (#1063, _ride).
+        shared = _playing(owner)
+        if shared is None:
+            logger.info(f"[VOD] {owner}: background read waits — the provider connection is in use")
         held = asyncio.get_running_loop().time()
-        while got is None and not dl.superseded \
+        while got is None and shared is None and not dl.superseded \
                 and asyncio.get_running_loop().time() - held < DOWNLOAD_HOLD_SECONDS:
             if await request.is_disconnected():
                 break
             got = await _download_slot(dl, *slot_args, DOWNLOAD_RETRY_SECONDS)
+            if got is None:
+                shared = _playing(owner)
         if got is not None and dl.superseded:
             livetv._stream_slots.release_lease(got)
             dl.lease = got = None
-    if got is None:
+        if dl.superseded:
+            shared = None
+    if got is None and shared is None:
         logger.info(f"[VOD] {owner}: download not started — every connection is in use for watching or recording")
         raise HTTPException(503, "Every connection to the provider is in use for watching right now. "
                                  "The download can start when one is free.")
@@ -1491,6 +1601,39 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
     if range_header:
         headers["Range"] = range_header
     client = _client()
+    state = {"done": False}
+
+    def finish():
+        if state["done"]:
+            return
+        state["done"] = True
+        if dl in _downloads:
+            _downloads.remove(dl)
+        if dl.resp is not None:
+            task = asyncio.get_running_loop().create_task(dl.resp.aclose())
+            _pending_releases.add(task)
+            task.add_done_callback(_pending_releases.discard)
+            dl.resp = None
+        if dl.lease is not None:
+            livetv._stream_slots.release_lease(dl.lease)
+            dl.lease = None
+
+    if got is None:
+        # Through the playback (the body rides it from the first byte): the
+        # answer comes from what the playback's first open said.
+        size = shared.size
+        if start >= size or (end is not None and end < start):
+            raise HTTPException(416, "Range not satisfiable")
+        end = size - 1 if end is None else min(end, size - 1)
+        status = 206 if range_header else 200
+        passthrough = {"content-length": str(end - start + 1), "accept-ranges": "bytes"}
+        if status == 206:
+            passthrough["content-range"] = f"bytes {start}-{end}/{size}"
+        _downloads.append(dl)
+        return _VodResponse(_download_body(dl, client, url, guard, headers, start, end, end,
+                                           slot_args, finish),
+                            status_code=status, media_type=shared.content_type or "video/mp4",
+                            headers=passthrough, finish=finish)
     try:
         resp = await _open_with_retry(client, "GET", url, headers, guard, owner, stopped=lambda: dl.lost)
     except BaseException:
@@ -1522,22 +1665,6 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
     _downloads.append(dl)
     what = "downloading to watch offline" if lease_kind == "download" else "read in the background"
     logger.info(f"[VOD] {owner}: {what} from byte {start}" + (f" of {size}" if size else ""))
-    state = {"done": False}
-
-    def finish():
-        if state["done"]:
-            return
-        state["done"] = True
-        if dl in _downloads:
-            _downloads.remove(dl)
-        if dl.resp is not None:
-            task = asyncio.get_running_loop().create_task(dl.resp.aclose())
-            _pending_releases.add(task)
-            task.add_done_callback(_pending_releases.discard)
-            dl.resp = None
-        if dl.lease is not None:
-            livetv._stream_slots.release_lease(dl.lease)
-            dl.lease = None
 
     return _VodResponse(_download_body(dl, client, url, guard, headers, start, end, last,
                                        slot_args, finish),
@@ -1546,6 +1673,7 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
 
 async def _download_body(dl: _Download, client, url, guard, headers, start, end, last, slot_args, finish):
     sent = 0
+    dl_failed_on = None      # a playback whose ride gave nothing (#1063): not ridden again
     attempts = 0
     loop = asyncio.get_running_loop()
     opened_at = loop.time()
@@ -1563,6 +1691,21 @@ async def _download_body(dl: _Download, client, url, guard, headers, start, end,
                     dl.waits += 1
                     held = loop.time()
                     while dl.lease is None:
+                        pb = _playing(dl.owner) if dl.kind == "background" else None
+                        if pb is not None and pb is not dl_failed_on:
+                            # Someone watches this title: read through their playback (#1063).
+                            before = sent
+                            async for chunk in _ride(pb, dl, client, url, guard, headers, start + sent, end, last):
+                                sent += len(chunk)
+                                dl.last_used = loop.time()
+                                yield chunk
+                            await pb.settle()       # its connection closed before one of our own opens
+                            if dl.superseded or (last is not None and start + sent > last):
+                                return
+                            if sent == before and _playing(dl.owner) is pb:
+                                dl_failed_on = pb   # it wouldn't serve this read: wait for a slot instead
+                            held = loop.time()
+                            continue
                         if loop.time() - held > DOWNLOAD_HOLD_SECONDS:
                             logger.warning(f"[VOD] {dl.owner}: download gave up waiting for a free connection")
                             return
@@ -1621,7 +1764,7 @@ async def _download_body(dl: _Download, client, url, guard, headers, start, end,
                 continue                            # pre-empted: wait for a slot (top of the loop)
             if end is not None and start + sent > end:
                 return
-            if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+            if _made_progress(since_open, loop.time() - opened_at):
                 attempts = 0
             if attempts >= RECONNECT_ATTEMPTS:
                 logger.error(f"[VOD] {dl.owner}: download lost after {sent} bytes, giving up: {reason}")

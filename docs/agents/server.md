@@ -317,6 +317,10 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   It then releases the VOD row itself (films `release_vod_download`, #549;
   series `release_vod_series_download`, #617) and deletes the request, so
   it doesn't depend on the webhook coming in time or at all.
+- A show's `downloaded_at` (what "Downloaded TV" sorts by): the Download
+  webhook, and each Sonarr scan from Sonarr's import history in one call
+  (`_import_dates`: a year back after a start, then what is new), so a missed
+  webhook doesn't leave an old date. Never moved back.
 - **Duplicates rule** (#872, `services/duplicates_auto.py`): setting
   `duplicates_rule` = off (default, also on upgrade) / download / stream;
   a 15-min job, nothing while off. It decides each pending duplicate
@@ -351,6 +355,9 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   record and releases its download (pipelines.md "Sonarr deletes a series").
 - **Unaired episodes** are left out of counts (Sonarr `airDateUtc`): "7/7
   +1 upcoming", not "7/8".
+- **Memory** (`services/memory.py`): glibc keeps what short threads freed in
+  per-thread pools; `give_back()` returns it to the system every 10 minutes
+  (`malloc_trim`; a live install held 2.2 GB that way).
 
 ## Playlists
 
@@ -805,8 +812,11 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   `max_connections` or else 1, so on a default install they run only while
   nothing else pulls from that account; any other pull stops them first, and
   a background read that can't start holds its request open until the
-  account is free, up to 4 h, instead of failing an attempt);
-  it belongs to no playback, so the viewer check never cuts it. It is left out
+  account is free, up to 4 h, instead of failing an attempt). Except the
+  title someone is watching right now (#1063): the read then shares that
+  playback (`_ride`: a work reader of it, the player first, one connection)
+  and goes back to its own lease when the playback ends;
+  otherwise it belongs to no playback, so the viewer check never cuts it. It is left out
   of `/api/live/streams` on purpose (the deploy guard counts that list; a
   deploy only restarts the read). A downloaded file is read from disk.
 - **Files beside the title**: `<name>.<2-letter>[.sdh][.forced].srt` (as
@@ -1793,6 +1803,11 @@ schedule or score service: games are found in the guide Tentacle serves.
   gives connections by priority then start, against each provider's
   `provider_stream_limit` and the windows of timers Tentacle didn't make;
   a first showing that can't fit takes its replay; else `waiting` with why.
+  A timer a rule booked earlier gives way when a higher-priority rule's game
+  takes its connection later (`Event.outranked`, `book._give_way`: cancelled
+  before it starts, row `waiting`), once that game is set in Jellyfin; an
+  equal or lower one keeps it (#1074). A game someone skipped or stopped
+  takes no connection (`book._set_aside`).
   Reruns (`plan.rerun`, unless the rule records replays): a team listing is
   checked against the team's real games (`schedule.py`, no key, per team
   every 6 h, kept in `DATA_DIR/team_logos/schedule-*.json`; ESPN's team

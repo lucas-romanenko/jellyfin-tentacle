@@ -47,6 +47,17 @@ class HomeRowCache(unittest.TestCase):
         start = self.refresh.index('[HttpPost("Refresh")]')
         self.assertIn("TentacleHomeController.ClearSectionCache()", self.refresh[start:start + 2500])
 
+    def test_the_hero_is_cached_too_and_checked_per_request(self):
+        start = self.home.index('[HttpGet("Hero")]')
+        body = self.home[start:self.home.index("[Http", start + 10)]
+        key = re.search(r"heroCacheKey\s*=\s*\$\"([^\"]+)\"", body)
+        self.assertIsNotNone(key, "the whole hero playlist is read at every home page")
+        for part in ("DateLastSaved", ":{userId:N}:", "RequireLogo", "RequireTrailer", "heroSort", "descending"):
+            self.assertIn(part, key.group(1))
+        self.assertLess(body.index("_sectionCache.TryGetValue"), body.index("PlaylistTitles.Read("))
+        shown = body[body.index("var heroItems"):]
+        self.assertIn("IsVisibleStandalone(user)", shown)
+
 
 if __name__ == "__main__":
     unittest.main()

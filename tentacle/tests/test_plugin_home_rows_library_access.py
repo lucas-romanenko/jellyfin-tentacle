@@ -18,7 +18,8 @@ import re
 import unittest
 from pathlib import Path
 
-API = Path(__file__).resolve().parents[2] / "tentacle-plugin" / "Api"
+PLUGIN = Path(__file__).resolve().parents[2] / "tentacle-plugin"
+API = PLUGIN / "Api"
 
 
 def _method_body(src: str, name: str) -> str:
@@ -36,12 +37,14 @@ class HomeRowsLibraryAccess(unittest.TestCase):
             with self.subTest(action=name):
                 body = _method_body(self.src, name)
                 self.assertNotIn("GetManageableItems()", body)
-                self.assertIn("VisibleEntries(playlist, user)", body)
+                self.assertNotIn("GetLinkedChildren", body)
+                self.assertIn("PlaylistTitles.Read(_libraryManager, playlist, user)", body)
 
     def test_entries_are_filtered_like_jellyfins_own_playlist_query(self):
-        helper = re.search(r"IEnumerable<BaseItem> VisibleEntries\([^)]*\)\s*=>\s*([^;]+);", self.src)
+        titles = (PLUGIN / "Services" / "PlaylistTitles.cs").read_text(encoding="utf-8")
+        helper = re.search(r"List<BaseItem> VisibleEntries\([^)]*\)\s*=>\s*([^;]+);", titles)
         self.assertIsNotNone(helper, "VisibleEntries helper not found")
-        self.assertIn("playlist.GetLinkedChildren(user)", helper.group(1))
+        self.assertIn(".GetLinkedChildren(user)", helper.group(1))
         self.assertIn("IsVisible(user)", helper.group(1))
 
     def test_cached_ids_are_rechecked_with_library_access(self):

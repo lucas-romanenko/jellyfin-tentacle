@@ -44,6 +44,13 @@ DOWNLOADED_TV_TAG = "Downloaded TV"
 SETUP_WAIT_SECONDS = 180
 PICK_DONE_SECONDS = 220
 
+# How far back a scan reads Sonarr's import history for download dates: the
+# first one after a start a year, the next ones from the last read on, with a
+# day of overlap.
+IMPORTS_FIRST_LOOK = timedelta(days=365)
+IMPORTS_OVERLAP = timedelta(days=1)
+_imports_read_at: dict = {}     # Sonarr address -> when a scan last read them
+
 
 class SonarrService:
     def __init__(self, url: str, api_key: str):
@@ -125,6 +132,22 @@ class SonarrService:
         r = self.session.get(f"{self.url}/api/v3/history/series", params={"seriesId": series_id}, timeout=15)
         r.raise_for_status()
         return r.json()
+
+    def get_import_dates(self, since: datetime) -> dict:
+        """{Sonarr series id: its newest episode import after `since`} (naive
+        UTC), one call for every series. Raises on failure."""
+        r = self.session.get(f"{self.url}/api/v3/history/since",
+                             params={"date": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                     "eventType": "downloadFolderImported"}, timeout=30)
+        r.raise_for_status()
+        newest = {}
+        for event in r.json():
+            when = _sonarr_date(event.get("date"))
+            if when is None or event.get("eventType") != "downloadFolderImported":
+                continue
+            series_id = event.get("seriesId")
+            newest[series_id] = max(newest.get(series_id, when), when)
+        return newest
 
     def get_recycle_bin(self) -> str:
         """Sonarr's recycle bin folder ("" = deleted files are gone for good). Raises on failure."""
@@ -706,15 +729,53 @@ def release_vod_series_download(db: Session, row: Series, owned: Optional[set] =
         Duplicate.resolution == "pending").delete(synchronize_session=False)
 
 
-def scan_sonarr_library(db: Session) -> dict:
+def _sonarr_date(value) -> Optional[datetime]:
+    """Sonarr's "2026-09-18T08:00:00Z" as naive UTC, None when it is none."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+    except (AttributeError, ValueError, TypeError):
+        return None
+
+
+def _import_dates(sonarr: "SonarrService", url: str, now: datetime) -> Optional[dict]:
+    """Each series' newest import since the last scan that read them; None
+    when Sonarr didn't answer (the dates stay as they are)."""
+    last = _imports_read_at.get(url)
+    try:
+        return sonarr.get_import_dates(last - IMPORTS_OVERLAP if last else now - IMPORTS_FIRST_LOOK)
+    except Exception as e:
+        logger.warning(f"Sonarr scan: couldn't read the import history ({type(e).__name__}); "
+                       f"download dates stay as they are")
+        return None
+
+
+def scan_sonarr_library(db: Session, follow_up=None) -> dict:
     """
     Scan Sonarr library and:
     1. Record downloaded series in Tentacle DB with full TMDB metadata
     2. Write NFO files with tags for Jellyfin to read
     3. Detect duplicates with VOD content
+    4. Check every series' tags in Jellyfin
+
+    follow_up() runs before step 4 when the scan found no new series: that
+    check lists the whole library (seconds, or up to its timeouts while Jellyfin
+    is busy), and the episode the scan is for needs nothing from it. A new series does: the
+    Jellyfin library scan that finds it is asked for at the end of step 4 (#819).
     """
     with _scan_lock:
-        return _scan_sonarr_library(db)
+        stats = _scan_sonarr_library(db)
+    if "error" in stats:
+        return stats
+    if follow_up and not stats["new"]:
+        follow_up()
+    with _scan_lock:
+        _push_series_tags(db, stats)
+    logger.info(
+        f"Sonarr scan complete: {stats['new']} new, {stats['updated']} updated, "
+        f"{stats['enriched']} enriched from TMDB, "
+        f"{stats['nfo_written']} NFOs written, {stats['duplicates']} duplicates found"
+    )
+    return stats
 
 
 def _scan_sonarr_library(db: Session) -> dict:
@@ -726,7 +787,7 @@ def _scan_sonarr_library(db: Session) -> dict:
 
     sonarr = SonarrService(sonarr_url, sonarr_key)
 
-    from services.tmdb import get_tmdb_token
+    from services.tmdb import for_scan, get_tmdb_token
     bearer_token = get_tmdb_token(db)
     data_dir = get_setting(db, "data_dir", "/data")
     tmdb = TMDBService(bearer_token, data_dir) if bearer_token else None
@@ -753,6 +814,11 @@ def _scan_sonarr_library(db: Session) -> dict:
             Duplicate.media_type == "series"
         ).all()
     }
+
+    # A "recently downloaded" row sorts by downloaded_at. The Download webhook
+    # sets it; an import whose webhook never came is found here.
+    scan_started = datetime.utcnow()
+    import_dates = _import_dates(sonarr, sonarr_url, scan_started)
 
     # Collect series that need NFO writing
     series_needing_nfo = []
@@ -789,10 +855,10 @@ def _scan_sonarr_library(db: Session) -> dict:
         if not tmdb_id and tmdb:
             sonarr_tvdb_id = show.get("tvdbId") or 0
             if sonarr_tvdb_id:
-                tmdb_id = tmdb.find_by_tvdb_id(sonarr_tvdb_id) or 0
+                tmdb_id = for_scan(tmdb, tmdb.find_by_tvdb_id, sonarr_tvdb_id) or 0
                 lookup_failed = tmdb.lookup_failed()
             if not tmdb_id and title:
-                details = tmdb.search_series(title, year)
+                details = for_scan(tmdb, tmdb.search_series, title, year)
                 lookup_failed = lookup_failed or tmdb.lookup_failed()
                 if details:
                     tmdb_id = details.get("tmdb_id", 0)
@@ -834,23 +900,23 @@ def _scan_sonarr_library(db: Session) -> dict:
             is_vod_row = bool(existing.source and existing.source.startswith("provider_"))
             if is_vod_row:
                 real = series_has_real_download(sonarr, show.get("id"))
-            sonarr_date = None
-            if show.get("added"):
-                try:
-                    sonarr_date = datetime.fromisoformat(show["added"].replace("Z", "+00:00")).replace(tzinfo=None)
-                except (ValueError, TypeError):
-                    sonarr_date = None
+            sonarr_date = _sonarr_date(show.get("added"))
+            imported_at = (import_dates or {}).get(show.get("id"))
             # Backfill date_added from Sonarr's added date if more accurate
             if sonarr_date and existing.source == "sonarr" and existing.date_added != sonarr_date:
                 existing.date_added = sonarr_date
                 changed = True
             # First download date for a row that had none (a VOD series later
-            # added to Sonarr). Never moved BACK: the Download webhook bumps it
-            # to the newest episode import, which is what a "recently
-            # downloaded" row should sort by.
-            if sonarr_date and existing.downloaded_at is None and real is not False:
-                existing.downloaded_at = sonarr_date
-                changed = True
+            # added to Sonarr), and the newest import when it is later. Never
+            # moved BACK: the Download webhook bumps it to the newest episode
+            # import, which is what a "recently downloaded" row should sort by.
+            if real is not False:
+                newest = existing.downloaded_at or sonarr_date
+                if imported_at and (newest is None or imported_at > newest):
+                    newest = imported_at
+                if newest != existing.downloaded_at:
+                    existing.downloaded_at = newest
+                    changed = True
             # If this was a VOD-only row, create a duplicate record
             # Skip if sonarr_path already set (intentional add via "Download More Episodes").
             # Only .strm files: no duplicate (Keep Downloaded would delete the
@@ -872,7 +938,7 @@ def _scan_sonarr_library(db: Session) -> dict:
                 stats["duplicates"] += 1
             # Backfill TMDB metadata if missing
             if tmdb and not existing.poster_path:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     existing.overview = details.get("overview") or existing.overview
                     existing.rating = details.get("rating") or existing.rating
@@ -885,7 +951,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             # Detect streaming service from TMDB studios
             if tmdb and not existing.source_tag:
                 if not details:
-                    details = tmdb.get_series_details(tmdb_id)
+                    details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     detected = detect_source_tag_from_studios(details.get("studios") or [])
                     if detected:
@@ -921,12 +987,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             series_needing_nfo.append((tmdb_id, existing))
         else:
             # Use Sonarr's added date for accurate chronological ordering
-            sonarr_date = None
-            if show.get("added"):
-                try:
-                    sonarr_date = datetime.fromisoformat(show["added"].replace("Z", "+00:00")).replace(tzinfo=None)
-                except (ValueError, TypeError):
-                    pass
+            sonarr_date = _sonarr_date(show.get("added"))
             new_series = Series(
                 tmdb_id=tmdb_id,
                 title=title,
@@ -936,11 +997,11 @@ def _scan_sonarr_library(db: Session) -> dict:
                 sonarr_monitored=sonarr_monitor_map.get(tmdb_id, False),
                 tags=[],
                 date_added=sonarr_date or datetime.utcnow(),
-                downloaded_at=sonarr_date or datetime.utcnow(),
+                downloaded_at=(import_dates or {}).get(show.get("id")) or sonarr_date or datetime.utcnow(),
             )
             # Fetch full TMDB metadata for new series
             if tmdb:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     new_series.title = details.get("title") or title
                     new_series.year = details.get("year") or year
@@ -1082,6 +1143,8 @@ def _scan_sonarr_library(db: Session) -> dict:
 
     # Single commit for all DB changes
     db.commit()
+    if import_dates is not None:
+        _imports_read_at[sonarr_url] = scan_started
 
     # Compute tags and write NFO files for all downloaded series
     from services.tagger import tentacle_owned_tags
@@ -1202,8 +1265,11 @@ def _scan_sonarr_library(db: Session) -> dict:
     except Exception as e:
         db.rollback()
         logger.error(f"Sonarr scan: putting shows into one series failed: {e}")
+    return stats
 
-    # Push tags to Jellyfin, then trigger a library scan so it picks up new NFOs
+
+def _push_series_tags(db: Session, stats: dict) -> None:
+    """Push tags to Jellyfin, then trigger a library scan so it picks up new NFOs"""
     jellyfin_url = get_setting(db, "jellyfin_url")
     jellyfin_key = get_setting(db, "jellyfin_api_key")
     jellyfin_uid = get_setting(db, "jellyfin_user_id", "")
@@ -1221,7 +1287,9 @@ def _scan_sonarr_library(db: Session) -> dict:
             tags_pushed = 0
             tags_failed = 0       # writes Jellyfin refused
             tags_not_found = 0    # tagged titles Jellyfin hasn't listed (not scanned yet)
-            for tmdb_id, db_series in all_series_by_tmdb.items():
+            all_series = db.query(Series).all()
+            for db_series in all_series:
+                tmdb_id = db_series.tmdb_id
                 if not db_series.tags:
                     continue
                 jf_item = jf_lookup.get(tmdb_id)
@@ -1252,7 +1320,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             logger.info(
                 f"Jellyfin tag sync (series): {tags_pushed} pushed, {tags_failed} failed, "
                 f"{tags_not_found} not in Jellyfin yet, "
-                f"{len(all_series_by_tmdb)} total series checked"
+                f"{len(all_series)} total series checked"
             )
         except Exception as e:
             logger.warning(f"Jellyfin tag push failed (series): {e}")
@@ -1273,10 +1341,3 @@ def _scan_sonarr_library(db: Session) -> dict:
                                     "one scan after it ends")
                 except Exception as e:
                     logger.warning(f"Failed to trigger Jellyfin scan: {e}")
-
-    logger.info(
-        f"Sonarr scan complete: {stats['new']} new, {stats['updated']} updated, "
-        f"{stats['enriched']} enriched from TMDB, "
-        f"{stats['nfo_written']} NFOs written, {stats['duplicates']} duplicates found"
-    )
-    return stats

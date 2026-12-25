@@ -8,15 +8,17 @@
 // point applies (Server → People → "Subtitles & skipping to start with",
 // rendered here too by famRenderWatchDefaults).
 
-const wch = { data: null, busy: false };
+const wch = { data: null, busy: false, next: null };
 
 async function loadWatching() {
   try {
     wch.data = await api('/api/watch/prefs');
   } catch (e) {
-    toast('Your subtitle settings could not be loaded: ' + e.message, 'error');
+    if (wch.data) toast('Your subtitle settings could not be loaded: ' + e.message, 'error');
+    else if (!e.sessionExpired) pageLoadNote('page-watching', 'Your subtitle settings could not be loaded.', loadWatching);
     return;
   }
+  pageLoadNote('page-watching');
   wchRender();
 }
 
@@ -56,13 +58,25 @@ function _wchStatus(kind, text) {
 }
 
 async function wchSave(change) {
-  if (wch.busy) return;
+  // Shown at once, so the next choice builds on it. Picked while an earlier
+  // choice is still saving: it goes out next.
+  let saved = wch.data;
+  wch.data = { ...wch.data, ...change };
+  wchRender();
+  if (wch.busy) { wch.next = { ...(wch.next || {}), ...change }; return; }
   wch.busy = true;
   _wchStatus('busy', 'Saving…');
   try {
-    wch.data = await api('/api/watch/prefs', { method: 'PUT', body: JSON.stringify(change) });
+    while (change) {
+      saved = await api('/api/watch/prefs', { method: 'PUT', body: JSON.stringify(change) });
+      change = wch.next;
+      wch.next = null;
+    }
+    wch.data = saved;
     _wchStatus('ok', 'Saved. Your devices pick it up within a few seconds.');
   } catch (e) {
+    wch.next = null;
+    wch.data = saved;
     _wchStatus('', '');
     toast(e.message, 'error');
   }

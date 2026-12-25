@@ -68,7 +68,8 @@ async function mychCheckNav() {
     const recNav = document.getElementById('nav-recordings');
     if (recNav) recNav.style.display = d.available ? '' : 'none';
   } catch (e) {
-    nav.style.display = 'none';
+    // Not known: the menu stays as it is, and is looked at again
+    if (!e.sessionExpired) setTimeout(mychCheckNav, 15000);
   }
 }
 
@@ -77,9 +78,11 @@ async function loadMyChannels() {
   try {
     d = await api('/api/my/channels');
   } catch (e) {
-    toast('Your channels could not be loaded: ' + e.message, 'error');
+    if (mych.data) toast('Your channels could not be loaded: ' + e.message, 'error');
+    else if (!e.sessionExpired) pageLoadNote('page-mychannels', 'Your channels could not be loaded.', loadMyChannels);
     return;
   }
+  pageLoadNote('page-mychannels');
   mych.data = d;
   mych.allLimit = MYCH_PAGE;
   _mychSetupNote();

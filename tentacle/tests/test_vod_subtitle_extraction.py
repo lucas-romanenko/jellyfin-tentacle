@@ -75,5 +75,29 @@ class TestSubtitleExtractionPatch(unittest.TestCase):
         self.assertIn("return null;", swap, "an argument layout it does not know is left to Jellyfin")
 
 
+class ReadySubtitlesReachThePlayer(unittest.TestCase):
+    """Source checks; the behaviour was run against a real Jellyfin."""
+
+    def setUp(self):
+        self.src = PATCH.read_text(encoding="utf-8")
+        self.menu = PATCH.with_name("SubtitleMenuFilter.cs").read_text(encoding="utf-8")
+        self.caller = PATCH.with_name("SubtitleCallerFilter.cs").read_text(encoding="utf-8")
+
+    def test_a_track_is_asked_for_by_its_number_in_the_file(self):
+        """Files beside the title move Jellyfin's own numbers up."""
+        self.assertIn('args.LastIndexOf("-map 0:"', self.src)
+        self.assertIn("have.Contains(x.Index)", self.src)
+        self.assertNotIn("have.Contains(x.Target!.Value.Index)", self.src)
+
+    def test_a_language_nobody_asked_for_is_not_read_first(self):
+        self.assertLess(self.src.index("if (NobodyAskedFor(outputPaths))"), self.src.index("await ExtractWhole("))
+        for name in ('"routeIndex"', '"subtitleStreamIndex"'):
+            self.assertIn(name, self.caller)
+
+    def test_a_file_beside_a_streamed_title_gets_an_address(self):
+        """Also for people who chose no languages: before that early return."""
+        self.assertLess(self.menu.index("ServeFilesBeside(source, playedId"), self.menu.index("prefs.Languages.Count == 0"))
+
+
 if __name__ == "__main__":
     unittest.main()

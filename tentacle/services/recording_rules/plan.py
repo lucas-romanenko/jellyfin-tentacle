@@ -83,6 +83,10 @@ class Event:
     chosen: Optional[int] = 0            # index into options, None = nothing can be recorded
     state: str = "record"                # record | replay | waiting
     reason: str = ""
+    outranked: bool = False              # waiting for a higher-priority rule's recording
+    busy: list = field(default_factory=list)   # outranked: the windows in its way
+    limit: int = 0                       # outranked: its provider's Streams at once
+    off: bool = False                    # skipped by someone, or over: records nothing, takes no connection
 
     @property
     def best(self) -> Option:
@@ -306,12 +310,18 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
             other.note = f"same {'game' if rule.kind != 'keywords' else 'programme'} as {best.airing.channel}"
         ev = Event(rule, g)
         # A replay: the same programme as an earlier event's, starting later.
+        # Not a "Live" listing that starts once the earlier one is over: a
+        # tournament's games in one arena have one title and description
+        # ("Live: IIHF World Junior Championship", "From Rogers Place"), and
+        # the second was booked only when the first had left the guide, up to
+        # half an hour into it.
         for prev in events:
             if prev.replay_of is not None:
                 continue
             p_ids = {M.identity(x.airing.title, x.airing.description) for x in prev.options}
             if any(M.identity(x.airing.title, x.airing.description) in p_ids for x in g) \
                     and best.airing.start - prev.best.airing.start >= REPLAY_AFTER \
+                    and not (M.is_live_title(best.airing.title) and best.airing.start >= prev.best.airing.stop) \
                     and not (M.is_live_title(best.airing.title) and not any(M.is_live_title(x.airing.title)
                                                                             for x in prev.options)):
                 ev.replay_of = prev.best
@@ -381,6 +391,8 @@ class Window:
     start: datetime
     stop: datetime
     title: str
+    priority: Optional[int] = None      # the rule's, for a rule's recording (None: set elsewhere)
+    event: Optional["Event"] = None     # the game itself (None: set elsewhere)
 
 
 def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str) -> list:
@@ -413,18 +425,22 @@ def fit(plans: list, held: list, limit_of) -> list:
             replays.setdefault(id(e.replay_of), []).append(e)
     decided = set()
     for e in events:
-        if e.state == "replay" or id(e) in decided:
-            continue   # a skipped replay, or decided with its first showing below
+        if e.state == "replay" or e.off or id(e) in decided:
+            continue   # a skipped replay, not recorded any more, or decided with its first showing below
         choice = _first_fitting(e, windows, limit_of)
         if choice is not None:
-            e.chosen = choice
+            e.chosen, e.outranked = choice, False
             windows.append(_window(e, e.options[choice]))
             if e.state == "waiting":
                 e.state = "record"
             continue
         busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key)
         e.chosen, e.state = None, "waiting"
-        e.reason = _busy_reason(limit_of(e.best.airing.provider_id), busy)
+        e.busy, e.limit = busy, limit_of(e.best.airing.provider_id)
+        e.reason = _busy_reason(e.limit, busy)
+        # a better rule's game has the connection: a timer this rule set
+        # earlier gives way (book._give_way), or the first to start would win
+        e.outranked = any(w.priority is not None and w.priority > e.rule.priority for w in busy)
         # its later showing, when there is one
         for r in replays.get(id(e.best), ()):
             if r.rule is not e.rule:
@@ -446,7 +462,7 @@ def _padded(e: Event, o: Option) -> tuple:
 
 def _window(e: Event, o: Option) -> Window:
     s, t = _padded(e, o)
-    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title)
+    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority, e)
 
 
 def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:

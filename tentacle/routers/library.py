@@ -7,13 +7,14 @@ import threading
 import requests
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from typing import Optional
 from models.database import get_db, get_setting, Movie, Series, ListItem, DownloadRequest, TentacleUser, Duplicate, log_deletion
 from routers.auth import get_user_from_request, require_admin
@@ -116,91 +117,97 @@ def get_library_items(
         movies_q = movies_q.filter(Movie.title.ilike(f"%{search}%"))
         series_q = series_q.filter(Series.title.ilike(f"%{search}%"))
 
-    # Build combined result
+    # What the order needs of every title; the titles themselves only for the
+    # page asked for (a big library is tens of thousands of rows).
     items = []
-
+    by = {"title_asc": "title", "title_desc": "title", "rating": "rating",
+          "year_desc": "year", "year_asc": "year"}.get(sort, "date_added")
     if not media_type or media_type == "movie":
-        movies = movies_q.order_by(Movie.date_added.desc()).all()
-        for m in movies:
-            items.append({
-                "tmdb_id": m.tmdb_id,
-                "title": m.title,
-                "year": m.year,
-                "poster_path": m.poster_path,
-                "rating": m.rating,
-                "genres": m.genres,
-                "source": m.source,
-                "source_tag": m.source_tag,
-                "tags": m.tags,
-                "media_type": "movie",
-                "date_added": m.date_added,
-            })
-
+        items += [("movie", *r) for r in movies_q.order_by(Movie.date_added.desc())
+                  .with_entities(Movie.id, Movie.tmdb_id, getattr(Movie, by)).all()]
     if not media_type or media_type == "series":
-        series = series_q.order_by(Series.date_added.desc()).all()
-        for s in series:
-            items.append({
-                "tmdb_id": s.tmdb_id,
-                "title": s.title,
-                "year": s.year,
-                "poster_path": s.poster_path,
-                "genres": s.genres,
-                "source": s.source,
-                "source_tag": s.source_tag,
-                "tags": s.tags,
-                "media_type": "series",
-                "date_added": s.date_added,
-                "following": s.sonarr_monitored or False,
-            })
+        # No rating: this page shows none for a series, so it sorts as 0
+        items += [("series", *r[:2], None if by == "rating" else r[2])
+                  for r in series_q.order_by(Series.date_added.desc())
+                  .with_entities(Series.id, Series.tmdb_id, getattr(Series, by)).all()]
 
     # Sort
-    if sort == "title_asc":
-        items.sort(key=lambda x: (x.get("title") or "").lower())
-    elif sort == "title_desc":
-        items.sort(key=lambda x: (x.get("title") or "").lower(), reverse=True)
-    elif sort == "rating":
-        items.sort(key=lambda x: x.get("rating") or 0, reverse=True)
-    elif sort == "year_desc":
-        items.sort(key=lambda x: x.get("year") or "", reverse=True)
-    elif sort == "year_asc":
-        items.sort(key=lambda x: x.get("year") or "")
+    if by == "title":
+        items.sort(key=lambda x: (x[3] or "").lower(), reverse=sort == "title_desc")
+    elif by == "rating":
+        items.sort(key=lambda x: x[3] or 0, reverse=True)
+    elif by == "year":
+        items.sort(key=lambda x: x[3] or "", reverse=sort == "year_desc")
     else:
-        items.sort(key=lambda x: x.get("date_added") or "", reverse=True)
+        items.sort(key=lambda x: x[3] or datetime.min, reverse=True)
 
     # Source tag breakdown (respects media_type + source filters, ignores source_tag + search)
     breakdown = {}
     if not media_type or media_type == "movie":
-        m_q = db.query(Movie.source_tag)
+        m_q = db.query(Movie.source_tag, func.count())
         if source == "vod":
             m_q = m_q.filter(Movie.source.like("provider_%"))
         elif source == "radarr":
             m_q = m_q.filter(Movie.source == "radarr")
-        for (tag,) in m_q.all():
+        for tag, n in m_q.group_by(Movie.source_tag).order_by(func.min(Movie.id)):
             if tag:
-                breakdown[tag] = breakdown.get(tag, 0) + 1
+                breakdown[tag] = breakdown.get(tag, 0) + n
     if not media_type or media_type == "series":
-        s_q = db.query(Series.source_tag)
+        s_q = db.query(Series.source_tag, func.count())
         if source == "vod":
             s_q = s_q.filter(Series.source.like("provider_%"))
         elif source == "radarr":
             s_q = s_q.filter(Series.source.in_(["radarr", "sonarr"]))
-        for (tag,) in s_q.all():
+        for tag, n in s_q.group_by(Series.source_tag).order_by(func.min(Series.id)):
             if tag:
-                breakdown[tag] = breakdown.get(tag, 0) + 1
+                breakdown[tag] = breakdown.get(tag, 0) + n
 
     if _sees_only_some(db, user):
         # A kids profile or a few libraries (People): only what Jellyfin lets
         # this person open, and no per-source counts that would hint at the rest.
         from services.family import visible_titles
         allowed = visible_titles(db, user)
-        items = [i for i in items if (i["media_type"], i["tmdb_id"]) in allowed]
+        items = [i for i in items if (i[0], i[2]) in allowed]
         breakdown = {}
 
     total = len(items)
     from services import watch_links
-    paginated = watch_links.linker(db, request, user).attach(items[offset:offset + limit])
+    paginated = watch_links.linker(db, request, user).attach(_library_page(db, items[offset:offset + limit]))
 
     return {"total": total, "items": paginated, "source_breakdown": breakdown}
+
+
+def _library_page(db, rows: list) -> list:
+    """The titles of these (media type, row id, ...) in their order."""
+    found = {}
+    for kind, model in (("movie", Movie), ("series", Series)):
+        ids = [r[1] for r in rows if r[0] == kind]
+        for k in range(0, len(ids), 500):
+            for t in db.query(model).filter(model.id.in_(ids[k:k + 500])):
+                found[(kind, t.id)] = t
+    items = []
+    for kind, row_id, *_ in rows:
+        t = found.get((kind, row_id))
+        if t is None:       # deleted since
+            continue
+        item = {
+            "tmdb_id": t.tmdb_id,
+            "title": t.title,
+            "year": t.year,
+            "poster_path": t.poster_path,
+            "genres": t.genres,
+            "source": t.source,
+            "source_tag": t.source_tag,
+            "tags": t.tags,
+            "media_type": kind,
+            "date_added": t.date_added,
+        }
+        if kind == "movie":
+            item["rating"] = t.rating
+        else:
+            item["following"] = t.sonarr_monitored or False
+        items.append(item)
+    return items
 
 
 def _get_list_items(list_id: int, search: Optional[str], sort: Optional[str],
@@ -735,6 +742,7 @@ def delete_download(
     jf_url = get_setting(db, "jellyfin_url", "")
     jf_key = get_setting(db, "jellyfin_api_key", "")
     jf_item_id = _validate_jellyfin_item_id(jellyfin_item_id) if jellyfin_item_id else None
+    jf_path = None      # the item's path as Jellyfin sees it
     jf = None
     if jf_url and jf_key:
         jf = JellyfinService(jf_url, jf_key, user.jellyfin_user_id)
@@ -761,9 +769,19 @@ def delete_download(
                     f"Delete-download tmdb:{tmdb_id}: supplied Jellyfin id {jf_item_id} is not "
                     f"that {jf_type.lower()} — ignoring it (user={user.display_name})")
                 jf_item_id = None
+            else:
+                jf_path = supplied.get("Path")
         if not jf_item_id:
-            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type)
+            # Only the item of the file (a show: the folder) deleted below. By
+            # TMDB id alone it could be another copy, a 4K one or a stream, and
+            # Jellyfin deletes the files with the item. None: Jellyfin's next
+            # scan drops the item.
+            from services.media_files import arr_path_parts
+            arr_path = item.radarr_path if media_type == "movie" else item.sonarr_path
+            jf_item = jf.search_by_tmdb_id(tmdb_id, media_type=jf_type, with_path=True,
+                                           file_name=(arr_path_parts(arr_path) or [None])[-1])
             jf_item_id = jf_item["Id"] if jf_item else None
+            jf_path = jf_item.get("Path") if jf_item else None
 
     # Delete from Radarr/Sonarr (removes files from disk). Track whether the
     # backend that owns the files was attempted and whether it actually succeeded
@@ -808,8 +826,17 @@ def delete_download(
 
     # Delete from Jellyfin
     jf_deleted = False
+    jf_result = "item not found"
     if jf_item_id and jf_url and jf_key:
         jf_deleted = jf.delete_item(jf_item_id)
+        jf_result = "yes" if jf_deleted else "refused"
+        # DELETE /Items also deletes the files, which Jellyfin refuses when its
+        # media folders are read-only. Radarr/Sonarr has removed them already:
+        # tell Jellyfin the path is gone, and it drops the item within a minute
+        # or so. Without that it stayed on Home until the next library scan (#910).
+        if not jf_deleted and jf_path and (radarr_deleted or sonarr_deleted):
+            if jf.notify_media_updated([jf_path], "Deleted"):
+                jf_result = "refused, told that the files are gone"
 
     # Delete from Tentacle DB (+ duplicate tombstones — deliberate delete is a
     # clean slate, the title may legitimately re-import from VOD later)
@@ -828,7 +855,7 @@ def delete_download(
     log_deletion(db, kind="download-delete", name=title, media_type=media_type, reason="manual",
                  user_name=user.display_name,
                  detail=f"{arr_name} delete (files removed): {'yes' if (radarr_deleted or sonarr_deleted) else 'not configured'}; "
-                        f"Jellyfin delete: {'yes' if jf_deleted else 'item not found'}")
+                        f"Jellyfin delete: {jf_result}")
 
     emit_library_event(f"{media_type}_removed", {
         "tmdb_id": tmdb_id, "title": title, "media_type": media_type,
@@ -845,7 +872,7 @@ def delete_download(
     logger.info(
         f"Delete-download tmdb:{tmdb_id} ({media_type}): "
         f"radarr={radarr_deleted}, sonarr={sonarr_deleted}, "
-        f"jellyfin={jf_deleted}, user={user.display_name}"
+        f"jellyfin={jf_deleted} ({jf_result}), user={user.display_name}"
     )
 
     # jf_deleted may be False if the item wasn't found in Jellyfin (already gone) —

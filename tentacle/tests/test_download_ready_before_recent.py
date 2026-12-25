@@ -24,6 +24,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
+from test_late_imports import no_thread
 from tmp_dirs import temp_dir
 
 TMDB = 333058
@@ -53,7 +54,7 @@ class _FakeJellyfin:
     def __init__(self, *a, **k):
         pass
 
-    def search_by_tmdb_id(self, tmdb_id, kind, title=None, year=None):
+    def search_by_tmdb_id(self, tmdb_id, kind, title=None, year=None, **kw):
         return {"Id": "jf-item", "Tags": []} if self.found else None
 
     def get_item_by_id(self, item_id):
@@ -152,6 +153,9 @@ class SonarrWebhookEndToEnd(unittest.TestCase):
         self.r = download_readiness
         self.r.reset()
         self.addCleanup(self.r.reset)
+        # Not found in Jellyfin queues the title for late imports: keep its
+        # worker thread from starting and outliving this test.
+        no_thread(self)
         self.maker = _maker(self)
         db = self.maker()
         from models.database import Series
@@ -183,7 +187,7 @@ class SonarrWebhookEndToEnd(unittest.TestCase):
         db = self.maker()
         try:
             with mock.patch("models.database.SessionLocal", self.maker), \
-                    mock.patch.object(sonarr, "scan_sonarr_library", lambda db: None), \
+                    mock.patch.object(sonarr, "scan_sonarr_library", lambda db, follow_up=None: None), \
                     mock.patch.object(sonarr, "WEBHOOK_QUIET_SECONDS", 0.01), \
                     mock.patch.object(sonarr, "WEBHOOK_MAX_WAIT_SECONDS", 0.05), \
                     mock.patch("services.jellyfin.JellyfinService", fake), \

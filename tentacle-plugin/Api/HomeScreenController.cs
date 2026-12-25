@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Reflection;
 using Jellyfin.Plugin.Tentacle.HomeScreen;
+using Jellyfin.Plugin.Tentacle.Services;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -52,6 +53,9 @@ public class TentacleHomeController : ControllerBase
     // How many next episodes to read before ordering them (Continue Watching, Next Up)
     private const int NextUpFetchLimit = 200;
 
+    // How many finished episodes to read for "when was this show last watched"
+    private const int LastWatchedFetchLimit = 300;
+
     /// <summary>Drops cached home-row contents (called by POST /Tentacle/Refresh).</summary>
     public static void ClearSectionCache() => _sectionCache.Clear();
 
@@ -67,6 +71,26 @@ public class TentacleHomeController : ControllerBase
             }
         }
     }
+
+    // Every save of a playlist makes a new key, and /Tentacle/Refresh is the only
+    // other thing that clears the cache, so drop expired entries as new ones come in.
+    private static void DropExpiredSections()
+    {
+        if (_sectionCache.Count <= 256)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var entry in _sectionCache)
+        {
+            if (entry.Value.Expiry <= now)
+            {
+                _sectionCache.TryRemove(entry.Key, out _);
+            }
+        }
+    }
+
     private static readonly HttpClient ProxyClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     // The home JS polls Version every 5 s without waiting for the previous answer.
@@ -377,30 +401,12 @@ public class TentacleHomeController : ControllerBase
 
         // Each show's most recently played episode: when, and when it was added
         var lastWatched = new Dictionary<Guid, (DateTime Played, DateTime Added)>();
-        foreach (var ep in _libraryManager.GetItemList(new InternalItemsQuery(user)
-        {
-            IncludeItemTypes = new[] { BaseItemKind.Episode },
-            IsPlayed = true,
-            OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
-            Recursive = true,
-            Limit = 300,
-            DtoOptions = new DtoOptions(false),
-        }).OfType<Episode>())
-        {
-            if (ep.SeriesId != Guid.Empty && !lastWatched.ContainsKey(ep.SeriesId))
-            {
-                lastWatched[ep.SeriesId] = (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
-            }
-        }
+        var watched = LastWatchedEpisodes(user, null, LastWatchedFetchLimit);
+        AddLastWatched(lastWatched, watched, user);
 
-        var entries = new List<(BaseItem Item, DateTime Played)>();
-        foreach (var item in nextUp)
+        var offered = new List<Episode>();
+        foreach (var next in nextUp.OfType<Episode>())
         {
-            if (item is not Episode next)
-            {
-                continue;
-            }
-
             // In progress: Continue Watching's resume list has it, by when it was played. Not one
             // without a last-played date: that list puts it last, past the row's limit, and
             // Jellyfin's EnableResumable = false would drop the show from Next Up too.
@@ -409,24 +415,27 @@ public class TentacleHomeController : ControllerBase
                 continue;
             }
 
-            if (next.SeriesId != Guid.Empty && !lastWatched.ContainsKey(next.SeriesId))
-            {
-                // Watched before the 300 most recent episodes: ask for this show alone
-                var ep = _libraryManager.GetItemList(new InternalItemsQuery(user)
-                {
-                    AncestorIds = new[] { next.SeriesId },
-                    IncludeItemTypes = new[] { BaseItemKind.Episode },
-                    IsPlayed = true,
-                    OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
-                    Recursive = true,
-                    Limit = 1,
-                    DtoOptions = new DtoOptions(false),
-                }).FirstOrDefault();
-                lastWatched[next.SeriesId] = ep is null
-                    ? (DateTime.MinValue, DateTime.MinValue)
-                    : (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
-            }
+            offered.Add(next);
+        }
 
+        // Shows watched before those episodes: one question for all of them. None when the list
+        // was everything the person ever finished: a show missing from it (its first episode
+        // started, never finished) has no watched episode to find.
+        if (watched.Count >= LastWatchedFetchLimit)
+        {
+            var older = offered.Select(next => next.SeriesId)
+                .Where(id => id != Guid.Empty && !lastWatched.ContainsKey(id))
+                .Distinct()
+                .ToArray();
+            if (older.Length > 0)
+            {
+                AddLastWatched(lastWatched, LastWatchedEpisodes(user, older, null), user);
+            }
+        }
+
+        var entries = new List<(BaseItem Item, DateTime Played)>();
+        foreach (var next in offered)
+        {
             var last = lastWatched.GetValueOrDefault(next.SeriesId);
             entries.Add((next, TentacleRows.NextUpDate(
                 last.Played,
@@ -435,6 +444,31 @@ public class TentacleHomeController : ControllerBase
         }
 
         return entries;
+    }
+
+    /// <summary>Episodes the person finished, most recently played first; of these shows only when given.</summary>
+    private IReadOnlyList<BaseItem> LastWatchedEpisodes(Jellyfin.Database.Implementations.Entities.User user, Guid[]? shows, int? limit)
+        => _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            AncestorIds = shows ?? Array.Empty<Guid>(),
+            IncludeItemTypes = new[] { BaseItemKind.Episode },
+            IsPlayed = true,
+            OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
+            Recursive = true,
+            Limit = limit,
+            DtoOptions = new DtoOptions(false),
+        });
+
+    /// <summary>Keeps the first (latest) episode of each show that has none yet.</summary>
+    private void AddLastWatched(Dictionary<Guid, (DateTime Played, DateTime Added)> lastWatched, IReadOnlyList<BaseItem> episodes, Jellyfin.Database.Implementations.Entities.User user)
+    {
+        foreach (var ep in episodes.OfType<Episode>())
+        {
+            if (ep.SeriesId != Guid.Empty && !lastWatched.ContainsKey(ep.SeriesId))
+            {
+                lastWatched[ep.SeriesId] = (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
+            }
+        }
     }
 
     /// <summary>A Continue Watching or Next Up row: one card per show, in order, at most <paramref name="limit"/>.</summary>
@@ -607,12 +641,8 @@ public class TentacleHomeController : ControllerBase
         }
         else
         {
-            // Group episodes by series
-            var grouped = VisibleEntries(playlist, user)
-                .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
-                .Select(g => g.Key)
-                .Where(i => i != null)
-                .ToList();
+            // One show for all of its episodes
+            var grouped = PlaylistTitles.Read(_libraryManager, playlist, user);
 
             // Apply sort from home config (same pattern as hero sort)
             // For "datecreated", trust the playlist order set by the Python backend
@@ -645,20 +675,7 @@ public class TentacleHomeController : ControllerBase
             };
 
             finalItems = sorted.Take(limit).ToList();
-            // Every save of a playlist makes a new key, and /Tentacle/Refresh is the only
-            // other thing that clears the cache, so drop expired entries as new ones come in.
-            if (_sectionCache.Count > 256)
-            {
-                var now = DateTime.UtcNow;
-                foreach (var entry in _sectionCache)
-                {
-                    if (entry.Value.Expiry <= now)
-                    {
-                        _sectionCache.TryRemove(entry.Key, out _);
-                    }
-                }
-            }
-
+            DropExpiredSections();
             _sectionCache[sectionCacheKey] = (DateTime.UtcNow.Add(SectionCacheDuration), finalItems.Select(i => i.Id).ToList());
         }
 
@@ -666,17 +683,6 @@ public class TentacleHomeController : ControllerBase
 
         return Ok(new QueryResult<BaseItemDto>(dtos));
     }
-
-    /// <summary>
-    /// A playlist's entries this user may see, in playlist order: the same filter as
-    /// Jellyfin's <c>/Items?ParentId={playlist}</c>. <c>GetLinkedChildren(user)</c> keeps
-    /// only items from libraries the user has access to; <c>IsVisible</c> adds parental
-    /// rating and tags. <c>IsVisible</c> alone does not check library access, so a
-    /// shared or public playlist, or a list holding titles from a library the user
-    /// can't open, showed those titles in the row.
-    /// </summary>
-    private static IEnumerable<BaseItem> VisibleEntries(Playlist playlist, Jellyfin.Database.Implementations.Entities.User user)
-        => playlist.GetLinkedChildren(user).Where(i => i.IsVisible(user));
 
     /// <summary>
     /// Returns a version counter that increments whenever playlists are modified.
@@ -783,48 +789,64 @@ public class TentacleHomeController : ControllerBase
             ImageTypeLimit = 3,
         };
 
-        var rawItems = VisibleEntries(playlist, user).ToArray();
-
-        // Group episodes by series, then optionally filter for polished hero look
-        var grouped = rawItems
-            .GroupBy(x => x is Episode ep ? (BaseItem)ep.Series : x)
-            .Select(g => g.Key)
-            .Where(i => i != null);
-
-        // When require_logo is true, only show items with both backdrop AND logo (title image)
-        // When false, only require a backdrop image
-        var filtered = hero.RequireLogo
-            ? grouped.Where(i => i.GetImages(ImageType.Backdrop).Any() && i.GetImages(ImageType.Logo).Any())
-            : grouped.Where(i => i.GetImages(ImageType.Backdrop).Any());
-
-        // When require_trailer is true, only show items that have at least one trailer URL
-        if (hero.RequireTrailer)
-        {
-            filtered = filtered.Where(i => i.RemoteTrailers != null && i.RemoteTrailers.Count > 0);
-        }
-
         // Apply hero-specific sort from config
         // For "datecreated", trust the playlist order from the Python backend
         // (uses Tentacle's date_added, more reliable than Jellyfin's DateCreated).
         var heroSort = hero.SortBy?.ToLowerInvariant() ?? "random";
         var descending = !string.Equals(hero.SortOrder, "Ascending", StringComparison.OrdinalIgnoreCase);
-        IEnumerable<BaseItem> sorted = heroSort switch
-        {
-            "communityrating" => descending
-                ? filtered.OrderByDescending(i => i.CommunityRating ?? 0)
-                : filtered.OrderBy(i => i.CommunityRating ?? 0),
-            "releasedate" => descending
-                ? filtered.OrderByDescending(i => i.PremiereDate ?? DateTime.MinValue)
-                : filtered.OrderBy(i => i.PremiereDate ?? DateTime.MinValue),
-            "name" => descending
-                ? filtered.OrderByDescending(i => i.SortName)
-                : filtered.OrderBy(i => i.SortName),
-            "datecreated" => filtered,
-            _ => filtered.OrderBy(_ => Random.Shared.Next()), // random
-        };
 
+        // The titles that may be shown, in order: read from the playlist once, like a row
+        // (see _sectionCache). Reading a 5,000-title playlist took 4-5 s at every home page.
+        var heroCacheKey = $"hero:{playlist.Id:N}:{playlist.DateLastSaved.Ticks}:{userId:N}:{hero.RequireLogo}:{hero.RequireTrailer}:{heroSort}:{descending}";
+        if (!_sectionCache.TryGetValue(heroCacheKey, out var cachedHero) || DateTime.UtcNow >= cachedHero.Expiry)
+        {
+            // One show for all of its episodes, then optionally filter for polished hero look
+            var grouped = PlaylistTitles.Read(_libraryManager, playlist, user);
+
+            // When require_logo is true, only show items with both backdrop AND logo (title image)
+            // When false, only require a backdrop image
+            var filtered = hero.RequireLogo
+                ? grouped.Where(i => i.GetImages(ImageType.Backdrop).Any() && i.GetImages(ImageType.Logo).Any())
+                : grouped.Where(i => i.GetImages(ImageType.Backdrop).Any());
+
+            // When require_trailer is true, only show items that have at least one trailer URL
+            if (hero.RequireTrailer)
+            {
+                filtered = filtered.Where(i => i.RemoteTrailers != null && i.RemoteTrailers.Count > 0);
+            }
+
+            IEnumerable<BaseItem> sorted = heroSort switch
+            {
+                "communityrating" => descending
+                    ? filtered.OrderByDescending(i => i.CommunityRating ?? 0)
+                    : filtered.OrderBy(i => i.CommunityRating ?? 0),
+                "releasedate" => descending
+                    ? filtered.OrderByDescending(i => i.PremiereDate ?? DateTime.MinValue)
+                    : filtered.OrderBy(i => i.PremiereDate ?? DateTime.MinValue),
+                "name" => descending
+                    ? filtered.OrderByDescending(i => i.SortName)
+                    : filtered.OrderBy(i => i.SortName),
+                "datecreated" => filtered,
+                _ => filtered, // random: drawn anew per request below
+            };
+
+            DropExpiredSections();
+            cachedHero = (DateTime.UtcNow.Add(SectionCacheDuration), sorted.Select(i => i.Id).ToList());
+            _sectionCache[heroCacheKey] = cachedHero;
+        }
+
+        IEnumerable<Guid> heroIds = heroSort is "communityrating" or "releasedate" or "name" or "datecreated"
+            ? cachedHero.Ids
+            : cachedHero.Ids.OrderBy(_ => Random.Shared.Next());
+
+        // Access is checked again per request, as for a cached row.
         var count = hero.ItemCount > 0 ? hero.ItemCount : 10;
-        var heroItems = sorted.Take(count).ToList();
+        var heroItems = heroIds
+            .Select(id => _libraryManager.GetItemById(id))
+            .OfType<BaseItem>()
+            .Where(i => i.IsVisibleStandalone(user))
+            .Take(count)
+            .ToList();
 
         var dtos = _dtoService.GetBaseItemDtos(heroItems, dtoOptions, user);
 

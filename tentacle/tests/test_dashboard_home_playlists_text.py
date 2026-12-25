@@ -47,7 +47,7 @@ class HomeAndPlaylistNames(unittest.TestCase):
     def test_auto_playlists_and_rules(self):
         src = (ESC + _const("_autoCategoryLabels") + _const("_autoCategoryOrder") + _const("RULE_FIELDS")
                + _const("OP_LABELS") + "const _LOCKED_SORT_PLAYLISTS = []; const _smartlistSortCache = {};\n"
-               + functions("pages.js", ["_sortDropdown", "loadAutoPlaylists", "loadTagRules"]))
+               + functions("pages.js", ["_sortDropdown", "dismissAutoPlaylistBanner", "loadAutoPlaylists", "loadTagRules"]))
         autos = {"auto_playlists": [{"key": f"k{i}", "name": v, "origin": v + " origin", "category": "source",
                                      "enabled": True, "item_count": 3} for i, v in enumerate(VALUES)]}
         rules = [{"id": i, "name": v + " rule", "apply_to": "both", "active": True, "output_tag": v,

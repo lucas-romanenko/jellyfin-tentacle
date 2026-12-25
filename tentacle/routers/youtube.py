@@ -439,7 +439,7 @@ class ChannelCreate(BaseModel):
     rating: Optional[str] = None
     extra_tags: list = []
     # Who it is for (Jellyfin user ids): none = the admin adding it.
-    people: list = []
+    people: list[str] = []
 
 
 @router.get("/ping")
@@ -593,7 +593,10 @@ def wrong_base_url(base: str):
     the container's view of the network can differ from Jellyfin's.
     """
     from urllib.parse import urlparse
-    parsed = urlparse(base)
+    try:
+        parsed = urlparse(base)
+    except ValueError:      # "http://[::1"
+        return f"'{base}' is not a web address."
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return (f"'{base}' is not a web address. This is Tentacle's own address as the Jellyfin "
                 f"server reaches it — for example http://192.168.1.10:8888.")

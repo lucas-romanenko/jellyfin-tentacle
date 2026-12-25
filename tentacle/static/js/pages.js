@@ -733,13 +733,18 @@ function _libParams(offset, limit) {
 async function fetchLibraryPage() {
   const { listId, sourceTag, offset, limit } = pages.lib;
   const el = document.getElementById('lib-grid');
+  // Only the newest request may paint: a slow answer to an older search,
+  // filter or sort must not replace the one on screen.
+  const turn = pages.lib.turn = (pages.lib.turn || 0) + 1;
 
   if (offset === 0) {
     el.innerHTML = '<div class="loading-state" style="grid-column:1/-1"><div class="spinner"></div></div>';
   }
 
   try {
-    const data = await api(`/api/library/items?${_libParams(offset, limit)}`);
+    const params = _libParams(offset, limit);
+    const data = await api(`/api/library/items?${params}`);
+    if (turn !== pages.lib.turn) return;
     pages.lib.total = data.total;
 
     if (offset === 0) {
@@ -763,11 +768,16 @@ async function fetchLibraryPage() {
     if (!data.items.length && offset === 0) {
       el.innerHTML = `<div class="empty-state" style="grid-column:1/-1">
         <img class="empty-mark" src="/static/brand/mark-white.svg" alt="">
-        <p>${listId ? 'No items found. Fetch the list first.' : 'No content yet. Run a sync to populate your library.'}</p>
+        <p>${params.get('search') ? 'No titles match your search.'
+          : listId ? 'No items found. Fetch the list first.'
+          : params.get('media_type') || params.get('source') || params.get('source_tag') ? 'Nothing here with these filters.'
+          : state.currentUser && state.currentUser.is_admin ? 'No content yet. Run a sync to populate your library.' : 'Nothing in the library yet.'}</p>
       </div>`;
     }
   } catch (e) {
-    if (offset === 0) el.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><p>Failed to load library</p></div>';
+    if (turn !== pages.lib.turn) return;
+    if (offset === 0) el.innerHTML = _loadFailed('The library could not be loaded.', 'fetchLibraryPage()');
+    else toast('More titles could not be loaded. Try again.', 'error');
   }
 }
 
@@ -855,7 +865,7 @@ function renderLibCard(item) {
         ${watchCardButtons(item.jellyfin, item.title)}
       </div>
       <div class="lib-card-info">
-        <div class="lib-card-title" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
+        <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
         <div class="lib-card-meta">${item.year || '—'} · ${item.media_type === 'movie' ? '🎬' : '📺'}</div>
       </div>
     </div>`;
@@ -1566,9 +1576,24 @@ function _resetManageMode() {
   _vodEpisodes = {};
 }
 
-function loadMoreLibrary() {
-  pages.lib.offset += pages.lib.limit;
-  fetchLibraryPage();
+async function loadMoreLibrary() {
+  if (pages.lib.loadingMore) return;
+  pages.lib.loadingMore = true;
+  const btn = document.querySelector('#lib-load-more button');
+  if (btn) btn.disabled = true;
+  try {
+    pages.lib.offset = pages.lib.items.length;
+    await fetchLibraryPage();
+  } finally {
+    pages.lib.loadingMore = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// A part of a page that could not be loaded: what, and a way to try again.
+function _loadFailed(text, retry) {
+  return `<div class="empty-state" role="alert" style="grid-column:1/-1"><p>${escapeAttr(text)}</p>
+    <button class="btn btn-secondary btn-sm" onclick="${escapeAttr(retry)}">Try again</button></div>`;
 }
 
 function setLibType(type, btn) {
@@ -2265,7 +2290,7 @@ async function loadLists() {
     await loadListCards();
   } catch (e) {
     const el = document.getElementById('lists-active');
-    if (el) el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load lists</p></div>';
+    if (el) el.innerHTML = _loadFailed('Your lists could not be loaded.', 'loadLists()');
   }
 }
 
@@ -2313,7 +2338,7 @@ async function loadListCards() {
       </div>`;
     }).join('');
   } catch (e) {
-    el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load lists</p></div>';
+    el.innerHTML = _loadFailed('Your lists could not be loaded.', 'loadListCards()');
   }
 }
 
@@ -2471,7 +2496,7 @@ async function saveQuickList() {
   }
 
   try {
-    await api('/api/lists', { method: 'POST', body });
+    if (!await saveOnce('list', () => api('/api/lists', { method: 'POST', body }))) return;
     toast('List added');
     document.getElementById('quick-list-name').value = '';
     document.getElementById('quick-list-url').value = '';
@@ -2594,7 +2619,7 @@ async function loadAutoPlaylists() {
       dismissAutoPlaylistBanner();
     }
   } catch (e) {
-    el.innerHTML = `<div style="padding:16px;color:var(--text3);font-size:13px">Failed to load auto playlists</div>`;
+    el.innerHTML = _loadFailed('These playlists could not be loaded.', 'loadAutoPlaylists()');
   }
 }
 
@@ -2815,7 +2840,8 @@ async function saveList() {
   if (!body.tag) body.tag = body.name;
 
   try {
-    const created = await api('/api/lists', { method: 'POST', body });
+    const created = await saveOnce('list', () => api('/api/lists', { method: 'POST', body }));
+    if (!created) return;
     closeModal('modal-add-list');
     loadListCards();
     if (autoFetch && created.id) {
@@ -3116,7 +3142,7 @@ function ytShowAddress(inputId, st) {
   // Offer what was worked out whenever the saved address is missing or does
   // not answer — one click, no LAN address to know.
   const offer = found && (!st.base_url || (r && !r.ok))
-    ? ` Detected <code>${escapeAttr(found)}</code> <a href="#" onclick="ytUseAddress('${escapeJS(inputId)}', '${escapeJS(found)}');return false">use it</a>`
+    ? ` Detected <code>${escapeAttr(found)}</code> <a href="#" onclick="ytUseAddress('${escapeJS(inputId)}', '${escapeJS(found)}');return false" style="color:var(--accent-text)">use it</a>`
     : '';
   if (!st.base_url) {
     status.innerHTML = 'Not set.' + offer;
@@ -3230,10 +3256,18 @@ async function ytLoadTraffic() {
     set('yt-api-key', el => { el.value = t.api_key || ''; });
     set('yt-proxy', el => { el.value = t.proxy || ''; });
     ytShowTraffic(t);
-  } catch { /* the rest of the page does not depend on it */ }
+  } catch { /* the rest of the page does not depend on it; Save refuses until it loads */ }
 }
 
 async function ytSaveTraffic() {
+  // Every field is sent: without the saved values on screen, an empty proxy
+  // or key would replace the saved one (and YouTube would see the home address).
+  if (!_ytTraffic) {
+    await ytLoadTraffic();
+    toast(_ytTraffic ? 'The saved settings are loaded now. Check them, then Save again.'
+                     : 'The saved settings could not be loaded, so nothing was saved. Try again in a moment.', 'error', 8000);
+    return;
+  }
   const body = {
     background_checks: document.getElementById('yt-bg-checks')
       ? !!document.getElementById('yt-bg-checks').checked : (_ytTraffic ? _ytTraffic.background_checks !== false : true),
@@ -3322,8 +3356,14 @@ async function ytSetFollower(id, person, on) {
 
 async function loadYouTubeChannels() {
   const box = document.getElementById('yt-channels');
-  const [channels, people] = await Promise.all([
-    api('/api/youtube/channels'), api('/api/youtube/people').catch(() => _ytPeople)]);
+  let channels, people;
+  try {
+    [channels, people] = await Promise.all([
+      api('/api/youtube/channels'), api('/api/youtube/people').catch(() => _ytPeople)]);
+  } catch (e) {
+    box.innerHTML = _loadFailed('The channels could not be loaded.', 'loadYouTubeChannels()');
+    return;
+  }
   _ytPeople = people || [];
   state._ytChannels = channels;
   _ytPeopleOptions();
@@ -3712,7 +3752,7 @@ async function loadHomeScreen() {
       {id: 'genres', enabled: false},
     ]);
   } catch (e) {
-    listEl.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load home config</p></div>';
+    listEl.innerHTML = _loadFailed('Your home screen could not be loaded.', 'loadHomeScreen()');
   }
 }
 
@@ -3781,6 +3821,20 @@ function makeSortable(listEl, itemSelector, onReorder) {
     const edge = 56;
     if (e.clientY < edge) window.scrollBy(0, -12);
     else if (e.clientY > window.innerHeight - edge) window.scrollBy(0, 12);
+  });
+
+  // The same with the keyboard: arrow up and down on a row's grip.
+  listEl.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const grip = e.target.closest('.row-grip');
+    if (!grip || drag) return;
+    e.preventDefault();
+    const all = items();
+    const from = all.indexOf(grip.closest(itemSelector));
+    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    if (from < 0 || to < 0 || to >= all.length) return;
+    listEl._sortableOnReorder(from, to);
+    items()[to]?.querySelector('.row-grip')?.focus();   // the rows were drawn again
   });
 
   const finish = e => {
@@ -3891,21 +3945,21 @@ function renderHomeRows() {
         onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"
         onchange="saveRowMaxItemsByKey('${escapeJS(key)}', this.value)"
         style="width:52px;padding:3px 4px;font-size:11px;text-align:center;background:var(--bg1);border:1px solid var(--border);border-radius:4px;color:var(--text);cursor:text"
-        title="Max items in this row">`;
+        title="Max items in this row" aria-label="Most items in ${escapeAttr(row.display_name)}">`;
     // Card shape. Some content has no portrait artwork — a YouTube thumbnail
     // in a poster slot is cropped to a strip of its middle — so each row picks.
     const shapeSelect = ownCards ? '' : `
       <select onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"
         onchange="saveRowShapeByKey('${escapeJS(key)}', this.value)"
         style="padding:3px 4px;font-size:11px;background:var(--bg1);border:1px solid var(--border);border-radius:4px;color:var(--text);cursor:pointer"
-        title="Card shape for this row">
+        title="Card shape for this row" aria-label="Card shape for ${escapeAttr(row.display_name)}">
         <option value="poster" ${shape !== 'wide' ? 'selected' : ''}>Poster</option>
         <option value="wide" ${shape === 'wide' ? 'selected' : ''}>Wide</option>
       </select>`;
     return `
     <div class="home-row-item" data-idx="${i}">
       <span style="color:var(--text3);font-size:11px;width:20px;text-align:center;flex-shrink:0">${i + 1}</span>
-      <span class="row-grip" aria-label="Drag to reorder" title="Drag to reorder">&#x2630;</span>
+      <span class="row-grip" role="button" tabindex="0" aria-label="Move ${escapeAttr(row.display_name)}: arrow up or down" title="Drag to reorder, or use the arrow keys">&#x2630;</span>
       <span class="row-name">${escapeAttr(row.display_name)}</span>
       <div class="row-controls">
         ${nextUpToggle}
@@ -3914,7 +3968,7 @@ function renderHomeRows() {
         <button onclick="event.stopPropagation();removeHomeRowByKey('${escapeJS(key)}')"
           style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;padding:6px 8px;border-radius:4px"
           onmouseover="this.style.color='var(--red)'" onmouseout="this.style.color='var(--text3)'"
-          title="Remove row">&#10005;</button>
+          title="Remove row" aria-label="Remove ${escapeAttr(row.display_name)}">&#10005;</button>
       </div>
     </div>`;
   }).join('');
@@ -3936,7 +3990,8 @@ async function reorderHomeRows(fromIdx, toIdx) {
     });
     pushHomeConfig();
   } catch (err) {
-    toast('Failed to save row order: ' + err.message, 'error');
+    toast('The new order was not saved: ' + err.message, 'error');
+    loadHomeScreen();   // back to the order that is saved
   }
 }
 
@@ -4010,7 +4065,7 @@ async function saveRowMaxItems(playlistId, val) {
 }
 
 async function saveRowMaxItemsByKey(key, val) {
-  const v = Math.max(5, Math.min(100, parseInt(val) || 20));
+  const v = Math.max(5, Math.min(30, parseInt(val) || 20));
   try {
     await api(homeUrl('/api/smartlists/row-max-items'), {
       method: 'POST',
@@ -4254,7 +4309,7 @@ async function loadTagRules() {
         </div>`;
     }).join('');
   } catch (e) {
-    el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load custom playlists</p></div>';
+    el.innerHTML = _loadFailed('Your playlists could not be loaded.', 'loadTagRules()');
   }
 }
 
@@ -4587,11 +4642,9 @@ async function saveTagRule() {
   if (!conditions.length) { toast('At least one filter is required', 'error'); return; }
 
   try {
-    if (ruleId) {
-      await api(`/api/tags/rules/${ruleId}`, { method: 'PUT', body: { name, output_tag, apply_to, active, conditions } });
-    } else {
-      await api('/api/tags/rules', { method: 'POST', body: { name, output_tag, apply_to, active, conditions } });
-    }
+    const saved = await saveOnce('rule', () => api(ruleId ? `/api/tags/rules/${ruleId}` : '/api/tags/rules',
+      { method: ruleId ? 'PUT' : 'POST', body: { name, output_tag, apply_to, active, conditions } }));
+    if (!saved) return;
     _tagRulesCache = [];
     closeModal('modal-tag-rule');
     // Fast sync: only this one playlist (not all 20+)
@@ -4641,7 +4694,7 @@ async function loadFollowing() {
     const badge = document.getElementById('lib-follow-badge');
     if (badge) { badge.textContent = items.length; badge.style.display = ''; }
   } catch (e) {
-    grid.innerHTML = '<div class="empty-state"><p>Failed to load following list</p></div>';
+    grid.innerHTML = _loadFailed('The shows you follow could not be loaded.', 'loadFollowing()');
   }
 }
 
@@ -4781,11 +4834,39 @@ function _dupRuleCounts(r) {
   return parts.join(', ') || 'nothing pending';
 }
 
+// The rule's inputs, by element id: the saved rule's key for each. What the
+// admin typed is kept in pages.dup.ruleEdits until Save, so a re-render (a
+// resolved duplicate, Run now, another mode, a list change) never drops it (#899).
+const _DUP_RULE_FIELDS = {
+  'dup-rule-cap': 'cap', 'dup-rule-indexers': 'protected_indexers', 'dup-rule-qb-url': 'qbittorrent_url',
+  'dup-rule-qb-user': 'qbittorrent_username', 'dup-rule-qb-pass': 'qbittorrent_password', 'dup-rule-qb-tag': 'qbittorrent_tag',
+};
+
+function dupRuleEdit(input) {
+  if (!input || !(input.id in _DUP_RULE_FIELDS)) return;
+  pages.dup.ruleEdits = pages.dup.ruleEdits || {};
+  pages.dup.ruleEdits[input.id] = input.value;
+  _dupRuleUnsavedHint();
+}
+
+function _dupRuleUnsavedHint() {
+  const dirty = Object.keys(pages.dup.ruleEdits || {}).length > 0;
+  for (const id of ['dup-rule-unsaved', 'dup-rule-unsaved-more']) {
+    const e = document.getElementById(id);
+    if (e) e.textContent = dirty ? 'Not saved yet' : '';
+  }
+}
+
 function renderDupRule() {
   const el = document.getElementById('dup-rule');
   const rule = pages.dup.rule;
   if (!el || !rule) return;
   const mode = pages.dup.ruleMode;
+  const edits = pages.dup.ruleEdits || {};
+  const val = id => (id in edits ? edits[id] : rule[_DUP_RULE_FIELDS[id]]) ?? '';
+  const edit = 'oninput="dupRuleEdit(this)"';
+  const unsaved = Object.keys(edits).length ? 'Not saved yet' : '';
+  const moreEdited = Object.keys(edits).some(id => id !== 'dup-rule-cap');
   const last = rule.last;
   const modeBtn = (m, label) => `<button class="filter-btn ${mode === m ? 'active' : ''}" onclick="setDupRuleMode('${escapeJS(m)}')">${label}</button>`;
   const when = last ? new Date(last.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '';
@@ -4809,32 +4890,38 @@ function renderDupRule() {
       </div>
       <div class="form-group" style="max-width:220px">
         <label class="form-label" for="dup-rule-cap">Ask me first above</label>
-        <input class="form-input" id="dup-rule-cap" type="number" min="0" max="10000" value="${Number(rule.cap)}" title="When one run would change more titles than this, it changes nothing and waits for you">
+        <input class="form-input" id="dup-rule-cap" type="number" min="0" max="10000" value="${escapeAttr(String(val('dup-rule-cap')))}" ${edit} title="When one run would change more titles than this, it changes nothing and waits for you">
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" onclick="saveDupRule(this)">Save</button>
+        <span class="form-hint" id="dup-rule-unsaved">${unsaved}</span>
         <button class="btn btn-secondary btn-sm" onclick="previewDupRule(this)" title="What the selected mode would do now; nothing is changed">Preview</button>
         ${rule.mode !== 'off' ? `<button class="btn btn-secondary btn-sm" onclick="runDupRule(null, this)">Run now</button>` : ''}
       </div>
     </div>
     <p class="dup-rule-say">${escapeAttr(_DUP_RULE_SAY[mode] || '')}${mode !== 'off' ? ` Runs every ${Number(rule.every_minutes)} minutes; every change is in the Deletion Log.` : ''}</p>
     ${mode === 'stream' && bins.length ? `<div class="dup-rule-warn">&#9888; ${escapeAttr(bins.join(' and '))} ${bins.length === 1 ? 'has' : 'have'} no recycle bin: downloads the rule deletes can't be recovered. Set one in ${bins.length === 1 ? 'its' : 'their'} Media Management settings.</div>` : ''}
-    ${mode === 'stream' ? `<details class="dup-rule-more" ${rule.protected_indexers || rule.qbittorrent_url ? '' : 'open'}>
+    ${mode === 'stream' ? `<details class="dup-rule-more" ${(rule.protected_indexers || rule.qbittorrent_url) && !moreEdited ? '' : 'open'}>
       <summary>Downloads that stay (stream first)</summary>
       <div class="dup-rule-grid">
         <div class="form-group"><label class="form-label" for="dup-rule-indexers">Protected indexers</label>
-          <input class="form-input" id="dup-rule-indexers" value="${escapeAttr(rule.protected_indexers || '')}" placeholder="Names, comma separated">
+          <input class="form-input" id="dup-rule-indexers" value="${escapeAttr(val('dup-rule-indexers'))}" ${edit} placeholder="Names, comma separated">
           <div class="form-hint">As Radarr/Sonarr name them; their downloads always stay</div></div>
         <div class="form-group"><label class="form-label" for="dup-rule-qb-url">qBittorrent address</label>
-          <input class="form-input" id="dup-rule-qb-url" value="${escapeAttr(rule.qbittorrent_url || '')}" placeholder="http://qbittorrent:8080">
+          <input class="form-input" id="dup-rule-qb-url" value="${escapeAttr(val('dup-rule-qb-url'))}" ${edit} placeholder="http://qbittorrent:8080">
           <div class="form-hint">Read only: a torrent still in it is still seeding</div></div>
         <div class="form-group"><label class="form-label" for="dup-rule-qb-user">User</label>
-          <input class="form-input" id="dup-rule-qb-user" value="${escapeAttr(rule.qbittorrent_username || '')}" autocomplete="off"></div>
+          <input class="form-input" id="dup-rule-qb-user" value="${escapeAttr(val('dup-rule-qb-user'))}" ${edit} autocomplete="off"></div>
         <div class="form-group"><label class="form-label" for="dup-rule-qb-pass">Password</label>
-          <input class="form-input" id="dup-rule-qb-pass" type="password" value="${escapeAttr(rule.qbittorrent_password || '')}" autocomplete="new-password"></div>
+          <input class="form-input" id="dup-rule-qb-pass" type="password" value="${escapeAttr(val('dup-rule-qb-pass'))}" ${edit} autocomplete="new-password">
+          <div class="form-hint">${rule.qbittorrent_password ? 'Password saved' : 'No password saved'}</div></div>
         <div class="form-group"><label class="form-label" for="dup-rule-qb-tag">Only torrents tagged</label>
-          <input class="form-input" id="dup-rule-qb-tag" value="${escapeAttr(rule.qbittorrent_tag || '')}" placeholder="Any torrent">
+          <input class="form-input" id="dup-rule-qb-tag" value="${escapeAttr(val('dup-rule-qb-tag'))}" ${edit} placeholder="Any torrent">
           <div class="form-hint">e.g. your private tracker's tag</div></div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-primary btn-sm" onclick="saveDupRule(this)">Save</button>
+        <span class="form-hint" id="dup-rule-unsaved-more">${unsaved}</span>
       </div>
     </details>` : ''}
     <div class="dup-titles">
@@ -4851,14 +4938,14 @@ function renderDupRule() {
 }
 
 function setDupRuleMode(m) {
-  pages.dup.rule.cap = document.getElementById('dup-rule-cap')?.value ?? pages.dup.rule.cap;
   pages.dup.ruleMode = m;
   pages.dup.plan = null;
   renderDupRule();
 }
 
 async function saveDupRule(btn) {
-  const v = id => document.getElementById(id)?.value;
+  const edits = pages.dup.ruleEdits || {};
+  const v = id => (id in edits ? edits[id] : document.getElementById(id)?.value);
   const rule = pages.dup.rule;
   const body = {
     mode: pages.dup.ruleMode,
@@ -4869,10 +4956,13 @@ async function saveDupRule(btn) {
     qbittorrent_password: v('dup-rule-qb-pass') ?? null,
     qbittorrent_tag: v('dup-rule-qb-tag') ?? rule.qbittorrent_tag ?? '',
   };
+  const sent = { ...edits };
   if (btn) btn.disabled = true;
   try {
     pages.dup.rule = await api('/api/duplicates/rule', { method: 'PUT', body });
     pages.dup.ruleMode = pages.dup.rule.mode;
+    // Keep only what was typed while the save was on its way.
+    for (const id of Object.keys(sent)) if (edits[id] === sent[id]) delete edits[id];
     toast(body.mode === 'off' ? 'Automatic rule off' : `Automatic rule on: ${body.mode} first`);
     renderDupRule();
   } catch (e) {
@@ -5325,7 +5415,14 @@ async function loadActivity(signal) {
     if (panel && panel.style.display !== 'none') {
       renderActivity(data);
     }
-  } catch (_) {}
+  } catch (e) {
+    // Nothing shown yet: "Loading…" would stay for as long as it fails (the
+    // next poll that is answered replaces this).
+    const content = document.getElementById('activity-content');
+    if (!_activityData && content && e && e.name !== 'AbortError' && !e.sessionExpired) {
+      content.innerHTML = _loadFailed('What is downloading could not be loaded.', 'loadActivity()');
+    }
+  }
 }
 
 // Activity re-renders every 3s. Replacing innerHTML re-created every poster
@@ -5868,7 +5965,7 @@ async function loadDiscover() {
     switchDiscoverSection(targetId);
   } catch (e) {
     if (view !== _discoverView) return;
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:40px"><p>Failed to load discover: ${escapeAttr(e.message)}</p></div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:40px"><p>Discover could not be loaded: ${escapeAttr(e.message)}</p></div>`;
   }
 }
 
@@ -6095,7 +6192,7 @@ function renderDiscoverGrid(items) {
           ${item.in_library ? watchCardButtons(item.jellyfin, item.title) : ''}
         </div>
         <div class="lib-card-info">
-          <div class="lib-card-title" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
+          <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
           <div class="lib-card-meta">${escapeAttr(item.year || '—')} · ★ ${escapeAttr(item.rating || '—')}</div>
           ${listTag}
         </div>
@@ -6802,7 +6899,7 @@ async function loadNotificationState() {
       document.getElementById('notif-others-checkbox').checked = data.show_others_downloads;
       _slider('notif-others-slider', data.show_others_downloads);
     }
-  } catch { checkbox.checked = true; updateNotifSlider(true); }
+  } catch { /* unknown: leave the switch as it was */ }
 }
 
 function _slider(id, on) {
@@ -6833,7 +6930,19 @@ function updateNotifSlider(enabled) {
 
 async function toggleNotificationsFromCheckbox(checked) {
   updateNotifSlider(checked);
-  try { await api('/api/notifications/toggle', { method: 'POST' }); } catch {}
+  const checkbox = document.getElementById('notif-enabled-checkbox');
+  try {
+    // The route flips what is saved, which another tab may have changed: ask
+    // again when the answer is not what this person picked.
+    let r = await api('/api/notifications/toggle', { method: 'POST' });
+    if (r.notifications_enabled !== checked) r = await api('/api/notifications/toggle', { method: 'POST' });
+    checkbox.checked = r.notifications_enabled;
+    updateNotifSlider(r.notifications_enabled);
+  } catch (e) {
+    checkbox.checked = !checked;
+    updateNotifSlider(!checked);
+    toast(e.message, 'error');
+  }
 }
 
 // ── Continue Watching: "Next episodes" ──
@@ -7527,7 +7636,7 @@ function renderHealthLog() {
     toggleStrmManaged,
     // Duplicates
     setDupFilter, resolveDup, resolveAllKeepRadarr, showAllDuplicates, showMoreHealthLog,
-    setDupRuleMode, saveDupRule, previewDupRule, runDupRule, showDupRulePlan, hideDupRulePlan, setPreferDownload,
+    setDupRuleMode, dupRuleEdit, saveDupRule, previewDupRule, runDupRule, showDupRulePlan, hideDupRulePlan, setPreferDownload,
     dupTitlePreferOff, dupTitleStrmOn, dupTitleSearch, dupTitleAdd,
     // Log viewer
     clearLogPanel, toggleLogScroll,

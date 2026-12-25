@@ -36,6 +36,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from sqlalchemy import and_, case, func
 from sqlalchemy.orm import Session
 
 from models.database import (EPGProgram, LiveChannel, LiveChannelCatalog, LiveKeyAlias, LiveNetwork,
@@ -864,6 +865,7 @@ def _add_alias(db: Session, old: str, new: str) -> None:
 
 _GUIDE_TTL = 600.0
 _guide_cache = {"at": -1e9, "value": None}
+_guide_lock = threading.Lock()      # one counts, the others wait for its answer
 _event_cache = {"at": -1e9, "value": {}}
 
 
@@ -875,36 +877,53 @@ def _invalidate() -> None:
     _event_cache.update(at=-1e9, value={})
 
 
+def _guide_cached() -> Optional[dict]:
+    fresh = time.monotonic() - _guide_cache["at"] < _GUIDE_TTL
+    return _guide_cache["value"] if fresh else None
+
+
 def guide_facts(db: Session) -> dict:
     """{"with_guide": set of guide ids with a programme in the next 24 h,
     "types": guide id -> set of types its programmes say}. Cached 10 min."""
-    now = time.monotonic()
-    if _guide_cache["value"] is not None and now - _guide_cache["at"] < _GUIDE_TTL:
-        return _guide_cache["value"]
+    value = _guide_cached()
+    if value is None:
+        with _guide_lock:
+            value = _guide_cached()
+            if value is None:
+                value = _count_guide(db)
+                _guide_cache.update(at=time.monotonic(), value=value)
+    return value
+
+
+def _count_guide(db: Session) -> dict:
     from services.epg_categories import infer_category
     utc = datetime.utcnow()
     with_guide = set()
     seen = defaultdict(Counter)
     totals = Counter()
-    q = (db.query(EPGProgram.channel_id, EPGProgram.title, EPGProgram.category, EPGProgram.start, EPGProgram.stop)
-         .filter(EPGProgram.stop >= utc - timedelta(hours=24))
-         .yield_per(5000))
     horizon = utc + timedelta(hours=24)
-    for cid, title, category, start, stop in q:
-        if stop >= utc and start <= horizon:
+    # Counted by SQLite, a row for each kind of programme on a channel: a
+    # guide of a million programmes read into Python held up every page. The
+    # title says the type only where there is no category.
+    no_category = func.coalesce(EPGProgram.category, "") == ""
+    title = case((no_category, EPGProgram.title), else_=None)
+    soon = func.max(case((and_(EPGProgram.stop >= utc, EPGProgram.start <= horizon), 1), else_=0))
+    q = (db.query(EPGProgram.channel_id, EPGProgram.category, title, func.count(), soon)
+         .filter(EPGProgram.stop >= utc - timedelta(hours=24))
+         .group_by(EPGProgram.channel_id, EPGProgram.category, title))
+    for cid, category, name, many, has_guide in q:
+        if has_guide:
             with_guide.add(cid)
-        totals[cid] += 1
-        for t in _types_from_category(category, title, infer_category):
-            seen[cid][t] += 1
+        totals[cid] += many
+        for t in _types_from_category(category, name, infer_category):
+            seen[cid][t] += many
     types = {}
     for cid, cnt in seen.items():
         n = totals[cid]
         ts = {t for t, c in cnt.items() if c >= max(2, 0.3 * n)}
         if ts:
             types[cid] = ts
-    value = {"with_guide": with_guide, "types": types}
-    _guide_cache.update(at=now, value=value)
-    return value
+    return {"with_guide": with_guide, "types": types}
 
 
 _CATEGORY_TYPES = [

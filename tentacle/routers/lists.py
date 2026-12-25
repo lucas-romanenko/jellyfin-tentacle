@@ -122,8 +122,8 @@ class ListCreate(BaseModel):
 
 
 class AddMissingBody(BaseModel):
-    tmdb_ids: Optional[list] = None
-    tvdb_ids: Optional[list] = None  # For TheTVDB-only content (no TMDB entry)
+    tmdb_ids: Optional[list[int]] = None
+    tvdb_ids: Optional[list[int]] = None  # For TheTVDB-only content (no TMDB entry)
     # An explicit profile the user picked for this one request. Anything else
     # uses the default from settings (services.media_requests).
     quality_profile_override: Optional[int] = None
@@ -543,6 +543,9 @@ def fetch_letterboxd_rss(url: str) -> "ListFetch":
 _trakt_unconfigured_logged = False
 
 
+TRAKT_PAGE_SIZE = 250       # Trakt's own maximum
+
+
 def fetch_trakt_list(url: str, client_id: str = "") -> list:
     """Fetch Trakt list via API"""
     if not client_id:
@@ -571,25 +574,43 @@ def fetch_trakt_list(url: str, client_id: str = "") -> list:
         if not is_safe_url(api_url, allowed_hosts=LIST_ALLOWED_HOSTS["trakt"]):
             logger.error("Refusing to fetch Trakt list: URL is not a public trakt.tv address")
             return []
-        r = requests.get(api_url, timeout=15, headers={
-            "Content-Type": "application/json",
-            "trakt-api-version": "2",
-            "trakt-api-key": client_id,
-        })
-        r.raise_for_status()
-        items = r.json()
         result = []
-        for item in items:
-            if item.get("movie"):
-                m = item["movie"]
-                ids = m.get("ids", {})
-                if ids.get("tmdb"):
-                    result.append({"tmdb_id": ids["tmdb"], "title": m.get("title"), "media_type": "movie"})
-            elif item.get("show"):
-                s = item["show"]
-                ids = s.get("ids", {})
-                if ids.get("tmdb"):
-                    result.append({"tmdb_id": ids["tmdb"], "title": s.get("title"), "media_type": "series"})
+        page = 1
+        while True:
+            # Page by page: asked without page and limit, Trakt answers with the
+            # first 100 items only (since April 2026), and that looks like the
+            # whole list. It may give less than the limit asked for (250 is the
+            # most), so its own page count says when the list is read.
+            try:
+                r = requests.get(api_url, timeout=15, params={"page": page, "limit": TRAKT_PAGE_SIZE}, headers={
+                    "Content-Type": "application/json",
+                    "trakt-api-version": "2",
+                    "trakt-api-key": client_id,
+                })
+                r.raise_for_status()
+                items = r.json()
+                pages = int(r.headers.get("X-Pagination-Page-Count") or 1)
+            except Exception as e:
+                if page == 1:
+                    raise
+                logger.warning(f"Trakt list {url}: page {page} failed: {e}")
+                return ListFetch(result, source="trakt", complete=False, note=(
+                    f"Only the first {len(result)} items could be read: Trakt stopped "
+                    f"answering ({_short(e)}). The rest of the list was kept as it was."))
+            for item in items:
+                if item.get("movie"):
+                    m = item["movie"]
+                    ids = m.get("ids", {})
+                    if ids.get("tmdb"):
+                        result.append({"tmdb_id": ids["tmdb"], "title": m.get("title"), "media_type": "movie"})
+                elif item.get("show"):
+                    s = item["show"]
+                    ids = s.get("ids", {})
+                    if ids.get("tmdb"):
+                        result.append({"tmdb_id": ids["tmdb"], "title": s.get("title"), "media_type": "series"})
+            if not items or page >= pages:
+                break
+            page += 1
         logger.info(f"Trakt: found {len(result)} items")
         return ListFetch(result)
     except Exception as e:

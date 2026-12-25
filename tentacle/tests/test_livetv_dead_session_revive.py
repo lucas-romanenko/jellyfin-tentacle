@@ -16,8 +16,9 @@ doubles from _REVIVE_COOLDOWN to _REVIVE_COOLDOWN_CAP and resets once
 segments flow. Without the `rival_delivering` callable nothing re-resolves on
 a refusal (today's behaviour). Raw TS is untouched.
 
-Times are scaled down (the module constants are patched) and run on the real
-clock, so the worker's own timing logic is what is tested.
+Times are scaled down (the module constants are patched) and run on a virtual
+clock (virtual_clock.py): the worker's own timing logic is what is tested, and
+a machine that pauses doesn't change the result.
 
 Run from the tentacle/ directory:  python -m unittest discover -s tests
 """
@@ -28,6 +29,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 import routers.livetv as livetv
+import virtual_clock
 
 CHANNEL = "http://p.test/live/u/p/7.m3u8"
 PL = {"content-type": "application/vnd.apple.mpegurl"}
@@ -35,6 +37,11 @@ TS = {"content-type": "video/mp2t"}
 
 AFTER, COOLDOWN, CAP = 0.4, 0.5, 2.0
 _REAL_SLEEP = asyncio.sleep   # _run patches asyncio.sleep; side tasks keep real time
+
+
+class OnVirtualClock(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        virtual_clock.install(asyncio.get_running_loop())
 
 
 def _r(status, url, content=b"", headers=None):
@@ -169,7 +176,7 @@ def _kill_at(n):
     return script
 
 
-class Revive(unittest.IsolatedAsyncioTestCase):
+class Revive(OnVirtualClock):
     async def test_a_dead_session_with_no_rival_is_re_resolved_and_the_recording_goes_on(self):
         panel = NewestWins()
         got, ended, last = await _run(panel, _kill_at(4), rival=lambda: None, seconds=4.0)
@@ -259,7 +266,7 @@ class Revive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(panel.resolves), panel.resolves)
 
 
-class ReResolveCounters(unittest.IsolatedAsyncioTestCase):
+class ReResolveCounters(OnVirtualClock):
     """The 407 token re-resolve (73d623e / 34be500) keeps its own counter."""
 
     async def test_revives_do_not_count_toward_max_reresolve(self):
@@ -302,7 +309,7 @@ class ReResolveCounters(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(panel.resolves), 2)
 
 
-class RivalTest(unittest.IsolatedAsyncioTestCase):
+class RivalTest(OnVirtualClock):
     """_rival_delivering: same account, equal or higher priority, fresh."""
 
     def setUp(self):
@@ -381,7 +388,7 @@ class RivalTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(b, livetv._rival_delivering(a), "fresh for _RIVAL_FRESH after its last success")
 
 
-class WaitingFor(unittest.IsolatedAsyncioTestCase):
+class WaitingFor(OnVirtualClock):
     async def test_the_streams_list_says_why_a_stream_is_silent(self):
         panel = NewestWins()
         rival_obj = MagicMock(kind="recording", owner="channel:8")
@@ -404,7 +411,7 @@ class WaitingFor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("another recording on this account is delivering", seen.get("w"))
 
 
-class RawTsUntouched(unittest.IsolatedAsyncioTestCase):
+class RawTsUntouched(OnVirtualClock):
     async def test_a_raw_ts_stream_never_asks_for_a_rival(self):
         from test_livetv_open_single_fetch import PANEL, TOKENIZED, FakeClient, _redirect, _resp
         from test_livetv_raw_reconnect import _dropped, _live
@@ -431,7 +438,7 @@ class RawTsUntouched(unittest.IsolatedAsyncioTestCase):
 
 
 
-class Review4(unittest.IsolatedAsyncioTestCase):
+class Review4(OnVirtualClock):
     """Round-4 review of 4b6ff49 (acct_harness P2-P6)."""
 
     def setUp(self):

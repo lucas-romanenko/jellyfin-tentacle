@@ -1079,7 +1079,7 @@ PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is 
 class _Lease:
     """One upstream pull's claim on a connection slot."""
     __slots__ = ("id", "kind", "priority", "owner", "stream_key", "started", "preempted", "on_preempt",
-                 "provider_id", "channel_id", "account", "phase", "programme_end", "cap")
+                 "provider_id", "channel_id", "account", "phase", "programme_end", "cap", "pull_start")
 
     def __init__(self, lease_id: int, kind: str, owner: "str | None", stream_key: "str | None" = None):
         self.id = lease_id
@@ -1102,6 +1102,7 @@ class _Lease:
         self.programme_end = None
         # An unattended pull's unattended_cap (#996): None for the others.
         self.cap = None
+        self.pull_start = None      # its entry in _StreamSlots.pull_starts
 
 
 class _StreamSlots:
@@ -1194,17 +1195,23 @@ class _StreamSlots:
         return victims
 
     async def _clear_and_grant(self, kind: str, owner: "str | None", stream_key: "str | None",
-                               films_only: bool) -> "_Lease | None":
+                               films_only: bool, limit: int = 0, provider_id: "int | None" = None,
+                               provider_limit: int = 0) -> "_Lease | None":
         """A recording under protection: stop every viewer and film pull and
         take a slot in the same step, before anything is awaited -- so a
         waiter woken while the victims stop finds a recording running (and
-        is refused), never a free slot. None when there was nothing to stop
-        (the ordinary path decides then). Every victim freed a slot, so the
-        count never goes over the limit."""
+        is refused), never a free slot. None when there was nothing to stop,
+        or when that left no room on this recording's own account: the slots
+        freed may be another provider's (#704), and its own may be held by a
+        recording. The ordinary path decides then."""
         victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"))
         if not victims:
             return None
-        lease = self._grant(kind, owner, stream_key)
+        if not self._fits(limit, provider_id, provider_limit):
+            await self._stop_victims(victims, owner)
+            self._wake()
+            return None
+        lease = self._grant(kind, owner, stream_key, provider_id)
         try:
             await self._stop_victims(victims, owner)
         except asyncio.CancelledError:
@@ -1266,9 +1273,19 @@ class _StreamSlots:
         self.leases[lease.id] = lease
         if owner:
             starts = self.pull_starts.setdefault(owner, [])
-            starts.append(datetime.utcnow())
+            lease.pull_start = datetime.utcnow()
+            starts.append(lease.pull_start)
             del starts[:-20]
         return lease
+
+    def never_opened(self, lease: _Lease) -> None:
+        """This pull's channel never opened (the provider's placeholder, a
+        refusal): it is no sign that anything was recorded (pulled())."""
+        starts = self.pull_starts.get(lease.owner, [])
+        for i, t in enumerate(starts):
+            if t is lease.pull_start:
+                del starts[i]
+                break
 
     def pulled(self, owner: str, since: datetime) -> bool:
         """This owner is being pulled now, or a pull of it began at or after
@@ -1540,9 +1557,9 @@ class _StreamSlots:
         cap = unattended_cap(plimit, account_max) if kind in _UNATTENDED_KINDS and pid is not None else None
         if self.protect:
             if kind == "recording":
-                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain)
+                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain,
+                                                    limit=limit, provider_id=pid, provider_limit=plimit)
                 if lease is not None:
-                    lease.provider_id = pid
                     return lease
             elif self.recording_active() and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
@@ -6039,6 +6056,10 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             sem_released = True
             sem.release_lease(lease)
 
+    def _open_failed():
+        sem.never_opened(lease)
+        _release_sem()
+
     try:
         channel = _tuner_channel(db, channel_id)
         if not channel:
@@ -6108,13 +6129,13 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             pending.set_result(shared)
         return _SubscriberResponse(shared, q, viewer=lease.kind == "live")
     except _PlaceholderRefusal:
-        _release_sem()
+        _open_failed()
         slate = await _nothing_on_response(channel_id, _placeholder_lines(ch)) if lease.kind == "live" else None
         if slate is None:
             raise
         return slate
     except HTTPException as e:
-        _release_sem()
+        _open_failed()
         if e.status_code == 502 and str(e.detail).startswith(_PROVIDER_FAILED) and ch is not None:
             # Per channel, for "some channels only" and a quick look at the
             # provider when several fail (services/provider_status)
@@ -6143,7 +6164,7 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
             raise
         return slate
     except BaseException:
-        _release_sem()
+        _open_failed()
         raise
 
 

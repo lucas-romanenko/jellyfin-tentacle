@@ -8,6 +8,8 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// </summary>
 public static class MdbListCacheService
 {
+    private const int MaxEntries = 10000;
+
     private static readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
 
     /// <summary>
@@ -30,15 +32,16 @@ public static class MdbListCacheService
     /// </summary>
     public static void Set(string key, string data)
     {
-        _cache[key] = new CacheEntry(data, DateTime.UtcNow);
-    }
+        // Nothing else empties it: past the limit, the older half goes.
+        if (_cache.Count >= MaxEntries)
+        {
+            foreach (var old in _cache.OrderBy(e => e.Value.CachedAt).Take(MaxEntries / 2).ToList())
+            {
+                _cache.TryRemove(old.Key, out _);
+            }
+        }
 
-    /// <summary>
-    /// Clear all cached entries.
-    /// </summary>
-    public static void Clear()
-    {
-        _cache.Clear();
+        _cache[key] = new CacheEntry(data, DateTime.UtcNow);
     }
 
     private record CacheEntry(string Data, DateTime CachedAt);

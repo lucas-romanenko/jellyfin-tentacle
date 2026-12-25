@@ -15,6 +15,7 @@ from unittest import mock
 
 class _Resp:
     status_code = 200
+    headers = {}
 
     def raise_for_status(self):
         pass

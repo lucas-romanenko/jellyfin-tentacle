@@ -18,7 +18,9 @@ What happens instead:
   ffmpeg. A provider title is read through the relay on a "background"
   slot (routers/vod.py BACKGROUND_HEADER): the lowest rank, someone who
   wants to watch takes it, the read waits and carries on from its byte; it
-  belongs to no playback, so nobody stopping or moving on cuts it. A
+  belongs to no playback, so nobody stopping or moving on cuts it. While
+  someone watches that very title, the read shares their playback (the
+  player first) instead of waiting for them to stop (#1063). A
   downloaded file is read from disk.
 - Each language is written beside the title as `<name>.<lang>[.sdh|.forced].srt`,
   where every Jellyfin app finds it, and Jellyfin is asked to look again.
@@ -598,24 +600,38 @@ def tell_jellyfin(db, item_id: str) -> None:
 
 # ── the worker ──────────────────────────────────────────────────────────────
 
-async def _worker() -> None:
-    global _wake
-    _wake = asyncio.Event()
+def _requeue_cut() -> None:
+    """A read cut by a restart starts over."""
     db = SessionLocal()
     try:
-        # A read cut by a restart starts over.
         for job in db.query(SubtitleJob).filter(SubtitleJob.state == "running").all():
             job.state = "queued"
         db.commit()
     finally:
         db.close()
+
+
+async def _worker() -> None:
+    global _wake
+    _wake = asyncio.Event()
+    started = False
     while True:
-        db = SessionLocal()
+        # The queue itself can't be read for a moment (the connection pool
+        # used up, a lock, a full disk): looked at again, the worker goes on.
         try:
-            job = _next_job(db)
-            job_id = job.id if job is not None else None
-        finally:
-            db.close()
+            if not started:
+                _requeue_cut()
+                started = True
+            db = SessionLocal()
+            try:
+                job = _next_job(db)
+                job_id = job.id if job is not None else None
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"[Subtitles] the queue couldn't be read, trying again: {type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+            continue
         if job_id is None:
             _wake.clear()
             try:

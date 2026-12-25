@@ -90,8 +90,24 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
                 return;
             }
 
-            // The caller's own choices (Tentacle answers for the token's person).
+            if (playback && context.ActionArguments.TryGetValue("itemId", out var played) && played is Guid playedId)
+            {
+                foreach (var source in sources)
+                {
+                    ServeFilesBeside(source, playedId, PluginKeysClient.ExtractToken(context.HttpContext.Request));
+                }
+            }
+
             Guid.TryParse(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value, out var userId);
+            // Before the menu, and for everyone: it is also what has the
+            // season's intros and credits found (Skip intro), so it can't
+            // depend on whether anybody chose subtitle languages.
+            if (playback && context.ActionArguments.TryGetValue("itemId", out var raw) && raw is Guid itemId)
+            {
+                TellPlaying(userId, itemId, context.HttpContext.Request);
+            }
+
+            // The caller's own choices (Tentacle answers for the token's person).
             var prefs = await WatchPrefs.ForAsync(userId, context.HttpContext.Request).ConfigureAwait(false);
             if (prefs is null || prefs.Languages.Count == 0)
             {
@@ -102,16 +118,39 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             {
                 Filter(source, prefs.Languages);
             }
-
-            if (playback && context.ActionArguments.TryGetValue("itemId", out var raw) && raw is Guid itemId)
-            {
-                TellPlaying(userId, itemId, context.HttpContext.Request);
-            }
         }
         catch (Exception ex)
         {
             // Never fail a play over this: Jellyfin's answer goes out as it was.
             _logger.LogWarning(ex, "[Tentacle] Could not cut the subtitle list to the person's languages");
+        }
+    }
+
+    /// <summary>
+    /// For a title that plays from an address (a .strm), Jellyfin gives a subtitle file beside it, in a
+    /// format the player reads as it is, by its path on the server ("/media/.../Film.en.srt"). The TV app
+    /// asked the server for that path and got 404: every subtitle Tentacle made ready was listed, and none
+    /// showed. It gets Jellyfin's own address for the file instead, as for a title on disk.
+    /// </summary>
+    public static void ServeFilesBeside(MediaSourceInfo source, Guid itemId, string token)
+    {
+        foreach (var s in source.MediaStreams ?? Array.Empty<MediaStream>())
+        {
+            if (s.Type != MediaStreamType.Subtitle || !s.IsExternal || s.IsExternalUrl != true
+                || string.IsNullOrEmpty(s.DeliveryUrl) || s.DeliveryUrl.Contains("://", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var format = string.Equals(s.Codec, "subrip", StringComparison.OrdinalIgnoreCase) ? "srt" : s.Codec?.ToLowerInvariant();
+            if (string.IsNullOrEmpty(format))
+            {
+                continue;
+            }
+
+            s.DeliveryUrl = $"/Videos/{itemId}/{source.Id}/Subtitles/{s.Index}/0/Stream.{format}"
+                + (string.IsNullOrEmpty(token) ? string.Empty : "?ApiKey=" + Uri.EscapeDataString(token));
+            s.IsExternalUrl = false;
         }
     }
 
@@ -143,9 +182,15 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             try
             {
                 using var resp = await Client.PostAsync(url, null).ConfigureAwait(false);
+                if ((int)resp.StatusCode >= 500)
+                {
+                    ToldPlaying.TryRemove(key, out _);
+                }
             }
             catch (Exception ex)
             {
+                // Not told (Tentacle restarting): the title's next PlaybackInfo tries again.
+                ToldPlaying.TryRemove(key, out _);
                 _logger.LogDebug("[Tentacle] Tentacle not told about a play: {Error}", ex.Message);
             }
         });

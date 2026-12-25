@@ -2156,6 +2156,10 @@ def _process_single_playlist(jf, folder: Path, config: dict, user_id: str, stats
         _playlist_refresh_lock.release()
 
 
+def _nothing_matches(jf, query: dict) -> bool:
+    return jf.nothing_matches(**{k: v for k, v in query.items() if k not in ("sort_by", "sort_order", "limit")})
+
+
 def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str, stats: dict, db: Session = None,
                                     reorder: bool = False):
     name = config.get("Name", "Unknown")
@@ -2182,6 +2186,8 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
         logger.warning(f"[SmartLists] '{name}': query failed ({e}) — leaving playlist unchanged")
         stats["errors"] = stats.get("errors", 0) + 1
         return
+
+    found = bool(items)   # Jellyfin answered; the filters below may still leave nothing
 
     # YouTube videos (services/youtube) are ordinary Movie items. A native rule
     # (genre/rating/year) only matches them by accident — "Year > 2020" matches
@@ -2220,15 +2226,22 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
     items = _resort_by_db_date(items, config, db)
 
     # Deduplicate items — Jellyfin can return the same content twice if it exists
-    # in multiple libraries (e.g. "TV Shows" + "4K TV"). Keep first occurrence only.
+    # in multiple libraries (e.g. "TV Shows" + "4K TV"). Keep first occurrence only,
+    # a real file before a stream: "Downloaded Movies" showed the provider's copy
+    # of a film that is also downloaded, and playing it used the stream.
     # Keyed on the type too: TMDB numbers films and shows separately, so a film
     # and a show with the same TMDB id are two titles (#384).
+    def is_stream(item):
+        return (item.get("Path") or "").lower().endswith(".strm")
+
+    has_file = {(i.get("Type"), (i.get("ProviderIds") or {}).get("Tmdb"))
+                for i in items if i.get("Path") and not is_stream(i)}
     seen_tmdb = set()
     deduped = []
     for item in items:
         tmdb_id = (item.get("ProviderIds") or {}).get("Tmdb")
         key = (item.get("Type"), tmdb_id)
-        if tmdb_id and key in seen_tmdb:
+        if tmdb_id and (key in seen_tmdb or key in has_file and is_stream(item)):
             continue
         if tmdb_id:
             seen_tmdb.add(key)
@@ -2288,14 +2301,14 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
 
         # M5 guard: query_items() also returns [] when the underlying request
         # fails silently (timeout / connection reset → _get returns None). If
-        # the query came back empty but the playlist currently has items, treat
-        # it as a likely transient failure and leave the playlist untouched
-        # rather than wiping it. A genuine "all items removed" case will be
-        # picked up on the next successful run.
-        if not item_ids and current_ordered_ids:
+        # the query came back empty but the playlist currently has items, ask
+        # Jellyfin once more in a way that tells the two apart, and empty the
+        # playlist only when it says that nothing matches. Skipping every time
+        # kept the last title of a list for good: each run looked the same.
+        if not item_ids and current_ordered_ids and not found and not _nothing_matches(jf, query):
             logger.warning(
                 f"[SmartLists] '{name}': query returned 0 items but playlist has "
-                f"{len(current_ordered_ids)} — skipping clear (likely transient failure)"
+                f"{len(current_ordered_ids)} — skipping clear (Jellyfin didn't confirm that nothing matches)"
             )
             stats["updated"] += 1
             stats["processed"] += 1
@@ -3125,6 +3138,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     Matches both tag-based AND native (genre/rating/year) expressions against
     the item's known metadata. No Jellyfin query needed — avoids the tag-indexing
     race condition entirely. Plugin applies sort at read time, so we just append.
+
+    The person who asked for the title comes first, and each person's clients
+    are told as soon as their own playlists are done: on a large library one
+    person's playlists take 10-20 s, and everyone used to wait for all.
     """
     from services.jellyfin import JellyfinService
 
@@ -3139,8 +3156,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     jf_media_type = "Movie" if media_type == "movie" else "Series"
     item_tags_set = set(item_tags or [])
 
-    users = db.query(TentacleUser).all()
+    asked = _who_asked_for(db, jellyfin_item_id, media_type)
+    users = sorted(db.query(TentacleUser).all(), key=lambda u: u.id not in asked)
     total_added = 0
+    plugin_answers = True
 
     for user in users:
         try:
@@ -3154,6 +3173,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
 
         jf = JellyfinService(jellyfin_url, jellyfin_key, jf_user_id)
         existing = _scan_existing(smartlists_path)
+        added_before = total_added
 
         for name, (folder, config) in existing.items():
             if not config.get("Enabled", True) or config.get("Type") != "Playlist":
@@ -3205,7 +3225,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                 # one of its episode entries puts the series first.
                 sort_by = (config.get("Order", {}).get("SortOptions", [{}])[0]
                            .get("SortBy", "")) if config.get("Order") else ""
-                if sort_by == "DateCreated":
+                front = _new_entry(jf, current_items, jellyfin_item_id, is_series) if sort_by == "DateCreated" else None
+                if front and jf.move_playlist_item(playlist_id, front, 0):
+                    logger.info(f"[SmartLists] Moved item to front of '{name}' (DateCreated sort)")
+                elif sort_by == "DateCreated":
                     # Jellyfin's move endpoint needs the PlaylistItemId, not the library Id.
                     # Re-fetch playlist entries to find the newly appended item's PlaylistItemId.
                     updated_items = jf.get_playlist_items(playlist_id) or []
@@ -3230,6 +3253,33 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
             except Exception as e:
                 logger.warning(f"[SmartLists] Failed to add to '{name}': {e}")
 
-    if total_added > 0:
-        bump_playlist_version()
+        if total_added > added_before:
+            bump_playlist_version()
+            if plugin_answers:      # else the caller's message to everyone, at the end
+                plugin_answers = bool(_notify_jellyfin_plugin(db, user).get("notified"))
     return {"added_to": total_added}
+
+
+def _new_entry(jf, before: list, item_id: str, is_series: bool) -> str | None:
+    """The playlist entry id of what was just added, without reading the
+    playlist again: on a list of 5,000 episodes each read takes Jellyfin 2 s.
+
+    before: the entries read before the add. An entry's id is its item's id in
+    Jellyfin 10.10 to 12; None when these entries say otherwise, or don't say.
+    A series was added as those of its episodes that weren't there; with none
+    new, the last one that was."""
+    if not before or any(e.get("PlaylistItemId") != e["Id"] for e in before):
+        return None
+    if not is_series:
+        return item_id
+    there = {e["Id"] for e in before}
+    new = [i for i in jf.series_episode_ids(item_id) or [] if i not in there]
+    return new[-1] if new else next((e["Id"] for e in reversed(before) if e.get("SeriesId") == item_id), None)
+
+
+def _who_asked_for(db: Session, jellyfin_item_id: str, media_type: str) -> set:
+    """Ids of the people whose download request this item is."""
+    model = Movie if media_type == "movie" else Series
+    return {uid for (uid,) in db.query(DownloadRequest.user_id)
+            .join(model, model.tmdb_id == DownloadRequest.tmdb_id)
+            .filter(model.jellyfin_item_id == jellyfin_item_id, DownloadRequest.media_type == media_type).all()}

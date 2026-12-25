@@ -38,6 +38,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<HomeScreenManager>();
         serviceCollection.AddSingleton<PlaylistManager>();
         serviceCollection.AddSingleton<IHostedService, LibraryDeleteHandler>();
+        // Home rows: which show an episode belongs to, so a TV row doesn't read every episode
+        serviceCollection.AddSingleton<IHostedService, PlaylistTitles>();
         // Live TV per person: tags on channels and programmes, new users' blocked tags
         serviceCollection.AddSingleton<IHostedService, LiveTvIsolation>();
         serviceCollection.AddSingleton<IHostedService, TimerCancelForwarder>();

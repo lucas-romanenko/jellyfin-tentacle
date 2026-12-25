@@ -587,7 +587,8 @@ class JellyfinService:
 
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
-                          file_name: str = None, with_path: bool = False) -> Optional[dict]:
+                          file_name: str = None, with_path: bool = False,
+                          prefer_name: str = None) -> Optional[dict]:
         """Find a Jellyfin item by TMDB ID, with title+year fallback.
 
         Jellyfin has no server-side filter for a specific provider ID value.
@@ -598,20 +599,23 @@ class JellyfinService:
         case) matches. Right after a quality upgrade the listing can still hold
         the replaced file's item, which Jellyfin removes on its next scan, and
         a VOD copy of the same film shares its TMDB id.
+
+        prefer_name: of several items with the id, the one whose file or folder
+        has this name; without one, the first.
         """
-        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name))
+        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name or prefer_name))
         tmdb_str = str(tmdb_id)
 
+        def named(item, wanted):
+            return re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() == wanted.casefold()
+
         def same_file(item):
-            if not file_name:
-                return True
-            name = re.split(r"[\\/]", item.get("Path") or "")[-1]
-            return name.casefold() == file_name.casefold()
+            return not file_name or named(item, file_name)
 
         # Primary: match by TMDB ID
-        for item in items:
-            if item.get("ProviderIds", {}).get("Tmdb") == tmdb_str and same_file(item):
-                return item
+        same = [i for i in items if i.get("ProviderIds", {}).get("Tmdb") == tmdb_str and same_file(i)]
+        if same:
+            return next((i for i in same if prefer_name and named(i, prefer_name)), same[0])
 
         # Fallback: match by normalized title + year
         if title:
@@ -1448,24 +1452,10 @@ class JellyfinService:
 
     # ── Item Queries ─────────────────────────────────────────────────────
 
-    def query_items(self, include_types: List[str], tags: List[str] = None,
-                    genres: List[str] = None, years: List[int] = None,
-                    min_rating: float = None, max_rating: float = None,
-                    sort_by: str = None, sort_order: str = "Ascending",
-                    limit: int = None, min_premiere_date: str = None,
-                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
-        """Query Jellyfin items with filters matching SmartList expression logic.
-
-        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
-        without a user filters on metadata as it was several edits ago (the
-        same quirk as the stale Tags behind #107), so a playlist built for a
-        user should pass that user's id: it then sees current values and only
-        what that user may see.
-        """
-        params = {
-            "Recursive": "true",
-            "Fields": "ProviderIds,Tags,Genres,CommunityRating",
-        }
+    @staticmethod
+    def _item_filters(include_types=None, tags=None, genres=None, years=None, min_rating=None, max_rating=None,
+                      min_premiere_date=None, max_premiere_date=None, user_id=None) -> dict:
+        params = {"Recursive": "true"}
         if user_id:
             params["UserId"] = user_id
         if include_types:
@@ -1484,6 +1474,41 @@ class JellyfinService:
             params["MinPremiereDate"] = min_premiere_date
         if max_premiere_date:
             params["MaxPremiereDate"] = max_premiere_date
+        return params
+
+    def nothing_matches(self, include_types: List[str], user_id: str = None, **filters) -> bool:
+        """Jellyfin says itself that no item matches: it answered, and it does
+        list items of these types for this user. query_items() can't tell, it
+        returns [] for a request that got no answer too. False when unsure."""
+        for only in (filters, {}):
+            try:
+                data = self._get("/Items", params={
+                    **self._item_filters(include_types, user_id=user_id, **only), "Limit": 1})
+            except requests.RequestException:
+                return False
+            if not isinstance(data, dict) or not isinstance(data.get("Items"), list):
+                return False
+            if bool(data["Items"]) != (only is not filters):
+                return False
+        return True
+
+    def query_items(self, include_types: List[str], tags: List[str] = None,
+                    genres: List[str] = None, years: List[int] = None,
+                    min_rating: float = None, max_rating: float = None,
+                    sort_by: str = None, sort_order: str = "Ascending",
+                    limit: int = None, min_premiere_date: str = None,
+                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
+        """Query Jellyfin items with filters matching SmartList expression logic.
+
+        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
+        without a user filters on metadata as it was several edits ago (the
+        same quirk as the stale Tags behind #107), so a playlist built for a
+        user should pass that user's id: it then sees current values and only
+        what that user may see.
+        """
+        params = self._item_filters(include_types, tags, genres, years, min_rating, max_rating,
+                                    min_premiere_date, max_premiere_date, user_id)
+        params["Fields"] = "ProviderIds,Tags,Genres,CommunityRating,Path"
         if sort_by:
             params["SortBy"] = sort_by
             params["SortOrder"] = sort_order
@@ -1602,6 +1627,18 @@ class JellyfinService:
         if data is None:
             return None
         return data.get("TotalRecordCount")
+
+    def series_episode_ids(self, series_id: str) -> Optional[List[str]]:
+        """The ids of the series' episodes this user sees. None = unknown (request failed)."""
+        params = {"ParentId": series_id, "IncludeItemTypes": "Episode", "Recursive": "true",
+                  "EnableImages": "false", "EnableUserData": "false"}
+        if self.user_id:
+            params["UserId"] = self.user_id
+        try:
+            data = self._get("/Items", params=params)
+        except requests.RequestException:
+            return None
+        return None if data is None else [i["Id"] for i in data.get("Items") or []]
 
     def episode_series_id(self, series_id: str) -> Optional[str]:
         """The SeriesId Jellyfin's episodes of this Series carry. It differs from
@@ -2220,6 +2257,12 @@ def _path_tail(path, parts: int):
     return "/".join(pieces[-parts:]).casefold()
 
 
+# Jellyfin lists a download only once a scan has passed it. One newer than this
+# and not listed is "not yet", not "removed": deleting its row took the download
+# request with it, and nobody was told the title was ready.
+SWEEP_LEAVES_NEW_HOURS = 24
+
+
 def sweep_orphaned_downloads(db) -> int:
     """Remove Tentacle DB records for downloaded content no longer in Jellyfin.
 
@@ -2311,11 +2354,17 @@ def sweep_orphaned_downloads(db) -> int:
             return True
         return False
 
+    from datetime import datetime, timedelta
+    new_since = datetime.utcnow() - timedelta(hours=SWEEP_LEAVES_NEW_HOURS)
+
+    def _new(row):
+        return row.downloaded_at is not None and row.downloaded_at > new_since
+
     orphan_movies = [m for m in radarr_movies
-                     if not _still_listed(m.tmdb_id, jf_movie_ids, _path_tail(m.radarr_path, 2),
+                     if not _new(m) and not _still_listed(m.tmdb_id, jf_movie_ids, _path_tail(m.radarr_path, 2),
                                           jf_movie_tails, m.title)]
     orphan_series = [s for s in sonarr_series
-                     if not _still_listed(s.tmdb_id, jf_series_ids, _path_tail(s.sonarr_path, 1),
+                     if not _new(s) and not _still_listed(s.tmdb_id, jf_series_ids, _path_tail(s.sonarr_path, 1),
                                           jf_series_tails, s.title)]
 
     allowance = max(SWEEP_MIN_ALLOWANCE, int(total_rows * SWEEP_MAX_FRACTION))
@@ -2430,6 +2479,15 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
             except Exception as e:
                 counts["errors"] += 1
                 logger.debug(f"[{log_prefix}] Tag push failed for '{row.title}': {e}")
+    if only is None:
+        # What the add-only rule above can't take off: a stream still tagged
+        # as a download that was deleted.
+        try:
+            from services import stale_download_tags
+            counts["written"] += stale_download_tags.drop(db, jf)
+        except Exception as e:
+            counts["errors"] += 1
+            logger.warning(f"[{log_prefix}] Checking for stale download tags failed: {e}")
     return counts
 
 
@@ -2501,6 +2559,8 @@ def run_full_jellyfin_pipeline(db, log_prefix: str = "Pipeline", refresh_playlis
         stats["library_scan"] = jf.wait_for_library_scan(max_wait=120)
     except Exception as e:
         logger.warning(f"[{log_prefix}] Library scan failed: {e}")
+    # Before the listings below, so they saw the whole library when this is False
+    stats["scan_still_running"] = jf.library_scan_running()
 
     # Step 3: Push tags
     try:

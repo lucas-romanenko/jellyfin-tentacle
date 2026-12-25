@@ -36,6 +36,8 @@ def tearDownModule():
 
 
 class _Resp:
+    headers = {}
+
     def __init__(self, status=200, json_data=None, text=""):
         self.status_code, self._json, self.text = status, json_data, text
 
