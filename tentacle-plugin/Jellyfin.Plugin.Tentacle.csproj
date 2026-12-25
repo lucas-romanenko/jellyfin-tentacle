@@ -13,7 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Jellyfin.Controller" Version="10.11.0" />
     <PackageReference Include="Jellyfin.Model" Version="10.11.0" />
-    <PackageReference Include="Lib.Harmony" Version="2.4.0" GeneratePathProperty="true" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.3" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>

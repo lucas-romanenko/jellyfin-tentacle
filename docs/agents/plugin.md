@@ -54,6 +54,18 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
 
 ## Rules learned the hard way
 
+- **Jellyfin 10.11 and 12 from one build** (#1013): the plugin is built
+  against Jellyfin.Controller 10.11.0 and must also load on Jellyfin 12
+  (.NET 10). A Jellyfin method whose signature changed is called through
+  `Services/JellyfinCompat.cs` (IUserManager.Users → GetUsers(),
+  GetBaseItemDtos + skipVisibilityCheck, AddItemToPlaylistAsync + position);
+  an interface member Jellyfin 12 added is a `public virtual` method
+  (SegmentProvider.CleanupExtractedData), since the runtime maps it by name.
+  Harmony must know the runtime (2.4.3+ for .NET 10), and nothing in
+  RegisterServices may throw: Jellyfin then disables the whole plugin.
+  Before calling a new Jellyfin API, or when a Jellyfin release comes out:
+  `scripts/jellyfin-compat/run <version>` (every referenced Jellyfin member
+  exists there, then a real start with a library on 127.0.0.1; needs the network).
 - **Config page**: Jellyfin loads plugin pages as fragments; only what's
   inside the `data-role="page"` div runs. Keep `<script>` inside it.
 - **Assembly version**: the `.csproj` must not set

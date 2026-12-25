@@ -1,0 +1,32 @@
+#!/bin/bash
+# Does the plugin load and run on a given Jellyfin release? (#1013)
+#   scripts/jellyfin-compat/run 12.4        (any version on repo.jellyfin.org, e.g. 10.11.11)
+# Downloads that Jellyfin's portable Linux build (amd64) into ~/.cache, builds the plugin, then:
+#   1. refcheck: every Jellyfin type and method the plugin calls exists in that Jellyfin
+#      (a MissingMethodException otherwise, only when that code runs)
+#   2. smoke.py: starts that Jellyfin on 127.0.0.1 (a free port) with only the plugin and uses it
+# Needs the network; not part of make check.
+set -euo pipefail
+V=${1:?usage: run <jellyfin version, e.g. 12.4 or 10.11.11>}
+HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
+C=${XDG_CACHE_HOME:-$HOME/.cache}/jellyfin-tentacle/jellyfin-compat; mkdir -p "$C"
+JF=$C/jellyfin-$V
+if [ ! -f "$JF/.complete" ]; then
+  rm -rf "$JF" "$JF.part"; mkdir -p "$JF.part"
+  for u in "https://repo.jellyfin.org/files/server/linux/stable/v$V/amd64/jellyfin_$V-amd64.tar.gz" \
+           "https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/jellyfin_$V-amd64.tar.gz"; do
+    if curl -fsSL "$u" -o "$JF.part/jf.tar.gz"; then break; fi
+  done
+  [ -s "$JF.part/jf.tar.gz" ] || { echo "no Jellyfin $V download found"; exit 2; }
+  tar xzf "$JF.part/jf.tar.gz" -C "$JF.part" && rm "$JF.part/jf.tar.gz"
+  touch "$JF.part/.complete" && mv "$JF.part" "$JF"   # only a whole download is reused
+fi
+echo "Jellyfin $V: $(grep -o '"version": "[^"]*"' "$JF/jellyfin/jellyfin.runtimeconfig.json" | head -1)"
+# a failed build stops here: never test the DLL an earlier run left in the cache
+rm -rf "$C/plugin" "$C/refcheck"
+(cd "$REPO/tentacle-plugin" && dotnet build --disable-build-servers -c Release -o "$C/plugin" -v q -nologo > "$C/build-plugin.log") \
+  || { grep -E ' error ' "$C/build-plugin.log" | sort -u || true; echo "plugin build failed: $C/build-plugin.log"; exit 1; }
+(cd "$HERE" && dotnet build --disable-build-servers -o "$C/refcheck" -v q -nologo > "$C/build-refcheck.log") \
+  || { grep -E ' error ' "$C/build-refcheck.log" | sort -u || true; echo "refcheck build failed: $C/build-refcheck.log"; exit 1; }
+dotnet "$C/refcheck/refcheck.dll" "$C/plugin/Jellyfin.Plugin.Tentacle.dll" "$JF/jellyfin"
+python3 "$HERE/smoke.py" "$JF/jellyfin" "$C/plugin" "$C/work-$V"

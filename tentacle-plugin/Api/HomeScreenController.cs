@@ -478,7 +478,7 @@ public class TentacleHomeController : ControllerBase
             entries.Select(e => (e.Item.Id, e.Item is Episode ep ? ep.SeriesId : Guid.Empty, e.Played)).ToList(),
             limit);
         var byId = entries.GroupBy(e => e.Item.Id).ToDictionary(g => g.Key, g => g.First().Item);
-        var dtos = _dtoService.GetBaseItemDtos(items.Select(id => byId[id]).ToList(), dtoOptions, user);
+        var dtos = Services.JellyfinCompat.GetBaseItemDtos(_dtoService, items.Select(id => byId[id]).ToList(), dtoOptions, user);
         return Ok(new QueryResult<BaseItemDto>(dtos));
     }
 
@@ -679,7 +679,7 @@ public class TentacleHomeController : ControllerBase
             _sectionCache[sectionCacheKey] = (DateTime.UtcNow.Add(SectionCacheDuration), finalItems.Select(i => i.Id).ToList());
         }
 
-        var dtos = _dtoService.GetBaseItemDtos(finalItems, dtoOptions, user);
+        var dtos = Services.JellyfinCompat.GetBaseItemDtos(_dtoService, finalItems, dtoOptions, user);
 
         return Ok(new QueryResult<BaseItemDto>(dtos));
     }
@@ -848,7 +848,7 @@ public class TentacleHomeController : ControllerBase
             .Take(count)
             .ToList();
 
-        var dtos = _dtoService.GetBaseItemDtos(heroItems, dtoOptions, user);
+        var dtos = Services.JellyfinCompat.GetBaseItemDtos(_dtoService, heroItems, dtoOptions, user);
 
         return Ok(new QueryResult<BaseItemDto>(dtos));
     }

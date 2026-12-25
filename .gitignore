@@ -15,6 +15,7 @@ myenv/
 # C# build artifacts
 tentacle-plugin/bin/
 tentacle-plugin/obj/
+scripts/jellyfin-compat/obj/
 
 # Data / runtime
 tentacle/data/
