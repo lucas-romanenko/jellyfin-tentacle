@@ -620,6 +620,27 @@ def _drain_webhook_events() -> None:
                 _webhook_state["worker"] = None
 
 
+def _follow_up(db, entry) -> bool:
+    """One series' own part of a batch. True when it is ready to watch."""
+    # A file deleted or a series added downloaded nothing: the scan
+    # is all it needs. Its tail used to push tags, refresh the item
+    # (waiting 30 s for images), add it to playlists and log
+    # "Sonarr downloaded" for a deletion (#182).
+    if entry["event_type"] != "Download":
+        logger.info(f"[Sonarr webhook] {entry['event_type']} for '{entry['title']}': library rescanned")
+        return False
+    eps = entry["episodes"]
+    return bool(_after_scan(db, entry["tmdb_id"], entry["title"], entry["event_type"],
+                            eps[0] if eps else None, episode_count=max(1, len(eps)),
+                            notify=entry["notify"]))
+
+
+def _end_readiness(entry, ready) -> None:
+    from services import download_readiness
+    for pub in entry.pop("readiness", []):
+        download_readiness.end(pub, ready.get(id(entry), False))
+
+
 def _drain_webhook_batches() -> None:
     import time
     from models.database import SessionLocal
@@ -644,25 +665,18 @@ def _drain_webhook_batches() -> None:
         try:
             db = SessionLocal()
             logger.info(f"[Sonarr webhook] One scan for {len(batch)} series")
-            scan_sonarr_library(db)
-            for entry in batch:
-                # A file deleted or a series added downloaded nothing: the scan
-                # is all it needs. Its tail used to push tags, refresh the item
-                # (waiting 30 s for images), add it to playlists and log
-                # "Sonarr downloaded" for a deletion (#182).
-                if entry["event_type"] != "Download":
-                    logger.info(f"[Sonarr webhook] {entry['event_type']} for '{entry['title']}': library rescanned")
-                    continue
-                eps = entry["episodes"]
-                ready[id(entry)] = _after_scan(db, entry["tmdb_id"], entry["title"], entry["event_type"],
-                                               eps[0] if eps else None, episode_count=max(1, len(eps)),
-                                               notify=entry["notify"])
+
+            def follow_ups():
+                for entry in batch:
+                    if id(entry) not in ready:
+                        ready[id(entry)] = _follow_up(db, entry)
+                        _end_readiness(entry, ready)
+            scan_sonarr_library(db, follow_up=follow_ups)
+            follow_ups()    # after a scan that found a new series: not run yet
         except Exception as e:
             logger.error(f"[Sonarr webhook] Processing failed: {e}", exc_info=True)
         finally:
-            from services import download_readiness
             for entry in batch:
-                for pub in entry.get("readiness", []):
-                    download_readiness.end(pub, bool(ready.get(id(entry))))
+                _end_readiness(entry, ready)
             if db is not None:
                 db.close()

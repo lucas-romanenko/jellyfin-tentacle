@@ -44,7 +44,8 @@ class Coalescing(unittest.TestCase):
         self.scans, self.after, self.notify = [], [], []
         patches = [
             mock.patch.object(sonarr, "_check_webhook_auth", lambda request, db: None),
-            mock.patch.object(sonarr, "scan_sonarr_library", lambda db: self.scans.append(time.monotonic())),
+            mock.patch.object(sonarr, "scan_sonarr_library",
+                              lambda db, follow_up=None: self.scans.append(time.monotonic())),
             mock.patch.object(sonarr, "_after_scan",
                               lambda db, tmdb_id, title, event_type, first_episode=None, episode_count=1, notify=True:
                               (self.after.append((tmdb_id, event_type, episode_count,
@@ -104,7 +105,7 @@ class Coalescing(unittest.TestCase):
     def test_events_during_a_scan_make_the_next_batch(self):
         started, release = threading.Event(), threading.Event()
 
-        def slow_scan(db):
+        def slow_scan(db, follow_up=None):
             self.scans.append(time.monotonic())
             if len(self.scans) == 1:
                 started.set()
