@@ -21,9 +21,11 @@ async function loadMyYouTube() {
   try {
     myt.data = await api('/api/my/youtube');
   } catch (e) {
-    toast('Your YouTube channels could not be loaded: ' + e.message, 'error');
+    if (myt.data) toast('Your YouTube channels could not be loaded: ' + e.message, 'error');
+    else if (!e.sessionExpired) pageLoadNote('page-myyoutube', 'Your YouTube channels could not be loaded.', loadMyYouTube);
     return;
   }
+  pageLoadNote('page-myyoutube');
   myt.seen = JSON.stringify(myt.data);
   mytRender();
   _mytWatch();

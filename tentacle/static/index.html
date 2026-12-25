@@ -155,7 +155,7 @@ body {
 .nav-badge {
   margin-left: auto;
   background: var(--red);
-  color: #fff;
+  color: #2a0808;  /* 6.6:1; white on this red was 2.8:1 */
   font-size: 10px;
   font-weight: 600;
   padding: 1px 6px;
@@ -2242,7 +2242,7 @@ button.live-ch-epg-badge { border: none; font-family: inherit; cursor: pointer; 
   background: var(--bg3); color: var(--text3);
   font-size: 10px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center;
-  cursor: help; position: relative;
+  cursor: help; position: relative; border: none; padding: 0; font-family: inherit;
 }
 .hero-config-hint:hover { background: var(--accent-dim); color: var(--accent-text); }
 .hero-config-checkbox:hover .hero-config-tooltip,
@@ -2784,7 +2784,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
         <div id="discover-tab-browse">
           <div class="discover-toolbar" style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
             <div class="discover-search-wrap" style="position:relative;display:flex;align-items:center">
-              <input type="text" id="discover-search-input" placeholder="Search TMDB…" autocomplete="off" style="padding:6px 30px 6px 10px;border-radius:4px;border:1px solid var(--border2);background:var(--bg2);color:var(--text);font-size:13px;width:200px;outline:none;font-family:'DM Sans',sans-serif" oninput="onDiscoverSearchInput(this)">
+              <input type="text" id="discover-search-input" placeholder="Search TMDB…" aria-label="Search movies and shows" autocomplete="off" style="padding:6px 30px 6px 10px;border-radius:4px;border:1px solid var(--border2);background:var(--bg2);color:var(--text);font-size:13px;width:200px;outline:none;font-family:'DM Sans',sans-serif" oninput="onDiscoverSearchInput(this)">
               <button id="discover-search-clear" onclick="clearDiscoverSearch()" style="display:none;position:absolute;right:4px;border:none;background:transparent;color:var(--text3);font-size:16px;cursor:pointer;padding:2px 4px">&times;</button>
             </div>
             <div class="filter-group">
@@ -2868,19 +2868,19 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <label class="hero-config-checkbox">
                   <input type="checkbox" id="home-hero-require-logo" onchange="updateHeroSort()" checked>
                   <span>Title image only</span>
-                  <span class="hero-config-hint" onclick="toggleHeroHint(event)">?</span>
+                  <button type="button" class="hero-config-hint" aria-label="What is this?" onclick="toggleHeroHint(event)">?</button>
                   <span class="hero-config-tooltip">For the best look, only feature content that has a logo image. Items without one will show a plain text title instead.</span>
                 </label>
                 <label class="hero-config-checkbox">
                   <input type="checkbox" id="home-hero-require-trailer" onchange="updateHeroSort()">
                   <span>Trailers only</span>
-                  <span class="hero-config-hint" onclick="toggleHeroHint(event)">?</span>
+                  <button type="button" class="hero-config-hint" aria-label="What is this?" onclick="toggleHeroHint(event)">?</button>
                   <span class="hero-config-tooltip">Only feature content that has a trailer. This works best with the Android TV app which can auto-play trailers in the hero spotlight.</span>
                 </label>
                 <label class="hero-config-checkbox">
                   <input type="checkbox" id="home-hero-trailer-audio" onchange="updateHeroSort()">
                   <span>Trailer audio default</span>
-                  <span class="hero-config-hint" onclick="toggleHeroHint(event)">?</span>
+                  <button type="button" class="hero-config-hint" aria-label="What is this?" onclick="toggleHeroHint(event)">?</button>
                   <span class="hero-config-tooltip">When checked, trailer audio plays by default. Users can still mute/unmute with the on-screen button.</span>
                 </label>
               </div>
@@ -3494,7 +3494,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
           <div class="card-body">
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
               <div style="flex:1;min-width:min(300px,100%)">
-                <label class="form-label">Channel or playlist URL</label>
+                <label class="form-label" for="yt-url">Channel or playlist URL</label>
                 <input type="text" id="yt-url" class="form-input" placeholder="https://www.youtube.com/@channel">
               </div>
               <div style="width:120px">
@@ -3657,18 +3657,18 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <p class="form-hint" style="margin:-6px 0 12px">Tentacle pins the release with the album&rsquo;s original tracklist: the earliest year&rsquo;s most common track count. These break ties between releases with that tracklist.</p>
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Preferred countries</div>
+                    <label class="form-label" for="music_preferred_countries">Preferred countries</label>
                     <input class="form-input" id="music_preferred_countries" placeholder="US,GB,CA,XW">
                     <div class="form-hint">Country codes, in order. XW = worldwide.</div>
                   </div>
                   <div class="form-group">
-                    <div class="form-label">Preferred formats</div>
+                    <label class="form-label" for="music_preferred_formats">Preferred formats</label>
                     <input class="form-input" id="music_preferred_formats" placeholder="CD,Digital Media">
                     <div class="form-hint">MusicBrainz format names, in order.</div>
                   </div>
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Words that mark a special edition</div>
+                  <label class="form-label" for="music_edition_words">Words that mark a special edition</label>
                   <input class="form-input" id="music_edition_words" placeholder="deluxe,expanded,anniversary,bonus,live,mono,stereo,box,collector,legacy,super">
                   <div class="form-hint">A release whose title or disambiguation contains one of these is passed over when another release has the same tracklist.</div>
                 </div>
@@ -3676,7 +3676,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <hr class="divider">
                 <div class="section-title">Discover</div>
                 <div class="form-group">
-                  <div class="form-label">Chart country</div>
+                  <label class="form-label" for="music_chart_country">Chart country</label>
                   <select aria-label="Chart country" class="form-input" id="music_chart_country" style="max-width:240px"><option value="us">United States</option><option value="ca">Canada</option><option value="gb">United Kingdom</option><option value="au">Australia</option><option value="ie">Ireland</option><option value="nz">New Zealand</option><option value="de">Germany</option><option value="fr">France</option><option value="es">Spain</option><option value="it">Italy</option><option value="nl">Netherlands</option><option value="be">Belgium</option><option value="se">Sweden</option><option value="no">Norway</option><option value="dk">Denmark</option><option value="fi">Finland</option><option value="pl">Poland</option><option value="pt">Portugal</option><option value="br">Brazil</option><option value="mx">Mexico</option><option value="ar">Argentina</option><option value="jp">Japan</option><option value="kr">South Korea</option><option value="in">India</option><option value="za">South Africa</option></select>
                   <div class="form-hint">Whose Apple Music charts Discover &rarr; Music shows under Trending and New releases. Top of all time is worldwide.</div>
                 </div>
@@ -3684,7 +3684,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <hr class="divider">
                 <div class="section-title">Reconcile</div>
                 <div class="form-group">
-                  <div class="form-label">Daily check at</div>
+                  <label class="form-label" for="music_reconcile_time">Daily check at</label>
                   <input aria-label="Daily check at" class="form-input" id="music_reconcile_time" type="time" value="04:00" style="max-width:160px">
                   <div class="form-hint">Checks monitored albums once a day, at low priority. Anything that isn&rsquo;t right goes to review.</div>
                 </div>
@@ -3710,7 +3710,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                   <div class="form-hint" id="music-webhook-hint">The part after ?secret= proves the call comes from your Lidarr.</div>
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Status for monitoring <span style="font-weight:400;color:var(--text3)">&mdash; last check, counts, needs review, last error, health; cheap to poll</span></div>
+                  <label class="form-label" for="music-status-url">Status for monitoring <span style="font-weight:400;color:var(--text3)">&mdash; last check, counts, needs review, last error, health; cheap to poll</span></label>
                   <input aria-label="Music status URL for monitoring" class="form-input mono" id="music-status-url" readonly style="font-size:12px;background:var(--bg3)">
                 </div>
                 <button class="btn btn-secondary" onclick="testMusicWebhook()">Send test</button>
@@ -3945,11 +3945,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <div class="section-title">Jellyfin</div>
               <div class="form-row">
                 <div class="form-group">
-                  <div class="form-label">Jellyfin address <span id="conn-status-jellyfin" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></div>
+                  <label class="form-label" for="jellyfin_url">Jellyfin address <span id="conn-status-jellyfin" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></label>
                   <input class="form-input" id="jellyfin_url" placeholder="http://localhost:8096">
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Jellyfin API Key</div>
+                  <label class="form-label" for="jellyfin_api_key">Jellyfin API Key</label>
                   <div style="display:flex;gap:8px">
                     <input class="form-input mono" id="jellyfin_api_key" type="password" placeholder="abc123...">
                     <button class="btn btn-secondary" onclick="testConnection('jellyfin')">Test</button>
@@ -3957,7 +3957,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 </div>
               </div>
               <div class="form-group" style="margin-top:12px">
-                <div class="form-label">Jellyfin address for your browser (optional)</div>
+                <label class="form-label" for="jellyfin_public_url">Jellyfin address for your browser (optional)</label>
                 <input class="form-input" id="jellyfin_public_url" placeholder="https://jellyfin.example.com">
                 <div class="form-hint">Where your browser opens Jellyfin, used by "Watch in Jellyfin". Leave empty if the Jellyfin URL above already works in your browser (it usually doesn't when it is a Docker name like http://jellyfin:8096).</div>
               </div>
@@ -3968,7 +3968,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
               <div class="section-title">Tentacle</div>
               <div class="form-group">
-                <div class="form-label">Tentacle&rsquo;s address <span style="font-weight:400;color:var(--text3)">&mdash; as your Jellyfin server (and Radarr, Sonarr, Lidarr) reach this dashboard</span></div>
+                <label class="form-label" for="settings-tentacle-address">Tentacle&rsquo;s address <span style="font-weight:400;color:var(--text3)">&mdash; as your Jellyfin server (and Radarr, Sonarr, Lidarr) reach this dashboard</span></label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <input class="form-input" id="settings-tentacle-address" aria-label="Tentacle&rsquo;s address" placeholder="http://192.168.1.10:8888" style="flex:1;min-width:min(260px,100%)">
                   <button class="btn btn-secondary" onclick="ytDetectAddress('settings-tentacle-address')">Detect</button>
@@ -3978,7 +3978,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <div class="form-hint">Used everywhere Tentacle hands out its own address: YouTube and IPTV video files, the Live TV setup, and the Radarr, Sonarr and Lidarr webhooks (shown ready to copy under Sources). Saved with the Save button below.</div>
               </div>
               <div class="form-group" style="margin-top:12px">
-                <div class="form-label">Tentacle address for your browser (optional)</div>
+                <label class="form-label" for="tentacle_public_url">Tentacle address for your browser (optional)</label>
                 <input class="form-input" id="tentacle_public_url" placeholder="https://tentacle.example.com">
                 <div class="form-hint">Where family open Tentacle away from home, given in the message when you add someone. Leave empty if the address above already works on the internet.</div>
               </div>
@@ -3988,11 +3988,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <div class="section-title">Radarr</div>
               <div class="form-row">
                 <div class="form-group">
-                  <div class="form-label">Radarr address <span id="conn-status-radarr" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></div>
+                  <label class="form-label" for="radarr_url">Radarr address <span id="conn-status-radarr" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></label>
                   <input class="form-input" id="radarr_url" placeholder="http://localhost:7878">
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Radarr API Key</div>
+                  <label class="form-label" for="radarr_api_key">Radarr API Key</label>
                   <div style="display:flex;gap:8px">
                     <input class="form-input mono" id="radarr_api_key" type="password" placeholder="abc123...">
                     <button class="btn btn-secondary" onclick="testService('radarr')">Test</button>
@@ -4002,12 +4002,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
               <div class="form-row">
                 <div class="form-group">
-                  <div class="form-label">Default quality profile</div>
+                  <label class="form-label" for="radarr_quality_profile_id">Default quality profile</label>
                   <select aria-label="Radarr default quality profile" class="form-input" id="radarr_quality_profile_id"><option value="">Enter the URL and key, then Test</option></select>
                   <div class="form-hint">Used by every request: Tentacle, the Jellyfin plugin and Android TV. With none picked, requests are refused instead of guessed.</div>
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Root folder</div>
+                  <label class="form-label" for="radarr_root_folder">Root folder</label>
                   <select aria-label="Radarr root folder" class="form-input" id="radarr_root_folder"><option value="">Automatic (first folder that isn't a VOD folder)</option></select>
                 </div>
               </div>
@@ -4019,11 +4019,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <div class="section-title">Sonarr</div>
               <div class="form-row">
                 <div class="form-group">
-                  <div class="form-label">Sonarr address <span id="conn-status-sonarr" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></div>
+                  <label class="form-label" for="sonarr_url">Sonarr address <span id="conn-status-sonarr" style="display:none;font-size:11px;padding:2px 8px;border-radius:4px;margin-left:4px"></span></label>
                   <input class="form-input" id="sonarr_url" placeholder="http://localhost:8989">
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Sonarr API Key</div>
+                  <label class="form-label" for="sonarr_api_key">Sonarr API Key</label>
                   <div style="display:flex;gap:8px">
                     <input class="form-input mono" id="sonarr_api_key" type="password" placeholder="abc123...">
                     <button class="btn btn-secondary" onclick="testService('sonarr')">Test</button>
@@ -4033,12 +4033,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
               <div class="form-row">
                 <div class="form-group">
-                  <div class="form-label">Default quality profile</div>
+                  <label class="form-label" for="sonarr_quality_profile_id">Default quality profile</label>
                   <select aria-label="Sonarr default quality profile" class="form-input" id="sonarr_quality_profile_id"><option value="">Enter the URL and key, then Test</option></select>
                   <div class="form-hint">Used by every request: Tentacle, the Jellyfin plugin and Android TV. With none picked, requests are refused instead of guessed.</div>
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Root folder</div>
+                  <label class="form-label" for="sonarr_root_folder">Root folder</label>
                   <select aria-label="Sonarr root folder" class="form-input" id="sonarr_root_folder"><option value="">Automatic (first folder that isn't a VOD folder)</option></select>
                 </div>
               </div>
@@ -4049,7 +4049,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
               <div class="section-title">Movie and TV information</div>
               <div class="form-group">
-                <div class="form-label">TMDB Bearer Token <span style="color:var(--text3);font-size:12px">(optional)</span></div>
+                <label class="form-label" for="tmdb_bearer_token">TMDB Bearer Token <span style="color:var(--text3);font-size:12px">(optional)</span></label>
                 <div style="display:flex;gap:8px">
                   <input class="form-input mono" id="tmdb_bearer_token" type="password" placeholder="Using built-in key">
                   <button class="btn btn-secondary" onclick="testConnection('tmdb')">Test</button>
@@ -4058,7 +4058,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               </div>
 
               <div class="form-group">
-                <div class="form-label">MDBList API Key <span style="color:var(--text3);font-size:12px">(optional)</span></div>
+                <label class="form-label" for="mdblist_api_key">MDBList API Key <span style="color:var(--text3);font-size:12px">(optional)</span></label>
                 <div style="display:flex;gap:8px">
                   <input class="form-input mono" id="mdblist_api_key" type="password" placeholder="Enter MDBList API key">
                   <button class="btn btn-secondary" onclick="testConnection('mdblist')">Test</button>
@@ -4067,13 +4067,13 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               </div>
 
               <div class="form-group">
-                <div class="form-label">Trakt Client ID</div>
+                <label class="form-label" for="trakt_client_id">Trakt Client ID</label>
                 <input class="form-input mono" id="trakt_client_id" type="password" placeholder="Enter Trakt API client ID">
                 <div class="form-hint">Required for Trakt list subscriptions. Create an app at trakt.tv/oauth/applications to get a Client ID.</div>
               </div>
 
               <div class="form-group">
-                <div class="form-label">Logo.dev API Key</div>
+                <label class="form-label" for="logodev_api_key">Logo.dev API Key</label>
                 <input class="form-input mono" id="logodev_api_key" type="password" placeholder="pk_...">
                 <div class="form-hint">Optional. Enables streaming service logos on playlist artwork. Get a key at logo.dev</div>
               </div>
@@ -4086,11 +4086,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Lidarr address</div>
+                    <label class="form-label" for="lidarr_url">Lidarr address</label>
                     <input class="form-input" id="lidarr_url" placeholder="http://localhost:8686">
                   </div>
                   <div class="form-group">
-                    <div class="form-label">Lidarr API Key</div>
+                    <label class="form-label" for="lidarr_api_key">Lidarr API Key</label>
                     <div style="display:flex;gap:8px">
                       <input class="form-input mono" id="lidarr_api_key" type="password" placeholder="abc123...">
                       <button class="btn btn-secondary" onclick="testService('lidarr')">Test</button>
@@ -4099,17 +4099,17 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 </div>
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Root folder</div>
+                    <label class="form-label" for="lidarr_root_folder">Root folder</label>
                     <select aria-label="Lidarr root folder" class="form-input" id="lidarr_root_folder"><option value="">Enter the URL and key, then Test</option></select>
                   </div>
                   <div class="form-group">
-                    <div class="form-label">Quality profile</div>
+                    <label class="form-label" for="lidarr_quality_profile_id">Quality profile</label>
                     <select aria-label="Lidarr quality profile" class="form-input" id="lidarr_quality_profile_id"><option value="">Enter the URL and key, then Test</option></select>
                   </div>
                 </div>
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Metadata profile</div>
+                    <label class="form-label" for="lidarr_metadata_profile_id">Metadata profile</label>
                     <select aria-label="Lidarr metadata profile" class="form-input" id="lidarr_metadata_profile_id"><option value="">Enter the URL and key, then Test</option></select>
                   </div>
                   <div class="form-hint" style="align-self:end;margin-bottom:16px">Artists Tentacle adds to Lidarr get these, with only the requested album monitored.</div>
@@ -4121,22 +4121,22 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <label class="settings-toggle"><input type="checkbox" id="navidrome_enabled"> <span>Navidrome <span style="color:var(--text3)">&mdash; set artist pictures, rescan after imports, &ldquo;Open in Navidrome&rdquo; links</span></span></label>
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Navidrome address</div>
+                    <label class="form-label" for="navidrome_url">Navidrome address</label>
                     <input class="form-input" id="navidrome_url" placeholder="http://localhost:4533">
                   </div>
                   <div class="form-group">
-                    <div class="form-label">Username</div>
+                    <label class="form-label" for="navidrome_username">Username</label>
                     <input aria-label="Navidrome username" class="form-input" id="navidrome_username" autocomplete="off">
                   </div>
                 </div>
                 <div class="form-group">
-                  <div class="form-label">Navidrome address for your browser (optional)</div>
+                  <label class="form-label" for="navidrome_public_url">Navidrome address for your browser (optional)</label>
                   <input class="form-input" id="navidrome_public_url" placeholder="https://music.example.com">
                   <div class="form-hint">Where your browser opens Navidrome, for &ldquo;Open in Navidrome&rdquo;. Leave empty if the URL above works in your browser.</div>
                 </div>
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">Password</div>
+                    <label class="form-label" for="navidrome_password">Password</label>
                     <div style="display:flex;gap:8px">
                       <input aria-label="Navidrome password" class="form-input mono" id="navidrome_password" type="password" autocomplete="new-password">
                       <button class="btn btn-secondary" onclick="testService('navidrome')">Test</button>
@@ -4150,7 +4150,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
                 <label class="settings-toggle"><input type="checkbox" id="jellyfin_music_enabled"> <span>Jellyfin as a music player <span style="color:var(--text3)">&mdash; uses the Jellyfin connection above; also shows music search and requests inside Jellyfin</span></span></label>
                 <div class="form-group">
-                  <div class="form-label">Music library</div>
+                  <label class="form-label" for="jellyfin_music_library_id">Music library</label>
                   <div style="display:flex;gap:8px;flex-wrap:wrap">
                     <select aria-label="Music library" class="form-input" id="jellyfin_music_library_id" style="flex:1;min-width:200px"><option value="">Loading…</option></select>
                     <button class="btn btn-secondary" onclick="toggleCreateMusicLibrary()">Create one</button>
@@ -4171,7 +4171,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
                 <div class="form-row">
                   <div class="form-group">
-                    <div class="form-label">MusicBrainz contact email</div>
+                    <label class="form-label" for="musicbrainz_contact">MusicBrainz contact email</label>
                     <div style="display:flex;gap:8px">
                       <input class="form-input" id="musicbrainz_contact" type="email" placeholder="you@example.com">
                       <button class="btn btn-secondary" onclick="testService('musicbrainz')">Test</button>
@@ -4182,7 +4182,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <div class="svc-checks" id="checks-musicbrainz"></div>
 
                 <div class="form-group" style="margin-top:6px">
-                  <div class="form-label">Music folder as Tentacle sees it (optional)</div>
+                  <label class="form-label" for="music_library_path">Music folder as Tentacle sees it (optional)</label>
                   <input class="form-input mono" id="music_library_path" placeholder="/media/music">
                   <div class="form-hint">Lidarr&rsquo;s root folder, mounted read-only into Tentacle, so an existing artist.jpg can be reused for artist pictures. Leave empty to take pictures from Deezer. Tentacle never writes here.</div>
                 </div>
@@ -4200,7 +4200,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <p class="section-desc">Once a day Tentacle syncs everything: your IPTV providers&rsquo; movies and series, Radarr and Sonarr, your lists, the TV guide, then Jellyfin&rsquo;s library and playlists.</p>
 
               <div class="form-group">
-                <div class="form-label">Sync every day at</div>
+                <label class="form-label" for="sync_schedule_time">Sync every day at</label>
                 <input aria-label="Sync every day at" class="form-input" id="sync_schedule_time" type="time" value="03:00" style="max-width:160px">
                 <div class="form-hint" id="sync_schedule_hint">Runs every day at this time.</div>
               </div>
@@ -4229,11 +4229,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <div class="section-title">Pushover</div>
               <div class="form-hint" style="margin-bottom:10px">Tentacle checks every IPTV provider each hour. When one starts failing, the Health page says so (with a red count in the sidebar) and Pushover sends one message to your phone, and one more when it works again. Create an application at pushover.net for the app token; the user key is on your Pushover home page.</div>
               <div class="form-group">
-                <div class="form-label">Pushover App Token</div>
+                <label class="form-label" for="pushover_app_token">Pushover App Token</label>
                 <input class="form-input mono" id="pushover_app_token" type="password" placeholder="Application API token" autocomplete="off">
               </div>
               <div class="form-group">
-                <div class="form-label">Pushover User Key</div>
+                <label class="form-label" for="pushover_user_key">Pushover User Key</label>
                 <div style="display:flex;gap:8px;align-items:center">
                   <input class="form-input mono" id="pushover_user_key" type="password" placeholder="Your user key" autocomplete="off">
                   <button class="btn btn-secondary" onclick="testPushover()">Send test</button>
@@ -4260,19 +4260,19 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <p class="section-desc">Most installs never change these.</p>
 
               <div class="form-group">
-                <div class="form-label">&ldquo;Recently added&rdquo; means the last (days)</div>
+                <label class="form-label" for="recently_added_days">&ldquo;Recently added&rdquo; means the last (days)</label>
                 <input class="form-input" id="recently_added_days" placeholder="30" type="number" min="1" max="365" style="max-width:160px">
                 <div class="form-hint">How long a title stays in the Recently Added playlists.</div>
               </div>
 
               <div class="form-group">
-                <div class="form-label">How sure a title match must be (0.1&ndash;1.0)</div>
+                <label class="form-label" for="tmdb_match_threshold">How sure a title match must be (0.1&ndash;1.0)</label>
                 <input class="form-input" id="tmdb_match_threshold" placeholder="0.7" type="number" min="0.1" max="1.0" step="0.05" style="max-width:160px">
                 <div class="form-hint">An IPTV title is added only when it matches a TMDB movie or series at least this well. Higher: fewer wrong matches, more titles skipped.</div>
               </div>
 
               <div class="form-group">
-                <div class="form-label">Where extra episodes of an IPTV series go</div>
+                <label class="form-label" for="hybrid_series_layout">Where extra episodes of an IPTV series go</label>
                 <select aria-label="Where extra episodes of an IPTV series go" class="form-input" id="hybrid_series_layout" style="max-width:460px">
                   <option value="vod_root">Download into the VOD folder (needs a VOD root folder in Sonarr)</option>
                   <option value="shared_library">Shared Jellyfin library — same folder name, separate roots</option>
@@ -4381,12 +4381,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
     <input type="hidden" id="edit-provider-id">
 
     <div class="form-group">
-      <div class="form-label">Provider Name</div>
+      <label class="form-label" for="p-name">Provider Name</label>
       <input class="form-input" id="p-name" placeholder="My IPTV Provider">
     </div>
 
     <div class="form-group">
-      <div class="form-label">What your provider gave you</div>
+      <label class="form-label" for="p-type">What your provider gave you</label>
       <select aria-label="What your provider gave you" class="form-input" id="p-type" onchange="onProviderTypeChange()">
         <option value="xtream">Xtream Codes login (server, username, password)</option>
         <option value="m3u_url">Playlist link (M3U URL)</option>
@@ -4397,18 +4397,18 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
     <div id="p-xtream-fields">
       <div class="form-group">
-        <div class="form-label">Server URL</div>
+        <label class="form-label" for="p-url">Server URL</label>
         <input class="form-input mono" id="p-url" placeholder="http://provider.com:8080" oninput="onProviderAddressInput(this)">
         <div class="form-hint" id="p-url-hint" style="display:none"></div>
       </div>
 
       <div class="form-row">
         <div class="form-group">
-          <div class="form-label">Username</div>
+          <label class="form-label" for="p-user">Username</label>
           <input class="form-input" id="p-user" placeholder="username">
         </div>
         <div class="form-group">
-          <div class="form-label">Password</div>
+          <label class="form-label" for="p-pass">Password</label>
           <input class="form-input" id="p-pass" type="password" placeholder="password">
         </div>
       </div>
@@ -4425,14 +4425,14 @@ body.offline-mode .sidebar-footer button { display: none !important; }
         </div>
       </div>
       <div class="form-group">
-        <div class="form-label">Guide link (optional)</div>
+        <label class="form-label" for="p-epg-url">Guide link (optional)</label>
         <input class="form-input mono" id="p-epg-url" placeholder="Read from the playlist">
         <div class="form-hint">Leave it empty: Tentacle uses the guide the playlist names, or the provider's own. Enter an XMLTV link only to use another guide.</div>
       </div>
     </div>
 
     <div class="form-group">
-      <div class="form-label">Order</div>
+      <label class="form-label" for="p-priority">Order</label>
       <input aria-label="Provider order" class="form-input" id="p-priority" type="number" value="1" min="1" max="10">
       <div class="form-hint">When two providers have the same title, the one with the lower number is used.</div>
     </div>
@@ -4536,12 +4536,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
     </p>
 
     <div class="form-group">
-      <div class="form-label">From Provider</div>
+      <label class="form-label" for="migrate-from">From Provider</label>
       <select aria-label="Move from provider" class="form-input" id="migrate-from"></select>
     </div>
 
     <div class="form-group">
-      <div class="form-label">To Provider</div>
+      <label class="form-label" for="migrate-to">To Provider</label>
       <select aria-label="Move to provider" class="form-input" id="migrate-to"></select>
     </div>
 
@@ -4564,13 +4564,13 @@ body.offline-mode .sidebar-footer button { display: none !important; }
     </div>
 
     <div class="form-group">
-      <div class="form-label">URL</div>
+      <label class="form-label" for="l-url">URL</label>
       <input class="form-input mono" id="l-url" placeholder="https://www.imdb.com/chart/top/" oninput="onModalUrlInput()" style="font-size:14px">
       <div class="form-hint" id="l-url-hint" style="margin-top:4px">Supports IMDb lists, charts, watchlists, Trakt, and Letterboxd</div>
     </div>
 
     <div class="form-group">
-      <div class="form-label">Name</div>
+      <label class="form-label" for="l-name">Name</label>
       <input class="form-input" id="l-name" placeholder="e.g. My Watchlist, Top 250, etc." oninput="onModalNameInput()">
     </div>
 
@@ -4701,11 +4701,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 
     <div class="form-row">
       <div class="form-group" style="flex:2">
-        <div class="form-label">Playlist Name</div>
+        <label class="form-label" for="tr-name">Playlist Name</label>
         <input class="form-input" id="tr-name" placeholder="e.g. Netflix Comedies" oninput="onCollectionNameInput()">
       </div>
       <div class="form-group" style="flex:1">
-        <div class="form-label">Media Type</div>
+        <label class="form-label" for="tr-apply-to">Media Type</label>
         <select aria-label="Media Type" class="form-input" id="tr-apply-to" onchange="_scheduleMatchCount()">
           <option value="both">All</option>
           <option value="movies">Movies</option>
@@ -4960,12 +4960,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
     </div>
     <div id="add-radarr-movie-info" style="display:flex;gap:16px;margin-bottom:20px"></div>
     <div class="form-group" id="add-radarr-quality-group">
-      <div class="form-label">Quality Profile</div>
+      <label class="form-label" for="add-radarr-quality">Quality Profile</label>
       <select aria-label="Quality Profile" class="form-input" id="add-radarr-quality"></select>
     </div>
     <div id="sonarr-extra-fields" style="display:none">
       <div class="form-group">
-        <div class="form-label">Episodes</div>
+        <label class="form-label" for="add-sonarr-monitor">Episodes</label>
         <select aria-label="Episodes" class="form-input" id="add-sonarr-monitor" onchange="onMonitorPresetChange(this.value)">
           <option value="all">All Episodes (including future)</option>
           <option value="firstSeason">First Season</option>
@@ -5079,11 +5079,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <p>Tentacle needs your Jellyfin server URL and an API key to get started.</p>
 
       <div class="form-group">
-        <div class="form-label">Jellyfin URL</div>
+        <label class="form-label" for="setup-jellyfin-url">Jellyfin URL</label>
         <input class="form-input" id="setup-jellyfin-url" placeholder="http://192.168.1.100:8096">
       </div>
       <div class="form-group">
-        <div class="form-label">API Key</div>
+        <label class="form-label" for="setup-jellyfin-key">API Key</label>
         <input aria-label="Jellyfin API key" class="form-input mono" id="setup-jellyfin-key" type="password">
         <div class="form-hint">Jellyfin → Dashboard → API Keys → +</div>
       </div>
@@ -5103,11 +5103,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <p>Sign in with your main Jellyfin admin account. You can add more Jellyfin users later from Settings.</p>
 
       <div class="form-group">
-        <div class="form-label">Jellyfin Username</div>
+        <label class="form-label" for="setup-jf-username">Jellyfin Username</label>
         <input aria-label="Jellyfin Username" class="form-input" id="setup-jf-username">
       </div>
       <div class="form-group">
-        <div class="form-label">Jellyfin Password</div>
+        <label class="form-label" for="setup-jf-password">Jellyfin Password</label>
         <input aria-label="Jellyfin Password" class="form-input" id="setup-jf-password" type="password">
       </div>
       <div id="setup-jf-login-error" style="color:var(--red);font-size:12px;margin-bottom:12px;display:none"></div>
@@ -5125,11 +5125,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <p>Connect your download managers so Tentacle can tag and track downloaded content.</p>
 
       <div class="form-group">
-        <div class="form-label">Radarr URL</div>
+        <label class="form-label" for="setup-radarr-url">Radarr URL</label>
         <input class="form-input" id="setup-radarr-url" placeholder="http://192.168.1.100:7878">
       </div>
       <div class="form-group">
-        <div class="form-label">Radarr API Key</div>
+        <label class="form-label" for="setup-radarr-key">Radarr API Key</label>
         <input aria-label="Radarr API Key" class="form-input mono" id="setup-radarr-key" type="password">
       </div>
       <div style="margin-bottom:16px">
@@ -5137,7 +5137,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
         <span id="setup-radarr-result" style="margin-left:8px;font-size:12px"></span>
       </div>
       <div class="form-group" id="setup-radarr-profile-wrap" style="display:none">
-        <div class="form-label">Default quality profile</div>
+        <label class="form-label" for="setup-radarr-profile">Default quality profile</label>
         <select aria-label="Radarr default quality profile" class="form-input" id="setup-radarr-profile"></select>
         <div class="form-hint">Every request uses it. Tentacle never guesses one (Radarr&rsquo;s first profile is usually &ldquo;Any&rdquo;).</div>
       </div>
@@ -5145,11 +5145,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <hr class="divider" style="margin:16px 0">
 
       <div class="form-group">
-        <div class="form-label">Sonarr URL</div>
+        <label class="form-label" for="setup-sonarr-url">Sonarr URL</label>
         <input class="form-input" id="setup-sonarr-url" placeholder="http://192.168.1.100:8989">
       </div>
       <div class="form-group">
-        <div class="form-label">Sonarr API Key</div>
+        <label class="form-label" for="setup-sonarr-key">Sonarr API Key</label>
         <input aria-label="Sonarr API Key" class="form-input mono" id="setup-sonarr-key" type="password">
       </div>
       <div style="margin-bottom:16px">
@@ -5157,7 +5157,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
         <span id="setup-sonarr-result" style="margin-left:8px;font-size:12px"></span>
       </div>
       <div class="form-group" id="setup-sonarr-profile-wrap" style="display:none">
-        <div class="form-label">Default quality profile</div>
+        <label class="form-label" for="setup-sonarr-profile">Default quality profile</label>
         <select aria-label="Sonarr default quality profile" class="form-input" id="setup-sonarr-profile"></select>
         <div class="form-hint">Every request uses it. Tentacle never guesses one (Sonarr&rsquo;s first profile is usually &ldquo;Any&rdquo;).</div>
       </div>
@@ -5177,7 +5177,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <p>So Radarr/Sonarr can notify Tentacle when new content downloads. Add these URLs in each app under Settings → Connect → Webhook.</p>
 
       <div class="form-group">
-        <div class="form-label">Tentacle URL</div>
+        <label class="form-label" for="setup-webhook-host">Tentacle URL</label>
         <input class="form-input" id="setup-webhook-host" placeholder="http://192.168.1.100:8888" oninput="updateSetupWebhookUrls()">
         <div class="form-hint">Tentacle&rsquo;s address as your Jellyfin server and Radarr/Sonarr reach it. Change it later in Settings &rarr; Services.</div>
       </div>
@@ -5214,19 +5214,19 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <p>These are completely optional. TMDB metadata works out of the box with a built-in key.</p>
 
       <div class="form-group">
-        <div class="form-label">TMDB Bearer Token</div>
+        <label class="form-label" for="setup-tmdb">TMDB Bearer Token</label>
         <input class="form-input mono" id="setup-tmdb" type="password" placeholder="Using built-in key">
         <div class="form-hint">Built-in key works automatically. Override with your own from themoviedb.org if needed.</div>
       </div>
 
       <div class="form-group">
-        <div class="form-label">Trakt Client ID</div>
+        <label class="form-label" for="setup-trakt">Trakt Client ID</label>
         <input aria-label="Trakt Client ID" class="form-input mono" id="setup-trakt" type="password">
         <div class="form-hint">For subscribing to Trakt lists. Get one at trakt.tv/oauth/applications</div>
       </div>
 
       <div class="form-group">
-        <div class="form-label">Logo.dev API Key</div>
+        <label class="form-label" for="setup-logodev">Logo.dev API Key</label>
         <input aria-label="Logo.dev API Key" class="form-input mono" id="setup-logodev" type="password">
         <div class="form-hint">For auto-generated playlist artwork. Get one at logo.dev</div>
       </div>

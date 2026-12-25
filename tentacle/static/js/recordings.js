@@ -51,9 +51,12 @@ async function loadRecordings() {
     rec.space = space;
     if (rec.tab === 'history') rec.history = await api('/api/live/recordings/history');
   } catch (e) {
-    if (!e.sessionExpired) toast('Recordings could not be loaded: ' + e.message, 'error');
+    if (e.sessionExpired) return;
+    if (rec.rules && rec.upcoming) toast('Recordings could not be loaded: ' + e.message, 'error');
+    else pageLoadNote('page-recordings', 'Recordings could not be loaded.', loadRecordings);
     return;
   }
+  pageLoadNote('page-recordings');
   recRender();
 }
 

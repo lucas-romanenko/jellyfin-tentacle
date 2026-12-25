@@ -12,6 +12,7 @@ const srcState = {
   cats: {},        // provider id -> categories (as /api/providers/{id}/categories gives them)
   catFilter: {},   // provider id -> 'all' | 'movie' | 'series' | 'chosen'
   groups: {},      // provider id -> channel groups
+  saved: { cats: {}, groups: {} },   // provider id -> Set of ids chosen on the server at the last read
   open: {},        // `${id}:cats` / `${id}:groups` -> panel open
   groupPoll: {},   // provider id -> timer while its groups or channels are fetched
 };
@@ -101,7 +102,7 @@ function _switchRow(p, use, on, title, hint) {
       <button type="button" class="live-toggle ${on ? 'on' : ''}" aria-pressed="${on ? 'true' : 'false'}"
         aria-label="${escapeAttr(title)} (${escapeAttr(p.name)})" onclick="setProviderUse(${p.id}, '${escapeJS(use)}', ${!on})"></button>
       <div style="flex:1;min-width:0">
-        <div class="provider-use-title">${title}</div>
+        <div class="provider-use-title">${escHtml(title)}</div>
         <div class="provider-use-hint">${hint}</div>
       </div>
     </div>`;
@@ -138,7 +139,7 @@ function renderProviderCard(p) {
   // A switch is shown for what the provider offers (and for one that is on,
   // so it can always be switched off).
   if (offersVod || p.active) {
-    uses += _switchRow(p, 'vod', !!p.active, 'Use for Movies &amp; Series',
+    uses += _switchRow(p, 'vod', !!p.active, 'Use for Movies & Series',
       'Its films and series in the categories you choose join the library, refreshed every night.');
     if (p.active) uses += _providerSection(p.id, 'cats', 'Categories');
   }
@@ -243,6 +244,30 @@ function toggleProviderPanel(id, kind) {
 }
 
 // ── Categories (Movies & Series) ─────────────────────────────────────────
+const _PROV_PICK = { cats: 'whitelisted', groups: 'enabled' };
+
+// What was ticked or unticked here and not saved yet.
+function _provUnsaved(kind, id) {
+  const saved = srcState.saved[kind][id];
+  if (!saved) return [];
+  return (srcState[kind][id] || []).filter(x => !!x[_PROV_PICK[kind]] !== saved.has(x.id));
+}
+
+// A fresh list from the server, with the unsaved picks put back on it: the
+// cards are read again after Test, Edit and changes made elsewhere.
+function _provTake(kind, id, rows) {
+  const field = _PROV_PICK[kind];
+  const mine = new Map(_provUnsaved(kind, id).map(x => [x.id, x[field]]));
+  srcState.saved[kind][id] = new Set(rows.filter(x => x[field]).map(x => x.id));
+  for (const x of rows) if (mine.has(x.id)) x[field] = mine.get(x.id);
+  srcState[kind][id] = rows;
+}
+
+function _provSaved(kind, id, rows) {
+  const saved = srcState.saved[kind][id] || (srcState.saved[kind][id] = new Set());
+  for (const x of rows) x.on ? saved.add(x.id) : saved.delete(x.id);
+}
+
 async function _loadProviderCats(id, fetchFirst = false) {
   const sum = document.getElementById(`prov-cats-sum-${id}`);
   try {
@@ -253,7 +278,7 @@ async function _loadProviderCats(id, fetchFirst = false) {
       await api(`/api/providers/${id}/fetch-categories`, { method: 'POST' });
       cats = await api(`/api/providers/${id}/categories`);
     }
-    srcState.cats[id] = cats;
+    _provTake('cats', id, cats);
   } catch (e) {
     srcState.cats[id] = srcState.cats[id] || [];
     if (sum) sum.textContent = `Could not read them: ${e.message}`;
@@ -371,22 +396,23 @@ function provCatsSelectShown(id, on) {
 
 async function provCatsRefresh(id) {
   toast('Reading the categories from the provider…', 'info');
-  const keep = new Set((srcState.cats[id] || []).filter(c => c.whitelisted).map(c => c.id));
-  await _loadProviderCats(id, true);
-  // Unsaved choices survive the refresh
-  (srcState.cats[id] || []).forEach(c => { if (keep.has(c.id)) c.whitelisted = true; });
+  await _loadProviderCats(id, true);   // unsaved choices survive it (_provTake)
   renderProvCats(id);
   _updateCatsSummary(id);
 }
 
 async function provCatsSave(id) {
   const cats = srcState.cats[id] || [];
-  const on = cats.filter(c => c.whitelisted).map(c => String(c.id));
-  const off = cats.filter(c => !c.whitelisted).map(c => String(c.id));
+  const chosen = cats.filter(c => c.whitelisted).length;
+  // Only what was changed here: someone else's change to another category stays.
+  const changed = _provUnsaved('cats', id).map(c => ({ id: c.id, on: !!c.whitelisted }));
+  const on = changed.filter(c => c.on).map(c => String(c.id));
+  const off = changed.filter(c => !c.on).map(c => String(c.id));
   try {
     if (on.length) await api(`/api/providers/${id}/categories/update`, { method: 'POST', body: { category_ids: on, whitelisted: true } });
     if (off.length) await api(`/api/providers/${id}/categories/update`, { method: 'POST', body: { category_ids: off, whitelisted: false } });
-    toast(`Saved: ${on.length} categor${on.length === 1 ? 'y' : 'ies'} chosen`);
+    _provSaved('cats', id, changed);
+    toast(`Saved: ${chosen} categor${chosen === 1 ? 'y' : 'ies'} chosen`);
     _updateCatsSummary(id);
   } catch (e) {
     toast(e.message, 'error');
@@ -398,7 +424,7 @@ async function _loadProviderGroups(id, autoRead = true) {
   const sum = document.getElementById(`prov-groups-sum-${id}`);
   try {
     const data = await api(`/api/live/groups?provider_id=${id}`);
-    srcState.groups[id] = data.groups || [];
+    _provTake('groups', id, data.groups || []);
   } catch (e) {
     srcState.groups[id] = srcState.groups[id] || [];
     if (sum) sum.textContent = `Could not read them: ${e.message}`;
@@ -502,13 +528,17 @@ async function provGroupsRefresh(id, quiet = false) {
 
 async function provGroupsSave(id) {
   const groups = srcState.groups[id] || [];
-  const on = groups.filter(g => g.enabled).map(g => g.id);
-  const off = groups.filter(g => !g.enabled).map(g => g.id);
+  const anyOn = groups.some(g => g.enabled);
+  // Only what was changed here: someone else's change to another group stays.
+  const changed = _provUnsaved('groups', id).map(g => ({ id: g.id, on: !!g.enabled }));
+  const on = changed.filter(g => g.on).map(g => g.id);
+  const off = changed.filter(g => !g.on).map(g => g.id);
   try {
     if (on.length) await api('/api/live/groups/bulk', { method: 'PUT', body: { group_ids: on, enabled: true } });
     if (off.length) await api('/api/live/groups/bulk', { method: 'PUT', body: { group_ids: off, enabled: false } });
+    _provSaved('groups', id, changed);
     _updateGroupsSummary(id);
-    if (!on.length) { toast('Saved: no channel group is on'); return; }
+    if (!anyOn) { toast('Saved: no channel group is on'); return; }
     const res = await api(`/api/live/sync-channels/${id}`, { method: 'POST' });
     if (res && res.success === false) { toast(res.message, 'error'); return; }
     toast('Saved. Fetching the channels and the TV guide…', 'info', 5000);
