@@ -53,6 +53,9 @@ public class TentacleHomeController : ControllerBase
     // How many next episodes to read before ordering them (Continue Watching, Next Up)
     private const int NextUpFetchLimit = 200;
 
+    // How many finished episodes to read for "when was this show last watched"
+    private const int LastWatchedFetchLimit = 300;
+
     /// <summary>Drops cached home-row contents (called by POST /Tentacle/Refresh).</summary>
     public static void ClearSectionCache() => _sectionCache.Clear();
 
@@ -398,30 +401,12 @@ public class TentacleHomeController : ControllerBase
 
         // Each show's most recently played episode: when, and when it was added
         var lastWatched = new Dictionary<Guid, (DateTime Played, DateTime Added)>();
-        foreach (var ep in _libraryManager.GetItemList(new InternalItemsQuery(user)
-        {
-            IncludeItemTypes = new[] { BaseItemKind.Episode },
-            IsPlayed = true,
-            OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
-            Recursive = true,
-            Limit = 300,
-            DtoOptions = new DtoOptions(false),
-        }).OfType<Episode>())
-        {
-            if (ep.SeriesId != Guid.Empty && !lastWatched.ContainsKey(ep.SeriesId))
-            {
-                lastWatched[ep.SeriesId] = (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
-            }
-        }
+        var watched = LastWatchedEpisodes(user, null, LastWatchedFetchLimit);
+        AddLastWatched(lastWatched, watched, user);
 
-        var entries = new List<(BaseItem Item, DateTime Played)>();
-        foreach (var item in nextUp)
+        var offered = new List<Episode>();
+        foreach (var next in nextUp.OfType<Episode>())
         {
-            if (item is not Episode next)
-            {
-                continue;
-            }
-
             // In progress: Continue Watching's resume list has it, by when it was played. Not one
             // without a last-played date: that list puts it last, past the row's limit, and
             // Jellyfin's EnableResumable = false would drop the show from Next Up too.
@@ -430,24 +415,27 @@ public class TentacleHomeController : ControllerBase
                 continue;
             }
 
-            if (next.SeriesId != Guid.Empty && !lastWatched.ContainsKey(next.SeriesId))
-            {
-                // Watched before the 300 most recent episodes: ask for this show alone
-                var ep = _libraryManager.GetItemList(new InternalItemsQuery(user)
-                {
-                    AncestorIds = new[] { next.SeriesId },
-                    IncludeItemTypes = new[] { BaseItemKind.Episode },
-                    IsPlayed = true,
-                    OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
-                    Recursive = true,
-                    Limit = 1,
-                    DtoOptions = new DtoOptions(false),
-                }).FirstOrDefault();
-                lastWatched[next.SeriesId] = ep is null
-                    ? (DateTime.MinValue, DateTime.MinValue)
-                    : (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
-            }
+            offered.Add(next);
+        }
 
+        // Shows watched before those episodes: one question for all of them. None when the list
+        // was everything the person ever finished: a show missing from it (its first episode
+        // started, never finished) has no watched episode to find.
+        if (watched.Count >= LastWatchedFetchLimit)
+        {
+            var older = offered.Select(next => next.SeriesId)
+                .Where(id => id != Guid.Empty && !lastWatched.ContainsKey(id))
+                .Distinct()
+                .ToArray();
+            if (older.Length > 0)
+            {
+                AddLastWatched(lastWatched, LastWatchedEpisodes(user, older, null), user);
+            }
+        }
+
+        var entries = new List<(BaseItem Item, DateTime Played)>();
+        foreach (var next in offered)
+        {
             var last = lastWatched.GetValueOrDefault(next.SeriesId);
             entries.Add((next, TentacleRows.NextUpDate(
                 last.Played,
@@ -456,6 +444,31 @@ public class TentacleHomeController : ControllerBase
         }
 
         return entries;
+    }
+
+    /// <summary>Episodes the person finished, most recently played first; of these shows only when given.</summary>
+    private IReadOnlyList<BaseItem> LastWatchedEpisodes(Jellyfin.Database.Implementations.Entities.User user, Guid[]? shows, int? limit)
+        => _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            AncestorIds = shows ?? Array.Empty<Guid>(),
+            IncludeItemTypes = new[] { BaseItemKind.Episode },
+            IsPlayed = true,
+            OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) },
+            Recursive = true,
+            Limit = limit,
+            DtoOptions = new DtoOptions(false),
+        });
+
+    /// <summary>Keeps the first (latest) episode of each show that has none yet.</summary>
+    private void AddLastWatched(Dictionary<Guid, (DateTime Played, DateTime Added)> lastWatched, IReadOnlyList<BaseItem> episodes, Jellyfin.Database.Implementations.Entities.User user)
+    {
+        foreach (var ep in episodes.OfType<Episode>())
+        {
+            if (ep.SeriesId != Guid.Empty && !lastWatched.ContainsKey(ep.SeriesId))
+            {
+                lastWatched[ep.SeriesId] = (_userDataManager.GetUserData(user, ep)?.LastPlayedDate ?? DateTime.MinValue, ep.DateCreated);
+            }
+        }
     }
 
     /// <summary>A Continue Watching or Next Up row: one card per show, in order, at most <paramref name="limit"/>.</summary>
