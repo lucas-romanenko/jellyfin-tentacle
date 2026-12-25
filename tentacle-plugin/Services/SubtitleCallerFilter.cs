@@ -15,6 +15,7 @@ public sealed class SubtitleCallerFilter : IActionFilter
     /// <inheritdoc />
     public void OnActionExecuting(ActionExecutingContext context)
     {
+        RememberTrack(context.ActionArguments);
         if (context.ActionDescriptor is not ControllerActionDescriptor action
             || !((action.ControllerName == "Subtitle" && action.ActionName.StartsWith("GetSubtitle", StringComparison.Ordinal))
                  || (action.ControllerName == "MediaInfo" && action.ActionName.EndsWith("PlaybackInfo", StringComparison.Ordinal))))
@@ -36,6 +37,26 @@ public sealed class SubtitleCallerFilter : IActionFilter
             && body.GetType().GetProperty("MediaSourceId")?.GetValue(body) is string source)
         {
             VodSubtitleExtractionPatch.RememberCaller(source, token);
+        }
+    }
+
+    // The track asked for: a subtitle file's own index, or the one a stream
+    // is to be converted with (HLS and progressive transcodes, PlaybackInfo).
+    private static void RememberTrack(IDictionary<string, object?> args)
+    {
+        var index = new[] { "routeIndex", "index", "subtitleStreamIndex" }
+            .Select(n => args.TryGetValue(n, out var v) ? v as int? : null).FirstOrDefault(v => v is not null);
+        if (index is null)
+        {
+            return;
+        }
+
+        foreach (var name in new[] { "routeMediaSourceId", "mediaSourceId", "routeItemId", "itemId" })
+        {
+            if (args.TryGetValue(name, out var id) && id is not null)
+            {
+                VodSubtitleExtractionPatch.RememberWanted(id.ToString() ?? string.Empty, index.Value);
+            }
         }
     }
 
