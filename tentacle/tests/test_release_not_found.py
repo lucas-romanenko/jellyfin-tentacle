@@ -83,9 +83,11 @@ class _Base(unittest.TestCase):
         """A check at this hour; listed: the title was in the searching list
         all along (the 10-minute run marks it)."""
         arr_insight._checks.clear()      # a restart, or the in-memory check run out
-        with self.at(hours):
-            if listed:
+        for h in range(int(getattr(self, "seen", 0)), int(hours) + 1, 12) if listed else ():
+            with self.at(h):
                 arr_insight.mark_present(self.db, [{"media_type": "movie", "tmdb_id": 100}])
+            self.seen = h
+        with self.at(hours):
             arr_insight.check(self.db, "movie", 100)
 
 
@@ -149,6 +151,21 @@ class TestReviewFixes(_Base):
             self.assertTrue(arr_insight._due(self.row(), arr_insight.datetime.utcnow()))
         self.check_at(86 + 24 * 5, listed=False)
         self.assertEqual((1, 1), (self.row().checks, self.row().same))
+
+    def test_the_run_that_sees_it_again_starts_afresh_too(self):
+        """As it really goes: the run every 10 minutes marks what is listed
+        before anything else looks at the history."""
+        for h in range(0, 24 * 4, 1):
+            self._auto(h, [self.item()])
+        self.assertGreater(self.row().same, 2)
+        for h in range(24 * 4, 24 * 6, 1):      # downloaded: only another title is listed
+            self._auto(h, [self.item(7)])
+        back, before = 24 * 6, self.searches
+        self._auto(back, [self.item()])
+        self.assertEqual(before + 1, self.searches, "a new request waited out the old one's back-off")
+        self.assertEqual((1, 1), (self.row().checks, self.row().same))
+        with self.at(back + 1):
+            self.assertIsNone(arr_insight.not_found(self.row()), "asked for an hour ago, and 'Not found yet'")
 
     def test_a_title_still_listed_keeps_its_history(self):
         self._auto(0, [self.item()])
