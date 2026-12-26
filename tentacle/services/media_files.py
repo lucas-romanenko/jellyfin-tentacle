@@ -156,6 +156,11 @@ def delete_movie_files(strm_path) -> int:
         if strm.suffix == ".strm" and strm.exists():
             strm.unlink()
             deleted += 1
+        if strm.suffix == ".strm":
+            # Its other-language versions (#957): alone, one would become the
+            # film in Jellyfin.
+            from services.dub_versions import remove_versions
+            deleted += remove_versions(strm)
         # The NFO sits beside the .strm with the same stem. In a merged folder a
         # downloaded copy can share that stem ("Heat (1995).mkv"), and Radarr's
         # NFO for it has the same name — then it describes the download, not us.

@@ -820,6 +820,10 @@ def _rematch_in_place(db: Session, row: Movie, key: str, new: dict, tags: list, 
             jf.trigger_library_scan(None)
         except Exception:
             pass
+    # Its other-language versions were the wrong film's copies (#957): the
+    # next sync writes the right film's.
+    from services.dub_versions import remove_versions
+    remove_versions(strm)
     _audit_rematch(db, key, old_title, row, tmdb_id, new_tmdb_id, user_name)
     if refreshed is False:
         from models.database import log_activity

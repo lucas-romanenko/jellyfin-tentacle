@@ -25,10 +25,17 @@ SKIP_MODES = ("button", "auto", "off")
 
 # The household's starting point when nobody changed anything (the brief:
 # English, off until switched on; the skip buttons shown).
-BUILTIN = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "button", "skip_credits": "button"}
-BUILTIN_KIDS = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "auto", "skip_credits": "button"}
+# "Films in" (#957): ORIGINAL = the version the household has (no other
+# language); a language code = that language's version first, when the
+# provider has one (services/dub_versions.py), and that audio track first in
+# downloaded files (Jellyfin's audio language preference).
+ORIGINAL = "original"
+BUILTIN = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "button", "skip_credits": "button",
+           "audio_language": ORIGINAL}
+BUILTIN_KIDS = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "auto", "skip_credits": "button",
+                "audio_language": ORIGINAL}
 _DEFAULT_KEYS = {False: "watch_defaults_", True: "watch_defaults_kids_"}
-FIELDS = ("subtitle_languages", "subtitle_mode", "skip_intro", "skip_credits")
+FIELDS = ("subtitle_languages", "subtitle_mode", "skip_intro", "skip_credits", "audio_language")
 
 # ISO 639-2 codes people pick from: (code, English name, own name). The
 # bibliographic code (what Matroska files carry: "fre", "ger"); the
@@ -103,7 +110,19 @@ def defaults(db, kids: bool = False) -> dict:
     for field, allowed in (("subtitle_mode", SUBTITLE_MODES), ("skip_intro", SKIP_MODES), ("skip_credits", SKIP_MODES)):
         v = (get_setting(db, prefix + field, "") or "").strip()
         out[field] = v if v in allowed else base[field]
+    v = normalize(get_setting(db, prefix + "audio_language", "") or "")
+    out["audio_language"] = v if v in NAMES else ORIGINAL
     return out
+
+
+def _audio(value) -> str:
+    """A "Films in" choice as stored: ORIGINAL or a known language code."""
+    if str(value or "").strip().lower() == ORIGINAL:
+        return ORIGINAL
+    code = normalize(value)
+    if code not in NAMES:
+        raise ValueError("That isn't one of the choices.")
+    return code
 
 
 def validate(change: dict) -> dict:
@@ -120,6 +139,8 @@ def validate(change: dict) -> dict:
             if change[field] not in allowed:
                 raise ValueError("That isn't one of the choices.")
             out[field] = change[field]
+    if "audio_language" in change:
+        out["audio_language"] = _audio(change["audio_language"])
     return out
 
 
@@ -137,11 +158,15 @@ def for_person(db, user: TentacleUser) -> dict:
     langs = _clean_languages(user.subtitle_languages or "")
     out = {"subtitle_languages": langs or start["subtitle_languages"]}
     own = {"subtitle_languages": bool(langs)}
-    for field in ("subtitle_mode", "skip_intro", "skip_credits"):
+    for field in ("subtitle_mode", "skip_intro", "skip_credits", "audio_language"):
         v = getattr(user, field, None)
         out[field] = v if v else start[field]
         own[field] = bool(v)
     out["own"] = own
+    # The name of their language's version in Jellyfin's picker ("French"),
+    # which the plugin puts first for them; "" for the household's own.
+    from services.dub_versions import label
+    out["audio_version"] = label(out["audio_language"]) or "" if out["audio_language"] != ORIGINAL else ""
     # What the player's subtitle menu is cut to (the plugin): their own
     # languages, or the household's an admin set. Empty while both are only
     # the built-in English: most people never set a subtitle language in
@@ -186,7 +211,7 @@ JELLYFIN_MODE = {"off": "OnlyForced", "always": "Always", "foreign": "Smart"}
 # What a mode set in Jellyfin means here. "Default" (Jellyfin's own, the
 # file's default-flagged track) has no counterpart: it is left as it is.
 FROM_JELLYFIN_MODE = {"None": "off", "OnlyForced": "off", "Always": "always", "Smart": "foreign"}
-SUBTITLE_FIELDS = ("subtitle_languages", "subtitle_mode")
+SUBTITLE_FIELDS = ("subtitle_languages", "subtitle_mode", "audio_language")
 
 
 def chosen_defaults(db, kids: bool = False) -> set:
@@ -204,6 +229,15 @@ def jellyfin_configuration(current: dict, prefs: dict, fields=SUBTITLE_FIELDS) -
     A field already meaning the same in Jellyfin is left as it is."""
     conf = dict(current or {})
     first = prefs["subtitle_languages"][0]
+    if "audio_language" in fields and "audio_language" in prefs:
+        audio = prefs["audio_language"]
+        if audio != ORIGINAL:
+            if normalize(conf.get("AudioLanguagePreference")) != audio:
+                conf["AudioLanguagePreference"] = audio
+        elif normalize(conf.get("AudioLanguagePreference")) not in ("", first):
+            # Back to the household's version: no other audio first. (Subtitles
+            # "only when the audio isn't mine" sets their language again below.)
+            conf["AudioLanguagePreference"] = None
     if "subtitle_languages" in fields and normalize(conf.get("SubtitleLanguagePreference")) != first:
         conf["SubtitleLanguagePreference"] = first
     if "subtitle_mode" in fields:

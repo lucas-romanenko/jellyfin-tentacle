@@ -57,6 +57,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<VodWebNoDirectPlayFilter>());
         // Each person sees only the subtitles in their languages; a play tells
         // Tentacle to get the title's subtitles ready (services/subtitles.py)
+        // A film's version in the person's language plays first for them (#957)
+        serviceCollection.AddSingleton<VersionOrderFilter>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<VersionOrderFilter>());
         serviceCollection.AddSingleton<SubtitleMenuFilter>();
         serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<SubtitleMenuFilter>());
         // A Tentacle VOD subtitle Jellyfin is asked for comes from Tentacle's

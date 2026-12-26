@@ -627,6 +627,9 @@ class TentacleUser(Base):
     subtitle_mode = Column(String, nullable=True)      # off | always | foreign
     skip_intro = Column(String, nullable=True)         # button | auto | off
     skip_credits = Column(String, nullable=True)       # button | auto | off
+    # "Films in" (#957): "original" or an ISO 639-2 code (their language's
+    # version of a film first; services/dub_versions.py).
+    audio_language = Column(String, nullable=True)
 
 
 # ─── Subtitles (services/subtitles.py) ──────────────────────────────────────

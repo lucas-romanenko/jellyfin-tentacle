@@ -2981,6 +2981,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
             <p class="fam-hint">A title without them gets them when you play it. Subtitles provided by OpenSubtitles.com.</p>
           </div>
           <div class="card wch-card">
+            <div class="mych-step-title">Films</div>
+            <label class="form-label wch-label" for="wch-audio">Play films in</label>
+            <select class="form-input" id="wch-audio" onchange="wchSave({audio_language: this.value})"></select>
+            <p class="fam-hint" id="wch-audio-hint"></p>
+          </div>
+          <div class="card wch-card">
             <div class="mych-step-title">Skipping</div>
             <div class="form-label wch-label" id="wch-intro-label">Intros</div>
             <div class="wch-choices" role="radiogroup" aria-labelledby="wch-intro-label">

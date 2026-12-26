@@ -1,0 +1,351 @@
+"""Other-language versions of provider films (#957).
+
+A provider stream has one audio track, but an Xtream catalogue usually lists
+the same films again in per-language categories ("FR - ACTION", "DE| KINO")
+and in MULTI ones (several audio tracks), under the same TMDB id. A household
+picks only its own-language categories, so those copies never reached
+Jellyfin.
+
+Each person picks the language they want films in on their own page
+(Subtitles & skipping → "Films in", services/watch_prefs.py `audio_language`;
+until they do, the household's starting point under Server → People). The
+films' languages are the household's: every language anyone picked, except
+the ones the household's own categories already are. For those, the VOD sync
+writes each film's copies beside its .strm with Jellyfin's multi-version
+naming:
+
+    Heat (1995)/Heat (1995).strm            the version the household has
+    Heat (1995)/Heat (1995) - French.strm   the provider's French copy
+    Heat (1995)/Heat (1995) - Multi-language.strm
+
+Jellyfin shows one title with a version picker; the bare name stays first,
+so it plays unless someone picks another. The plugin puts a person's own
+language first for them (VersionOrderFilter). Nobody picked a language:
+nothing is read and nothing is written (the sync writes exactly what it did).
+
+- A version is a link only: nothing is opened until someone plays it.
+- Films only. Jellyfin 10.11 shows an episode's versions as separate
+  episodes (one entry per title is the rule), so series get none.
+- Xtream providers only: an M3U playlist's films carry no TMDB id.
+- Matched by the TMDB id the provider gives the copy, never by title (a
+  localized title would match the wrong film).
+- Removed when nobody wants the language any more, when a complete read no
+  longer lists the copy, and with the film's own .strm (media_files).
+"""
+import logging
+import re
+from pathlib import Path
+from typing import Iterable, Optional
+
+logger = logging.getLogger(__name__)
+
+MULTI = "multi"
+MULTI_LABEL = "Multi-language"
+
+# Codes in a category name ("FR - ACTION", "|DE| KINO", "[IT] FILM", "TR: ...")
+# -> ISO 639-2/B, the codes people pick from (watch_prefs.LANGUAGES).
+_CODES = {
+    "EN": "eng", "ENG": "eng", "UK": "eng", "US": "eng", "USA": "eng",
+    "FR": "fre", "FRA": "fre", "FRE": "fre", "VF": "fre",
+    "DE": "ger", "GER": "ger", "DEU": "ger",
+    "ES": "spa", "ESP": "spa", "SPA": "spa", "LAT": "spa",
+    "IT": "ita", "ITA": "ita",
+    "TR": "tur", "TUR": "tur",
+    "NL": "dut", "NLD": "dut", "DUT": "dut",
+    "PT": "por", "POR": "por", "BR": "por",
+    "PL": "pol", "POL": "pol",
+    "RU": "rus", "RUS": "rus",
+    "UA": "ukr", "AR": "ara", "ARA": "ara",
+    "GR": "gre", "GRE": "gre",
+    "SE": "swe", "SWE": "swe", "NO": "nor", "NOR": "nor", "DK": "dan", "DAN": "dan", "FI": "fin", "FIN": "fin",
+    "RO": "rum", "HU": "hun", "CZ": "cze", "SK": "slo", "BG": "bul", "HR": "hrv", "RS": "srp", "SI": "slv",
+    "IN": "hin", "HI": "hin", "PK": "urd", "IR": "per", "IL": "heb",
+    "CN": "chi", "JP": "jpn", "KR": "kor", "VN": "vie", "TH": "tha", "ID": "ind", "PH": "fil",
+}
+# Whole words in a category name ("FRENCH MOVIES", "CINE LATINO").
+_WORDS = {
+    "ENGLISH": "eng", "FRENCH": "fre", "FRANCAIS": "fre", "GERMAN": "ger", "DEUTSCH": "ger",
+    "SPANISH": "spa", "ESPANOL": "spa", "LATINO": "spa", "CASTELLANO": "spa",
+    "ITALIAN": "ita", "ITALIANO": "ita", "TURKISH": "tur", "TURK": "tur", "DUTCH": "dut",
+    "PORTUGUESE": "por", "BRAZIL": "por", "BRASIL": "por", "POLISH": "pol", "POLSKI": "pol",
+    "RUSSIAN": "rus", "ARABIC": "ara", "GREEK": "gre", "SWEDISH": "swe", "NORWEGIAN": "nor",
+    "DANISH": "dan", "FINNISH": "fin", "HINDI": "hin", "ROMANIAN": "rum", "HUNGARIAN": "hun",
+}
+_LEAD_RE = re.compile(r"^[|\[(]?\s*([A-Z]{2,3})\s*(?:[|\]):]|\s+-\s|\s*-\s+|\s+\|)")
+# Subtitled copies keep the original audio: they are no dub.
+_SUBBED_RE = re.compile(r"\b(?:VOST\w*|SUBS?|SUBBED|SUBTITLED|SUBTITLES|MULTI[- ]?SUBS?)\b")
+_MULTI_RE = re.compile(r"\bMULTI(?:[- ]?(?:AUDIO|LANG\w*|DUB\w*))?\b")
+
+
+def _plain(text: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(c for c in t if not unicodedata.combining(c)).upper().strip()
+
+
+def category_language(name: str) -> Optional[str]:
+    """The audio language a VOD category is in: an ISO 639-2/B code, MULTI for
+    several audio tracks, None when the name doesn't say (or says subtitles)."""
+    text = _plain(name)
+    if not text:
+        return None
+    multi = _MULTI_RE.search(text)
+    if _SUBBED_RE.search(text) and not (multi and not re.search(r"MULTI[- ]?SUBS?", text)):
+        return None
+    if multi:
+        return MULTI
+    m = _LEAD_RE.match(text)
+    if m and m.group(1) in _CODES:
+        return _CODES[m.group(1)]
+    for word in re.findall(r"[A-Z]+", text):
+        if word in _WORDS:
+            return _WORDS[word]
+    return None
+
+
+def label(code: str) -> Optional[str]:
+    """What the version is called in Jellyfin's picker ("French")."""
+    if code == MULTI:
+        return MULTI_LABEL
+    from services.watch_prefs import NAMES
+    return NAMES.get(code)
+
+
+def _labels() -> dict:
+    from services.watch_prefs import NAMES
+    out = {name.casefold(): code for code, name in NAMES.items()}
+    out[MULTI_LABEL.casefold()] = MULTI
+    return out
+
+
+def version_path(strm: Path, code: str) -> Path:
+    return strm.with_name(f"{strm.stem} - {label(code)}.strm")
+
+
+def version_files(strm) -> dict:
+    """code -> path of the versions Tentacle wrote beside this .strm (only
+    names it would write: anyone else's files are never touched)."""
+    if not strm:
+        return {}
+    strm = Path(strm)
+    prefix = f"{strm.stem} - "
+    known = _labels()
+    out = {}
+    try:
+        for f in strm.parent.iterdir():
+            if f.suffix != ".strm" or not f.name.startswith(prefix) or f == strm:
+                continue
+            code = known.get(f.name[len(prefix):-len(".strm")].casefold())
+            if code:
+                out[code] = f
+    except OSError:
+        pass
+    return out
+
+
+def remove_versions(strm, keep: Iterable[str] = ()) -> int:
+    """Delete this film's language versions except `keep`; how many went."""
+    keep = set(keep)
+    n = 0
+    for code, f in version_files(strm).items():
+        if code in keep:
+            continue
+        try:
+            f.unlink()
+            n += 1
+        except OSError as e:
+            logger.warning(f"[Versions] Could not remove {f.name}: {e}")
+    return n
+
+
+def wanted_languages(db) -> set:
+    """Every language someone in the household wants films in (codes)."""
+    from models.database import TentacleUser
+    from services import watch_prefs
+    out = set()
+    users = db.query(TentacleUser).all()
+    for user in users:
+        code = watch_prefs.for_person(db, user).get("audio_language")
+        if code and code != watch_prefs.ORIGINAL:
+            out.add(code)
+    if not users:
+        code = watch_prefs.defaults(db).get("audio_language")
+        if code and code != watch_prefs.ORIGINAL:
+            out.add(code)
+    return out
+
+
+def household_versions(db, provider) -> set:
+    """The versions this provider's films get: the wanted languages its
+    chosen categories aren't already in, plus MULTI when there is one."""
+    from models.database import ProviderCategory
+    wanted = wanted_languages(db)
+    if not wanted:
+        return set()
+    own = set()
+    for (name,) in db.query(ProviderCategory.category_name).filter(
+            ProviderCategory.provider_id == provider.id, ProviderCategory.type == "movie",
+            ProviderCategory.whitelisted == True).all():  # noqa: E712
+        code = category_language(name)
+        if code and code != MULTI:
+            own.add(code)
+    codes = wanted - own
+    return codes | {MULTI} if codes else set()
+
+
+def _stream_number(strm: Path) -> Optional[int]:
+    from services.sync import _play_ref
+    try:
+        ref = _play_ref(strm.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return ref[1] if ref else None
+
+
+def sync_versions(db, provider, client, cancel_check=None, progress_callback=None) -> dict:
+    """Write and prune the language versions of this provider's films.
+    Never raises for a provider error: a category that can't be read keeps
+    the versions it gave (only a complete read removes one)."""
+    from models.database import Movie, ProviderCategory
+    from services.sync import (_read_category, _pause_between_categories, _refused_reason,
+                               _provider_tmdb_hint, _write_strm, chown_path)
+    stats = {"written": 0, "removed": 0, "categories": 0, "unread": 0}
+    codes = household_versions(db, provider)
+    rows = db.query(Movie).filter(Movie.provider_id == provider.id, Movie.strm_path.isnot(None)).all()
+
+    def main_of(row) -> Optional[Path]:
+        p = Path(row.strm_path)
+        return None if row.strm_disabled or row.tmdb_id <= 0 or not p.is_file() else p
+
+    if not codes:
+        for row in rows:
+            stats["removed"] += remove_versions(row.strm_path)
+        if stats["removed"]:
+            logger.info(f"[Versions] {provider.name}: {stats['removed']} language version(s) removed "
+                        f"(nobody picks another language)")
+        return stats
+
+    cats = [c for c in db.query(ProviderCategory).filter(
+        ProviderCategory.provider_id == provider.id, ProviderCategory.type == "movie").all()
+        if category_language(c.category_name) in codes]
+    ours = {row.tmdb_id: row for row in rows if main_of(row)}
+    found = {}   # tmdb_id -> code -> [stream]
+    complete = True
+    for cat in cats:
+        if cancel_check and cancel_check():
+            from services.exceptions import SyncCancelledError
+            raise SyncCancelledError("Cancelled by user")
+        if _refused_reason(client):
+            complete = False
+            break
+        _pause_between_categories(client, db, progress_callback, "movies",
+                                  f"Other languages: {cat.category_name}", stats)
+        try:
+            streams = _read_category(client, client.get_vod_streams, cat, cancel_check)
+        except Exception as e:
+            if type(e).__name__ == "SyncCancelledError":
+                raise
+            complete = False
+            stats["unread"] += 1
+            logger.info(f"[Versions] {cat.category_name}: not read ({type(e).__name__})")
+            continue
+        stats["categories"] += 1
+        code = category_language(cat.category_name)
+        for s in streams:
+            tid = _provider_tmdb_hint(s)
+            if tid in ours:
+                found.setdefault(tid, {}).setdefault(code, []).append(s)
+
+    for row in rows:
+        main = main_of(row)
+        if main is None:
+            stats["removed"] += remove_versions(row.strm_path)
+            continue
+        have = version_files(main)
+        main_num = _stream_number(main)
+        written = set()
+        for code, streams in (found.get(row.tmdb_id) or {}).items():
+            streams = [s for s in streams if int(s["stream_id"]) != main_num]
+            if not streams:
+                continue
+            current = _stream_number(have[code]) if code in have else None
+            pick = next((s for s in streams if int(s["stream_id"]) == current), None) or \
+                min(streams, key=lambda s: int(s["stream_id"]))
+            url = client.movie_stream_url(pick["stream_id"], pick.get("container_extension") or "mp4")
+            path = version_path(main, code)
+            try:
+                if not (path.is_file() and path.read_text(encoding="utf-8").strip() == url):
+                    _write_strm(path, url)
+                    chown_path(path)
+                    stats["written"] += 1
+                written.add(code)
+            except (OSError, UnicodeDecodeError) as e:
+                logger.warning(f"[Versions] Could not write {path.name}: {e}")
+                if code in have:
+                    written.add(code)
+        keep = written if complete else written | (set(have) & codes)
+        stats["removed"] += remove_versions(main, keep)
+    logger.info(f"[Versions] {provider.name}: {len(cats)} other-language categories "
+                f"({stats['unread']} unread), {stats['written']} version(s) written, "
+                f"{stats['removed']} removed")
+    return stats
+
+
+# ── a person picked a language: their films get it now, not tomorrow ──────
+
+_soon_lock = None
+_soon_again = False
+
+
+def refresh_soon() -> None:
+    """Run the versions pass for every Xtream provider in the background
+    (one at a time, after any VOD sync running now). Called when someone's
+    "Films in" changes."""
+    import threading
+    global _soon_lock, _soon_again
+    if _soon_lock is None:
+        _soon_lock = threading.Lock()
+    if not _soon_lock.acquire(blocking=False):
+        _soon_again = True
+        return
+
+    def work():
+        global _soon_again
+        try:
+            while True:
+                _soon_again = False
+                _run_all()
+                if not _soon_again:
+                    break
+        finally:
+            _soon_lock.release()
+
+    threading.Thread(target=work, name="tentacle-versions", daemon=True).start()
+
+
+def _run_all() -> None:
+    import models.database as mdb
+    from services import sync
+    db = mdb.SessionLocal()
+    try:
+        providers = [p for p in db.query(mdb.Provider).all()
+                     if p.active and (p.provider_type or "xtream") == "xtream" and p.server_url]
+        for provider in providers:
+            with sync._vod_sync_lock:
+                sync._vod_sync_holder = f"{provider.name} (other-language versions)"
+                try:
+                    client = sync.make_provider_client(provider)
+                    if not isinstance(client, sync.XtreamClient):
+                        continue
+                    from services.provider_activity import JobPause
+                    client.job_pause = JobPause(db, "the other-language versions", None)
+                    client.job_pause.provider = provider
+                    client.vod_links = sync.vod_links_for(db, provider)
+                    sync_versions(db, provider, client)
+                except Exception as e:
+                    db.rollback()
+                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}: {e}")
+                finally:
+                    sync._vod_sync_holder = None
+    finally:
+        db.close()

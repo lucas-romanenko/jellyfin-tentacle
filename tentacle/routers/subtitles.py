@@ -27,6 +27,7 @@ class _Prefs(BaseModel):
     subtitle_mode: Optional[str] = None
     skip_intro: Optional[str] = None
     skip_credits: Optional[str] = None
+    audio_language: Optional[str] = None
 
 
 def _set(body: _Prefs) -> dict:
@@ -36,6 +37,19 @@ def _set(body: _Prefs) -> dict:
 def _answer(db, user: TentacleUser) -> dict:
     return {**watch_prefs.for_person(db, user), "kid": bool(user.kids_level),
             "languages": [{"code": c, "name": n, "own_name": o} for c, n, o in watch_prefs.LANGUAGES]}
+
+
+def _versions_wanted(db) -> set:
+    from services.dub_versions import wanted_languages
+    return wanted_languages(db)
+
+
+def _versions_follow(db, before: set) -> None:
+    """The household's film languages changed: films get (or lose) those
+    versions now, in the background, not at tonight's sync (#957)."""
+    if _versions_wanted(db) != before:
+        from services.dub_versions import refresh_soon
+        refresh_soon()
 
 
 def _tell(user: TentacleUser) -> None:
@@ -51,10 +65,12 @@ def my_prefs(db: Session = Depends(get_db), user: TentacleUser = Depends(get_use
 @router.put("/api/watch/prefs")
 async def save_my_prefs(body: _Prefs, db: Session = Depends(get_db),
                         user: TentacleUser = Depends(get_user_from_request)):
+    before = _versions_wanted(db)
     try:
         watch_prefs.save_person(db, user, _set(body))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    _versions_follow(db, before)
     await asyncio.to_thread(watch_prefs.sync_to_jellyfin, db, user)
     _tell(user)
     return _answer(db, user)
@@ -62,7 +78,9 @@ async def save_my_prefs(body: _Prefs, db: Session = Depends(get_db),
 
 @router.post("/api/watch/prefs/reset")
 async def reset_my_prefs(db: Session = Depends(get_db), user: TentacleUser = Depends(get_user_from_request)):
+    before = _versions_wanted(db)
     watch_prefs.reset_person(db, user)
+    _versions_follow(db, before)
     await asyncio.to_thread(watch_prefs.sync_to_jellyfin, db, user, True)
     _tell(user)
     return _answer(db, user)
@@ -81,6 +99,7 @@ def get_defaults(db: Session = Depends(get_db)):
 
 @router.put("/api/watch/defaults", dependencies=[Depends(require_admin)])
 async def save_defaults(body: _Defaults, db: Session = Depends(get_db)):
+    before = _versions_wanted(db)
     try:
         if body.grownups is not None:
             watch_prefs.save_defaults(db, _set(body.grownups))
@@ -88,6 +107,7 @@ async def save_defaults(body: _Defaults, db: Session = Depends(get_db)):
             watch_prefs.save_defaults(db, _set(body.kids), kids=True)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    _versions_follow(db, before)
     # Everyone who never chose follows the starting point.
     await asyncio.to_thread(watch_prefs.sync_everyone, db)
     live_updates.changed("watch", everyone=True, clients=True)

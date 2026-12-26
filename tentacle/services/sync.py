@@ -2466,6 +2466,17 @@ def sync_provider(
             run.movies_skipped = m_stats["skipped"]
             new_movies_feed = m_feed
             category_stats.update(m_cat_stats)
+            if isinstance(client, XtreamClient):
+                # Other-language copies as versions of the same films (#957).
+                # Never fails the run: what it can't read stays as it was.
+                from services import dub_versions
+                try:
+                    dub_versions.sync_versions(db, provider, client, cancel_check, progress_callback)
+                except SyncCancelledError:
+                    raise
+                except Exception as e:
+                    db.rollback()
+                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}: {e}")
 
         if sync_type in ("full", "series"):
             s_stats, s_feed, s_cat_stats, s_cleanup = _sync_series(
