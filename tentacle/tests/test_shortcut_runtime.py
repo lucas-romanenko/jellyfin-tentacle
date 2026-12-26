@@ -86,11 +86,26 @@ class TestShortcutRuntimePatch(unittest.TestCase):
         self.assertIn("BaseItemKind.Movie", backfill)
         self.assertIn("RuntimeToKeep(", backfill)
         self.assertIn('".nfo"', self.src)
-        self.assertIn("UpdateToRepositoryAsync(ItemUpdateType.None", backfill,
+        self.assertIn("SaveLengthAsync(", backfill)
+        self.assertEqual(1, self.src.count("UpdateToRepositoryAsync("))
+        self.assertIn("UpdateToRepositoryAsync(ItemUpdateType.None", self.src,
                       "from ImageUpdate up Jellyfin hashes every image of every film again, from MetadataDownload "
                       "up its Nfo saver writes a movie.nfo beside them")
         for net in ("HttpClient", "IProviderManager", "RefreshMetadata", "QueueRefresh"):
             self.assertNotIn(net, self.src, "local .nfo reads only: no TMDB or provider requests")
+
+    def test_one_refused_save_does_not_end_the_pass(self):
+        """"database is locked" during a guide refresh left 11,941 of 20,818 films without a length."""
+        self.assertIn("private async Task SaveLengthAsync(", self.src, "one refused save ends the whole pass")
+        save = method(self.src, "private async Task SaveLengthAsync(")
+        self.assertIn("catch (Exception ex) when (ex is not OperationCanceledException)", save,
+                      "a stopping Jellyfin still ends the pass at once")
+        self.assertIn("Task.Delay(SaveRetryDelay, cancellationToken)", save, "waits before it tries again")
+        self.assertIn("attempt >= SaveAttempts", save, "a database that stays closed ends the pass")
+        refused = save[save.index("catch (Exception ex)"):]
+        self.assertIn("film.RunTimeTicks = null;", refused[:refused.index("Task.Delay")],
+                      "not saved: the film in memory must not look filled")
+        self.assertIn("if (film.RunTimeTicks.HasValue)", refused, "a length probed meanwhile is never replaced")
 
     def test_the_nfo_length_is_read_like_jellyfins_parser(self):
         parse = method(self.src, "public static long? NfoRuntimeTicks(")

@@ -911,6 +911,15 @@ function _arrPending(r) {
   return true;
 }
 
+// "Add to my favourites too" (#956): only when adding, off each time; the
+// favourite is set in Jellyfin when the title arrives (stream or download).
+function _arrFavouriteRow(show) {
+  const row = document.getElementById('add-arr-favourite-row');
+  if (!row) return;
+  row.style.display = show ? 'flex' : 'none';
+  document.getElementById('add-arr-favourite').checked = false;
+}
+
 async function showAddToRadarrModal(tmdbId, title, year, posterPath) {
   showAddToArrModal(tmdbId, title, year, posterPath, 'movie');
 }
@@ -959,6 +968,8 @@ async function showAddToArrModal(tmdbId, title, year, posterPath, mediaType, tvd
   document.getElementById('episode-picker').style.display = 'none';
   document.getElementById('episode-picker-seasons').innerHTML = '';
   document.getElementById('add-sonarr-monitor').value = 'all';
+  // A TVDB-only show has no TMDB id to find it by when it arrives.
+  _arrFavouriteRow(!!_addArrTmdbId);
 
   const btn = document.getElementById('add-radarr-confirm-btn');
   btn.disabled = false;
@@ -977,6 +988,8 @@ async function confirmAddToArr() {
   const isTvdbOnly = !_addArrTmdbId && _addArrTvdbId;
   const body = isTvdbOnly ? { tvdb_ids: [_addArrTvdbId] } : { tmdb_ids: [_addArrTmdbId] };
   if (qualityId) body.quality_profile_override = parseInt(qualityId);
+  const favourite = !isTvdbOnly && document.getElementById('add-arr-favourite').checked;
+  if (favourite) body.favourite = true;
   if (isSeries) {
     const monitorVal = document.getElementById('add-sonarr-monitor').value;
     body.season_folder = document.getElementById('add-sonarr-season-folder').checked;
@@ -1004,11 +1017,11 @@ async function confirmAddToArr() {
         const label = rd.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
         toast(`Added to ${arrName} — releases ${label}, will download when available`, 'info', 6000);
       } else {
-        toast(`Added to ${arrName}`);
+        toast(`Added to ${arrName}` + (r.favourite ? ' — it will be in your favourites when it arrives' : ''));
       }
       closeModal('modal-add-to-radarr');
     } else if (r.already_exists > 0) {
-      toast(`Already in ${arrName}`, 'info');
+      toast(`Already in ${arrName}` + (r.favourite ? ' — it will be in your favourites when it arrives' : ''), 'info');
       closeModal('modal-add-to-radarr');
     } else {
       // The backend returns a plain-english reason in `detail` whenever it has
@@ -1244,6 +1257,7 @@ async function showManageEpisodesModal(tmdbId, title, year, posterPath) {
 
   // Hide add-specific fields (and Download More's toggle, which Save here ignores)
   document.getElementById('add-radarr-quality').parentElement.style.display = 'none';
+  _arrFavouriteRow(false);
   document.getElementById('sonarr-extra-fields').style.display = 'none';
   const monitorWrap = document.getElementById('dl-more-monitor-wrap');
   if (monitorWrap) monitorWrap.style.display = 'none';
@@ -1410,6 +1424,7 @@ async function showDownloadMoreModal(tmdbId, title, year, posterPath) {
   }
   document.getElementById('dl-more-monitor-wrap').style.display = 'flex';
   monitorToggle.checked = true;
+  _arrFavouriteRow(false);
 
   // Show episode picker
   const picker = document.getElementById('episode-picker');
@@ -5750,6 +5765,7 @@ function renderActivity(data) {
       const pct = Math.min(Math.max(dl.progress || 0, 0), 100);
       const epLabel = dl.episode ? ' · ' + escapeAttr(dl.episode) : '';
       const etaLabel = dl.eta ? ' · ' + escapeAttr(dl.eta) : '';
+      const speedLabel = dl.speed ? ' · ' + escapeAttr(dl.speed) : '';
       const sizeLabel = dl.size_remaining ? escapeAttr(dl.size_remaining) + ' left' : '';
       const qualityLabel = dl.quality ? escapeAttr(dl.quality) : '';
       const reqByLabel = _actFor(dl);
@@ -5761,7 +5777,7 @@ function renderActivity(data) {
           <div class="activity-meta">${dl.year || ''}${metaParts ? ' · ' + metaParts : ''} ${reqByLabel}</div>
           <div class="activity-progress">
             <div class="activity-progress-bar"><div class="activity-progress-fill ${statusClass}" style="width:${pct}%"></div></div>
-            <span class="activity-progress-label">${statusLabel} · ${pct.toFixed(1)}%${etaLabel}</span>
+            <span class="activity-progress-label">${statusLabel} · ${pct.toFixed(1)}%${speedLabel}${etaLabel}</span>
           </div>
         </div>
       </div>`;
