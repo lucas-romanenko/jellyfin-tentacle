@@ -5104,31 +5104,17 @@ def guide_problem(db: Session, provider, now: datetime | None = None) -> str | N
     return f"The Live TV guide isn't downloading: {tries}. Tentacle keeps trying."
 
 
-def start_jellyfin_guide_refresh(db: Session) -> None:
-    """Start Jellyfin's Refresh Guide task, so it reads the guide just synced."""
-    import requests as req
-    jf_url = get_setting(db, "jellyfin_url")
-    jf_key = get_setting(db, "jellyfin_api_key")
-    if not (jf_url and jf_key):
-        return
-    try:
-        headers = jf_headers(jf_key)
-        tasks = req.get(f"{jf_url}/ScheduledTasks", headers=headers, timeout=10).json()
-        guide_task = next((t for t in tasks if t.get("Key") == "RefreshGuide"), None)
-        if guide_task:
-            req.post(f"{jf_url}/ScheduledTasks/Running/{guide_task['Id']}", headers=headers, timeout=10)
-            logger.info("Jellyfin guide refresh triggered after EPG sync")
-    except Exception as e:
-        logger.error(f"Jellyfin guide refresh failed: {e}")
-
-
 def refresh_jellyfin_guide_after_sync(db: Session) -> bool:
     """What the Live TV page does once a channel sync and its guide are done
     (POST /api/live/refresh-guide): re-create Tentacle's guide source in
     Jellyfin, so channels new to the lineup get their programmes, run its
     Refresh Guide, then tag the channels it made and tell the open clients
     (services/livetv_tuners.py). The nightly job's, after its channel and
-    guide sync. False when Jellyfin isn't set up or couldn't be asked."""
+    guide sync, and a top-up's. Running the task alone isn't enough: Jellyfin
+    keeps the guide it downloaded for an hour, and a top-up often comes within
+    one (5, 15 and 30 minutes after a failed nightly download, whose job
+    refreshed Jellyfin's guide all the same). False when Jellyfin isn't set up
+    or couldn't be asked."""
     jf_url = get_setting(db, "jellyfin_url")
     jf_key = get_setting(db, "jellyfin_api_key")
     if not (jf_url and jf_key):
@@ -5157,11 +5143,29 @@ def _nightly_holds_guide() -> bool:
     return nightly_guide_done_at is None or nightly_guide_done_at < started
 
 
+GUIDE_TOP_UP_CLEAR = timedelta(minutes=15)
+
+
+def _recording_starts_soon(db: Session) -> bool:
+    """A recording a rule booked starts (its padding included) within
+    GUIDE_TOP_UP_CLEAR. When the new guide moves its game, Jellyfin deletes
+    the timer, and the rule books it again only in the scan 10 minutes after
+    the refresh."""
+    from models.database import RecordingBooking
+    now = datetime.utcnow()
+    soon = db.query(RecordingBooking).filter(
+        RecordingBooking.state == "booked", RecordingBooking.start > now,
+        RecordingBooking.start <= now + timedelta(hours=6)).all()
+    return any(now < b.start - timedelta(seconds=b.pre_padding_seconds or 0) <= now + GUIDE_TOP_UP_CLEAR
+               for b in soon)
+
+
 def run_guide_top_up() -> None:
     """Scheduled every GUIDE_TOP_UP_EVERY: sync the guide of every Live TV
     provider whose last sync failed or whose guide is running out
     (guide_top_up_due), one provider and one download at a time. Stands aside
-    for a protected recording, like the nightly download, and while a VOD
+    for a protected recording, like the nightly download, while a booked
+    recording is about to start (_recording_starts_soon), and while a VOD
     sync or the nightly job up to its own guide step runs (one more request
     in the middle of that burst is one more the provider may refuse); the
     next check tries again. One download per sync: the back-off is the retry
@@ -5183,6 +5187,9 @@ def run_guide_top_up() -> None:
             if recording_protected(db):
                 logger.info("[LiveTV] Guide top-up waits: a recording is running and recording protection is on")
                 break
+            if _recording_starts_soon(db):
+                logger.info("[LiveTV] Guide top-up waits: a booked recording starts within 15 minutes")
+                break
             rows = db.query(LiveChannel).filter(LiveChannel.provider_id == provider.id).all()
             logger.info(f"[LiveTV] The guide of '{provider.name}' {reason}: syncing it again")
             _set_sync_status(provider.id, {"phase": "epg", "status": "running", "progress": 0,
@@ -5190,7 +5197,7 @@ def run_guide_top_up() -> None:
             if _run_epg_sync_background(_epg_provider_data(provider, rows), attempts=1, fresh=True):
                 synced = True
         if synced:
-            start_jellyfin_guide_refresh(db)
+            refresh_jellyfin_guide_after_sync(db)
     except Exception as e:
         logger.error(f"[LiveTV] Guide top-up failed: {e}")
     finally:

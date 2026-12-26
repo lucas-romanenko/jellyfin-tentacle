@@ -112,7 +112,7 @@ class GuideTopUp(unittest.TestCase):
         self.jf_refresh = mock.Mock()
         for target, name, value in ((xmltv, "XMLTV_CACHE_DIR", os.path.join(self.tmp, "cache")),
                                     (livetv, "SessionLocal", self.Session),
-                                    (livetv, "start_jellyfin_guide_refresh", self.jf_refresh)):
+                                    (livetv, "refresh_jellyfin_guide_after_sync", self.jf_refresh)):
             pt = mock.patch.object(target, name, value)
             pt.start()
             self.addCleanup(pt.stop)
