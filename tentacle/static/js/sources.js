@@ -754,10 +754,12 @@ function _pollAddrTest(id) {
 function _liveLimitsRow(p) {
   const account = p.max_connections ? `The account says ${p.max_connections}.` : '';
   // Recording protection (livetv_protect_recordings) holds the account to its
-  // recording while one runs, whatever this number says (#923). Empty or 0
-  // is the default (6).
+  // recording while one runs, whatever this number says (#923) -- only a
+  // recording that a second connection could cost seconds: one over HLS, or
+  // on a channel whose reconnects are not rejoining where they stopped
+  // (#948). Empty or 0 is the default (6).
   const protect = p.protect_recordings && p.live_max_streams !== 1
-    ? ' Recording protection is on: while something records on this account, only the recording uses it (the livetv_protect_recordings setting, see the Live TV docs).'
+    ? ' Recording protection is on: while a recording here could lose seconds to another connection (over HLS, or a channel whose reconnects aren\'t rejoining cleanly), only the recording uses this account. Recordings on channels that rejoin cleanly share it (the livetv_protect_recordings setting).'
     : '';
   return `
     <div class="provider-live-limits">

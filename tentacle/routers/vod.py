@@ -985,7 +985,7 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
             head_pid = None
         head_provider = db.get(livetv.Provider, head_pid) if head_pid is not None else None
         head_account = livetv._account_key(head_provider)
-    if slots.protect and slots.recording_active(head_pid, head_account):
+    if slots.protect and slots.holds(head_pid, head_account):
         try:
             slots._refuse_protected("vod", f"{owner} (HEAD)")
         except livetv.RecordingProtected:
@@ -1510,7 +1510,7 @@ def _room_for_download(limit: int, pid, provider_limit: int, _protect: bool, acc
     """Whether a download with these slot_args (_download) would get a
     connection now (a look at the books: nothing is opened)."""
     slots = livetv._stream_slots
-    if slots.protect and slots.recording_active(pid, account):
+    if slots.protect and slots.holds(pid, account):
         return False
     ahead = [l for l in list(slots.leases.values()) if l.kind != "background"]     # that one gives way
     if limit > 0 and len(ahead) >= limit:
