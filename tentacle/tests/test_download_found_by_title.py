@@ -105,23 +105,23 @@ class ListedButNotRead(unittest.TestCase):
                                       title=title, **wanted) or {}).get("Id") for _ in range(2)]
 
     def test_jellyfin_is_asked_to_read_it_and_the_next_look_finds_it(self):
-        self.assertEqual([None, "s1"], self.wait(VOD, self.BARE))
+        self.assertEqual(["s1", "s1"], self.wait(VOD, self.BARE))
         self.assertEqual(["s1"], self.read)
 
     def test_a_stream_in_a_folder_of_the_same_name_does_not_hide_it(self):
         stream = dict(SHOW, Id="s2", Path="/media/vod/My Show (2026)", ProviderIds={"Tmdb": "43"})
-        self.assertEqual([None, "s1"], self.wait(stream, self.BARE))
+        self.assertEqual(["s1", "s1"], self.wait(stream, self.BARE))
         self.assertEqual(["s1"], self.read)
 
     def test_a_film_by_its_file(self):
         bare = dict(FILM, ProviderIds={})
         other = dict(bare, Id="m2", Path="/media/movies/My Film/old.mkv")
-        self.assertEqual([None, "m1"], self.wait(other, bare, title="My Film", file_name="new.mkv"))
+        self.assertEqual(["m1", "m1"], self.wait(other, bare, title="My Film", file_name="new.mkv"))
         self.assertEqual(["m1"], self.read)
 
     def test_it_goes_by_the_folders_name_until_it_is_read(self):
         bare = dict(SHOW, Name="My Show - The Series", Path="/media/tv/My Show - The Series (2026)", ProviderIds={})
-        self.assertEqual([None, "s1"], self.wait(bare, title="My Show: The Series",
+        self.assertEqual(["s1", "s1"], self.wait(bare, title="My Show: The Series",
                                                  prefer_name="My Show - The Series (2026)"))
         self.assertEqual(["s1"], self.read)
 
@@ -130,6 +130,33 @@ class ListedButNotRead(unittest.TestCase):
         for items in ([], [dict(VOD, ProviderIds={})], [dict(SHOW, ProviderIds={"Tmdb": "43"})]):
             self.assertEqual([None, None], self.wait(*items))
             self.assertEqual([], self.read)
+
+    def test_asked_when_it_is_listed_not_when_the_wait_ends(self):
+        """Listed 12 s into a wait of 60 s: read at once, found 3 s later."""
+        jf, slept, read = Jellyfin([]), [], []
+
+        def sleep(s):
+            slept.append(s)
+            if sum(slept) == 12:
+                jf.items = [self.BARE]
+
+        def refresh(item_id):
+            read.append(sum(slept))
+            jf.items = [SHOW]
+            return True
+        jf.refresh_item_metadata = refresh
+        with mock.patch.object(J.time, "sleep", sleep):
+            found = J.wait_for_title(jf, 60, 42, "Series", title="My Show", prefer_name="My Show (2026)")
+        self.assertEqual("s1", (found or {}).get("Id"))
+        self.assertEqual([12], read)
+        self.assertEqual(15, sum(slept))
+
+    def test_asked_once_per_wait(self):
+        jf, read = Jellyfin([self.BARE]), []
+        jf.refresh_item_metadata = lambda item_id: read.append(item_id) or True
+        with mock.patch.object(J.time, "sleep", lambda s: None):
+            self.assertIsNone(J.wait_for_title(jf, 60, 42, "Series", title="My Show", prefer_name="My Show (2026)"))
+        self.assertEqual(["s1"], read)
 
     def test_no_answer_does_not_end_the_wait(self):
         jf = Jellyfin([])

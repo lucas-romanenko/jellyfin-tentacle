@@ -52,19 +52,23 @@ TITLE_POLL_SECONDS = 3
 
 def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) -> Optional[dict]:
     """Wait for a download to reach Jellyfin: found when it is there, not at
-    the end of a fixed wait. None after `seconds`; listed by then but not read
-    yet, Jellyfin is asked to read it, for the next look."""
+    the end of a fixed wait. None after `seconds`. Listed but not read yet,
+    Jellyfin is asked to read it the moment that shows, once per wait."""
+    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
+    asked = not (title and name)
     for _ in range(max(1, round(seconds / TITLE_POLL_SECONDS))):
         time.sleep(TITLE_POLL_SECONDS)
         found = jf.search_by_tmdb_id(tmdb_id, media_type, quick=True, **wanted)
         if found:
             return found
-    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
-    if title and name:
+        if asked:
+            continue
         try:
-            if jf.read_new_item(media_type, title, name):
+            asked = jf.read_new_item(media_type, title, name)
+            if asked:
                 logger.info(f"[Jellyfin] '{title}' is listed but not read yet: asked Jellyfin to read it now")
         except requests.RequestException as e:
+            asked = True
             logger.debug(f"[Jellyfin] '{title}' could not be asked for: {e}")
     return None
 
