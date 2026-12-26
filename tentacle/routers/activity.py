@@ -1234,8 +1234,16 @@ def get_activity(request: Request, db: Session = Depends(get_db),
     # "users dont know or care"). "problems" stays, always empty, for the TV
     # app and the plugin's Discover, which draw a banner when it isn't.
     from services import arr_insight
+    # "Not found yet" (#907): searched for days and nobody has uploaded it.
+    # Flagged inside Searching, so clients from before it still list it there.
+    kept = arr_insight.history(db, searching)
     for x in searching:
-        x["check"] = arr_insight.cached_line(x.get("media_type"), x.get("tmdb_id") or 0, x.get("tvdb_id") or 0)
+        mt, tm, tv = x.get("media_type"), x.get("tmdb_id") or 0, x.get("tvdb_id") or 0
+        row = kept.get(arr_insight.title_key(mt, tm, tv))
+        x["check"] = arr_insight.cached_line(mt, tm, tv) or arr_insight.history_line(row)
+        nf = arr_insight.not_found(row)
+        if nf:
+            x["not_found"] = nf
     problems = []
     try:
         unreleased_series = {u.get("tmdb_id") for u in unreleased if u.get("media_type") == "series"}
@@ -1374,25 +1382,29 @@ def _missing_aired(episodes: list) -> list:
     return out
 
 
+def ask_arr_search(db: Session, title: "ArrTitle", strict: bool = False,
+                   episode_ids: Optional[list] = None) -> tuple:
+    """Ask Radarr/Sonarr to search for a title now: (accepted, name, what).
+    episode_ids: a show's episodes to search for (default: every missing one)."""
+    svc, rec = _find_arr_record(db, title, strict=strict)
+    name = rec.get("title", "")
+    if title.media_type == "movie":
+        return svc.search_movie(rec["id"]), name, "movie"
+    if episode_ids:
+        return svc.search_episodes(episode_ids), name, f"{len(episode_ids)} episode{'s' if len(episode_ids) != 1 else ''}"
+    missing = [ep["id"] for ep in _missing_aired(svc.get_episodes(rec["id"]))]
+    if missing:
+        return svc.search_episodes(missing), name, f"{len(missing)} missing episode{'s' if len(missing) != 1 else ''}"
+    return svc.search_series(rec["id"]), name, "series"
+
+
 @router.post("/arr/search")
 def search_again(title: ArrTitle, db: Session = Depends(get_db),
                  user: TentacleUser = Depends(get_user_from_request)):
     """Ask Radarr/Sonarr to search for this title again, now."""
     if not _can_manage(db, user, title):
         raise HTTPException(403, "You can only manage titles you requested")
-    svc, rec = _find_arr_record(db, title, strict=not user.is_admin)
-    name = rec.get("title", "")
-    if title.media_type == "movie":
-        ok = svc.search_movie(rec["id"])
-        what = "movie"
-    else:
-        missing = [ep["id"] for ep in _missing_aired(svc.get_episodes(rec["id"]))]
-        if missing:
-            ok = svc.search_episodes(missing)
-            what = f"{len(missing)} missing episode{'s' if len(missing) != 1 else ''}"
-        else:
-            ok = svc.search_series(rec["id"])
-            what = "series"
+    ok, name, what = ask_arr_search(db, title, strict=not user.is_admin)
     if not ok:
         raise HTTPException(502, f"{'Radarr' if title.media_type == 'movie' else 'Sonarr'} did not accept the search")
     from services import arr_insight
@@ -1611,6 +1623,8 @@ def remove_from_arr(title: ArrTitle, request: Request, db: Session = Depends(get
             DownloadRequest.media_type == title.media_type,
         ).delete()
     db.commit()
+    from services import arr_insight
+    arr_insight.drop_history(db, title.media_type, title.tmdb_id, title.tvdb_id)
     arr = "Radarr" if title.media_type == "movie" else "Sonarr"
     log_deletion(db, kind="arr-remove", name=name, media_type=title.media_type, reason="manual",
                  user_name=user.display_name,

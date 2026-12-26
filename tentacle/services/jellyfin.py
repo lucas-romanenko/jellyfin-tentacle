@@ -2568,6 +2568,9 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
                 desired = list(row.tags or [])
                 add_only = by_title or per_id.get(row.tmdb_id, 0) > 1
                 listed = list(jf_item.get("Tags") or [])
+                if not add_only:
+                    from services.stale_download_tags import keep_on_push
+                    desired = keep_on_push(jf, jf_item, media_type, listed, desired)
                 wanted = (listed + [t for t in desired if t not in listed]) if add_only \
                     else merge_owned_tags(listed, desired, owned)
                 if sorted(wanted) == sorted(listed):
@@ -2594,6 +2597,12 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
         except Exception as e:
             counts["errors"] += 1
             logger.warning(f"[{log_prefix}] Checking for stale download tags failed: {e}")
+        # The other direction: a real file is downloaded, listed by Radarr/Sonarr or not (#1042)
+        try:
+            counts["written"] += stale_download_tags.add(db, jf)
+        except Exception as e:
+            counts["errors"] += 1
+            logger.warning(f"[{log_prefix}] Tagging files Radarr/Sonarr don't list failed: {e}")
     return counts
 
 
