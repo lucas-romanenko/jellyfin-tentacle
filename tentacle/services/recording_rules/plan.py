@@ -38,6 +38,15 @@ GAME_WINDOW = timedelta(minutes=45)       # the same programme on another channe
 TEAM_WINDOW = timedelta(minutes=90)       # a team plays one game at a time (event slots' times are rough)
 REPLAY_AFTER = timedelta(minutes=60)      # the same programme this much later is a replay
 PREGAME_GAP = timedelta(minutes=15)       # the game follows its pregame show within this
+SHOW_REPEAT = timedelta(hours=18)         # a show under SHOW_MINUTES again this soon after it recorded: a replay
+SHOW_MINUTES = 90                         # shorter than any game (a daily show's next edition is a day later)
+# ... but not a race weekend's or a meet's sessions: an hour each, one text
+SESSION_WORDS = ("practice", "qualifying", "session", "sprint", "race", "heat", "heats", "stage", "round", "draw", "bout")
+# ... nor the news: the evening and the late edition often have one text (folded;
+# the guide's category "News" counts too)
+NEWS_WORDS = ("news", "newscast", "newsroom", "bulletin", "headlines", "sportscentre", "sportscenter", "weather",
+              "nouvelles", "infos", "journal", "telejournal", "zinios", "naujienos", "panorama",
+              "nachrichten", "tagesschau", "noticias", "telediario")
 MATCHUP_WINDOW = timedelta(days=4)        # the same two teams again this soon: a rerun (the CFL's
                                           # home-and-home is a week apart)
 _SERIES_LEAGUES = ("mlb",)                # the same two teams days running: only the schedule decides
@@ -376,6 +385,13 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
 
 
+def _one_show(a) -> bool:
+    """Too short to be a game, and no session or news edition: the same title
+    and description again the same day is the same programme."""
+    text = _listing(a).text() + M.fold(a.category)
+    return 0 < a.minutes < SHOW_MINUTES and not M.any_of(text, SESSION_WORDS + NEWS_WORDS)
+
+
 def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
     """A keyword rule's events left once a replay of a programme it recorded
     is taken out (to `reruns`), for a first showing that has left the guide
@@ -388,7 +404,10 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
     that replay has recorded, the next is a replay again. A listing with no
     description ("NHL Hockey") or a guide that never writes "Live:" can't
     tell a replay from the next game, so those still record; and a listing
-    the rule booked already (a second chance) isn't undone."""
+    the rule booked already (a second chance) isn't undone. A show too short
+    to be a game needs no "Live:" within SHOW_REPEAT of the recording: a
+    one-hour preview show is on every two hours for days, and each showing
+    was recorded once the one before had left the guide."""
     out = set()
     for ev in events if recorded else ():
         if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
@@ -403,7 +422,9 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
         start = ev.best.airing.start
         last = [r for r in mine if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW]
         prev = max(last, key=lambda r: r.start) if last else None
-        if prev is not None and prev.ok and any(M.is_live_title(r.title) for r in last):
+        short = (all(_one_show(o.airing) for o in ev.options)
+                 and prev is not None and start - prev.start <= SHOW_REPEAT)
+        if prev is not None and prev.ok and (short or any(M.is_live_title(r.title) for r in last)):
             where = f" on {prev.channel_raw}" if prev.channel_raw else ""
             why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
             reruns.extend(NearMiss(o.airing, why) for o in ev.options)

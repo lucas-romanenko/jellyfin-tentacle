@@ -1959,7 +1959,10 @@ schedule or score service: games are found in the guide Tentacle serves.
   channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
   "Ended", `recorded: false`; null for rows not ended). A kept "Not
   recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
-  rows. Not caught by it: a guide that never writes `Live:`, no description.
+  rows. A show under `SHOW_MINUTES` (90: no game) needs no `Live:` within
+  `SHOW_REPEAT` (18 h) of the recording (not a race's or meet's session, `SESSION_WORDS`, nor
+  the news, `NEWS_WORDS` or the category: its late edition has the same text). Not caught by it: games in a guide that
+  never writes `Live:`, no description.
   Keyword matchup (`plan._keyword_matchup`, Skip replays on, #917): a title
   that reads as a game (`match.game_key`: after a competition `:`/`|`,
   `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;
