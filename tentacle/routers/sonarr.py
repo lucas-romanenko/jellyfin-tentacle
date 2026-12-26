@@ -211,6 +211,9 @@ def sonarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
         episodes = []
     episodes = [e for e in episodes if isinstance(e, dict)]
     logger.info(f"[Sonarr webhook] {event_type} for '{title}' (tmdb:{tmdb_id})")
+    if event_type == "Download":
+        from routers.activity import download_arrived
+        download_arrived("sonarr")
 
     # EpisodeFileDelete with upgrade reason — file is being replaced, ignore
     if event_type == "EpisodeFileDelete":
