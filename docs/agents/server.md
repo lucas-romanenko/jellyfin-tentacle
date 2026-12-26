@@ -1446,8 +1446,19 @@ User docs: `docs/features/live-tv.md`.
   provider connections are in use") when the ceiling refuses a viewer, or
   the provider refuses while another stream of that provider runs here
   (most likely the account's own limit). Headers `X-Tentacle-Reason:
-  provider not delivering` / `connection in use`. Recordings keep the
-  refusal.
+  provider not delivering` / `connection in use`. **Live TV paused for a
+  recording** (#915, `livetv_slate.recording_protected`) when recording
+  protection refuses a viewer: "Recording <programme> on <channel> / Watch
+  <channel> now, or anything else after <end>" (the programme name is the
+  timer's `Name`, kept in `_recording_cache["titles"]`; the end is when the
+  connection is let go, EndDate + PostPaddingSeconds, in
+  `_recording_cache["until"]`, left out when unknown or past; several
+  recordings are listed by channel), header `recording protection`. Shown
+  only when a Jellyfin answer issued after the open began still says the
+  channel is not recording (else the empty 503), so a recording never
+  saves the picture.
+  Recordings keep the refusal (empty 503). Lines fit the 1280-wide picture
+  at 48 / 56 characters.
 - Stream format: Xtream channels (and M3U channels whose link is an Xtream panel's) open as continuous MPEG-TS (`.ts`) by
   default, HLS only when the account's `allowed_output_formats` lacks ts or
   the channel's ts open is refused outright (then remembered per channel
