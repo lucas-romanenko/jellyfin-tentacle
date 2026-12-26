@@ -502,7 +502,7 @@ backdrop: textless first; poster: household language first.
   `<thumb aspect="clearlogo">` (Jellyfin 10.11 takes it over its own pick).
   A cached details answer picked for another language is fetched again.
 - Logos Jellyfin already saved: `services/artwork_check.py`, every 15 min,
-  50 titles (Tentacle's movies/series only), newest first. Jellyfin keeps a
+  200 titles (Tentacle's movies/series only), newest first. Jellyfin keeps a
   downloaded logo at TMDB's original size, so the size tells which TMDB logo
   (and language) it is. Foreign → the best fitting one is downloaded
   (`/Items/{id}/RemoteImages/Download`); none fits → removed; a size TMDB
