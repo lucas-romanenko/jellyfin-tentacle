@@ -230,6 +230,19 @@ class Versions(Base):
             dub_versions.sync_versions(self.db, self.p, Client(self.listings), progress_stats={"new": 40})
         self.assertTrue(seen and all(s == {"new": 40} for s in seen))
 
+    def test_dead_stream_remove_takes_versions_even_without_the_film_file(self):
+        from services import stream_health
+        from models.database import StreamHealth
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        strm = Path(self.heat.strm_path)
+        strm.unlink()
+        e = StreamHealth(media_type="movie", tmdb_id=949, title="Heat", strm_path=str(strm))
+        self.db.add(e)
+        self.db.commit()
+        stream_health.remove_dead_stream(self.db, e.id)
+        self.assertFalse((strm.parent / "Heat (1995) - French.strm").exists())
+
     def test_someone_elses_file_is_never_touched(self):
         self.pick(self.gran, "fre")
         other = Path(self.heat.strm_path).with_name("Heat (1995) - Directors Cut.strm")
@@ -262,17 +275,35 @@ class Prefs(Base):
     def test_jellyfin_gets_the_audio_language_and_takes_back_only_its_own(self):
         from services import watch_prefs as W
         W.save_person(self.db, self.gran, {"audio_language": "fre"})
-        conf, written = W.jellyfin_audio({"AudioLanguagePreference": None}, W.for_person(self.db, self.gran), "")
-        self.assertEqual((conf["AudioLanguagePreference"], written), ("fre", "fre"))
+        conf, rec = W.jellyfin_audio({"AudioLanguagePreference": None}, W.for_person(self.db, self.gran), "")
+        self.assertEqual(conf["AudioLanguagePreference"], "fre")
         W.save_person(self.db, self.gran, {"audio_language": "original"})
-        conf, written = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), written)
-        self.assertEqual((conf["AudioLanguagePreference"], written), (None, ""))
-        # One they set in Jellyfin themselves (anime in Japanese) is never cleared
-        conf, written = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
-        self.assertEqual((conf["AudioLanguagePreference"], written), ("jpn", ""))
+        conf, rec = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), rec)
+        self.assertEqual((conf["AudioLanguagePreference"], rec), (None, ""))
+
+    def test_their_own_jellyfin_choice_comes_back(self):
+        from services import watch_prefs as W
+        W.save_person(self.db, self.gran, {"audio_language": "fre"})
+        conf, rec = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
+        self.assertEqual(conf["AudioLanguagePreference"], "fre")
+        W.save_person(self.db, self.gran, {"audio_language": "ger"})
+        conf, rec = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), rec)
+        self.assertEqual(conf["AudioLanguagePreference"], "ger")
         W.reset_person(self.db, self.gran)
-        conf, _ = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
-        self.assertEqual(conf["AudioLanguagePreference"], "jpn")
+        conf, rec = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), rec)
+        self.assertEqual((conf["AudioLanguagePreference"], rec), ("jpn", ""))
+        # Never touched while they keep the usual version
+        conf, rec = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
+        self.assertEqual((conf["AudioLanguagePreference"], rec), ("jpn", ""))
+
+    def test_already_theirs_is_not_claimed(self):
+        from services import watch_prefs as W
+        W.save_person(self.db, self.gran, {"audio_language": "fre"})
+        conf, rec = W.jellyfin_audio({"AudioLanguagePreference": "fre"}, W.for_person(self.db, self.gran), "")
+        self.assertEqual(rec, "")
+        W.save_person(self.db, self.gran, {"audio_language": "original"})
+        conf, _ = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), rec)
+        self.assertEqual(conf["AudioLanguagePreference"], "fre")
 
     def test_subtitles_when_the_sound_isnt_mine_keep_the_comparison(self):
         from services import watch_prefs as W

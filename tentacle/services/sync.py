@@ -2083,6 +2083,9 @@ def _sweep_one_type(db: Session, Model, media_type: str, root: Path, now: dateti
     for r in confirmed:
         logger.info(f"[VOD sweep] Removing orphaned {media_type}: {r.title} (missing: {r.strm_path})")
         titles.append(r.title)
+        if media_type == "movie":
+            from services.dub_versions import remove_versions
+            remove_versions(r.strm_path)   # #957: alone, one would become the film
         db.delete(r)
     return len(confirmed), titles
 

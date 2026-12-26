@@ -938,7 +938,8 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   AudioLanguagePreference (downloads start in that track), except with
   subtitles "foreign" (Smart compares the sound with that preference, so it
   stays their subtitle language); only a value Tentacle wrote
-  (`watch_audio_written_<id>`) is ever taken back. `audio_version` (e.g.
+  (`watch_audio_written_<id>`: "<code>|<value before>") is taken back, and
+  the value before is put back. `audio_version` (e.g.
   "French") tells the plugin which version to put first
   (VersionOrderFilter). The household's wanted languages drive
   `services/dub_versions.py` (pipelines.md "VOD sync runs"); a change that

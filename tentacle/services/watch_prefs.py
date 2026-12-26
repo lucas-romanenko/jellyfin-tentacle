@@ -244,23 +244,32 @@ def _audio_written_key(user: TentacleUser) -> str:
 
 
 def jellyfin_audio(current: dict, prefs: dict, written: str) -> tuple:
-    """(configuration, what Tentacle has written now) for "Films in" (#957):
-    their language becomes Jellyfin's audio preference, so a downloaded file
-    starts in it. Not with subtitles "only when the sound isn't in my
-    language": Jellyfin's Smart mode compares the sound with that same
-    preference, which must stay their subtitle language. Only a value
-    Tentacle wrote itself (`written`) is ever taken back; one a person set
-    in Jellyfin stays."""
+    """(configuration, record) for "Films in" (#957): their language becomes
+    Jellyfin's audio preference, so a downloaded file starts in it. Not with
+    subtitles "only when the sound isn't in my language": Jellyfin's Smart
+    mode compares the sound with that same preference, which must stay their
+    subtitle language. `written` is the record of what Tentacle changed,
+    "<code it wrote>|<what was there before>" ("" = nothing): taking it back
+    puts the earlier value back; a value Tentacle didn't change is never
+    claimed."""
     conf = dict(current or {})
     audio = prefs.get("audio_language") or ORIGINAL
-    have = normalize(conf.get("AudioLanguagePreference"))
+    raw_have = conf.get("AudioLanguagePreference")
+    have = normalize(raw_have)
+    wrote, _, before = (written or "").partition("|")
     if audio != ORIGINAL and prefs.get("subtitle_mode") != "foreign":
-        if have != audio:
+        if wrote and have == wrote:
+            if audio == wrote:
+                return conf, written
             conf["AudioLanguagePreference"] = audio
-        return conf, audio
-    if written and have == written:
-        conf["AudioLanguagePreference"] = (prefs["subtitle_languages"][0]
-                                           if prefs.get("subtitle_mode") == "foreign" else None)
+            return conf, f"{audio}|{before}"
+        if have == audio:
+            return conf, ""            # theirs already: not Tentacle's to take back
+        conf["AudioLanguagePreference"] = audio
+        return conf, f"{audio}|{raw_have or ''}"
+    if wrote and have == wrote:
+        conf["AudioLanguagePreference"] = before or (
+            prefs["subtitle_languages"][0] if prefs.get("subtitle_mode") == "foreign" else None)
     return conf, ""
 
 

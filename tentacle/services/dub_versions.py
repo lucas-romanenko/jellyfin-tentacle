@@ -207,7 +207,7 @@ def _stream_number(strm: Path) -> Optional[int]:
 
 # Set once a version was written: with nobody picking a language, the sync
 # looks for versions to remove only while this says there may be some.
-WRITTEN_SETTING = "dub_versions_written"
+WRITTEN_SETTING = "dub_versions_written_{}"   # per provider id
 
 
 def sync_versions(db, provider, client, cancel_check=None, progress_callback=None,
@@ -221,6 +221,7 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
                                _provider_tmdb_hint, _write_strm, chown_path)
     stats = {"written": 0, "removed": 0, "categories": 0, "unread": 0}
     codes = household_versions(db, provider)
+    flag = WRITTEN_SETTING.format(provider.id)
     rows = db.query(Movie).filter(Movie.provider_id == provider.id, Movie.strm_path.isnot(None)).all()
 
     def main_of(row) -> Optional[Path]:
@@ -228,14 +229,11 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         return None if row.strm_disabled or row.tmdb_id <= 0 or not p.is_file() else p
 
     if not codes:
-        if (get_setting(db, WRITTEN_SETTING, "") or "") != "1":
+        if (get_setting(db, flag, "") or "") != "1":
             return stats
         for row in rows:
             stats["removed"] += remove_versions(row.strm_path)
-        others = db.query(Movie.id).filter(Movie.provider_id != provider.id, Movie.strm_path.isnot(None),
-                                           Movie.provider_id.isnot(None)).first()
-        if not others:
-            set_setting(db, WRITTEN_SETTING, "")
+        set_setting(db, flag, "")
         if stats["removed"]:
             logger.info(f"[Versions] {provider.name}: {stats['removed']} language version(s) removed "
                         f"(nobody picks another language)")
@@ -295,10 +293,12 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
                 min(streams, key=lambda s: int(s["stream_id"]))
             url = client.movie_stream_url(pick["stream_id"], pick.get("container_extension") or "mp4")
             path = version_path(main, code)
+            if len(path.name.encode("utf-8")) > 255:
+                continue   # a long title's name has no room for " - <language>"
             try:
                 if not (path.is_file() and path.read_text(encoding="utf-8").strip() == url):
-                    if (get_setting(db, WRITTEN_SETTING, "") or "") != "1":
-                        set_setting(db, WRITTEN_SETTING, "1")
+                    if (get_setting(db, flag, "") or "") != "1":
+                        set_setting(db, flag, "1")
                     _write_strm(path, url)
                     chown_path(path)
                     stats["written"] += 1

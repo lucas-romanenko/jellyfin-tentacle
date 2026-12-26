@@ -513,11 +513,11 @@ def remove_dead_stream(db, entry_id: int, user_name: str = None) -> dict:
 
     strm = Path(entry.strm_path)
     try:
+        if entry.media_type == "movie":
+            from services.dub_versions import remove_versions
+            remove_versions(strm)   # #957: never left behind as the film, file or not
         if strm.exists():
             strm.unlink()
-            if entry.media_type == "movie":
-                from services.dub_versions import remove_versions
-                remove_versions(strm)   # #957: never left behind as the film
             nfo = strm.with_suffix(".nfo")
             if nfo.exists():
                 nfo.unlink()
