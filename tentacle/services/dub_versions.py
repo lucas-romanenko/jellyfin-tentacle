@@ -246,9 +246,12 @@ def _stream_number(strm: Path) -> Optional[int]:
 WRITTEN_SETTING = "dub_versions_written_{}"   # per provider id
 
 
-def _plays_provider(f: Path, provider) -> bool:
-    """Does this version's link play a stream of `provider`? Unknown: yes."""
-    from services.sync import _stream_origin, _account_of
+def _plays_provider(f: Path, provider, others: tuple) -> bool:
+    """Does this version's link play a stream of `provider`? Only a link that
+    names another configured provider (its id, or its account) is someone
+    else's: an older address of this one is still this one (#185 D3)."""
+    from services.sync import _stream_origin
+    other_ids, other_pairs = others
     try:
         origin = _stream_origin(f.read_text(encoding="utf-8").strip())
     except (OSError, UnicodeDecodeError):
@@ -256,9 +259,48 @@ def _plays_provider(f: Path, provider) -> bool:
     if origin is None:
         return True
     if origin[0] == "pid":
-        return origin[1] == provider.id
-    acct = _account_of(provider)
-    return acct is None or (origin[1], origin[2]) == acct
+        return origin[1] not in other_ids
+    return (origin[1], origin[2]) not in other_pairs
+
+
+def _other_providers(db, provider) -> tuple:
+    from models.database import Provider
+    from services.sync import _account_of
+    mine = _account_of(provider)
+    ids, pairs = set(), set()
+    for p in db.query(Provider).filter(Provider.id != provider.id).all():
+        ids.add(p.id)
+        pair = _account_of(p)
+        if pair and pair != mine:
+            pairs.add(pair)
+    return ids, pairs
+
+
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+
+
+def _names_the_film(stream: dict, row) -> bool:
+    """A copy is the film its TMDB id says only when its label agrees: the
+    same title, or a year within one of the film's (a dub's title is often
+    translated). Panels get ids wrong; a copy that says neither is skipped."""
+    from services.sync import _plain_title
+    name = str(stream.get("name") or "")
+    plain = _plain_title(_LEAD_STRIP.sub("", name))
+    title = _plain_title(row.title)
+    if title and title in plain:
+        return True
+    years = [int(y) for y in _YEAR_RE.findall(name)]
+    y = str(stream.get("year") or "").strip()[:4]
+    if y.isdigit():
+        years.append(int(y))
+    try:
+        film = int(str(row.year or "")[:4])
+    except ValueError:
+        return False
+    return any(abs(v - film) <= 1 for v in years)
+
+
+_LEAD_STRIP = re.compile(r"^\s*[|\[(]?\s*[A-Za-z]{2,3}\s*(?:[|\]):]|\s+-\s)\s*")
 
 
 def sync_versions(db, provider, client, cancel_check=None, progress_callback=None,
@@ -306,6 +348,7 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
     from services.wrong_match import blocked_keys, override_keys
     blocked = blocked_keys(db, provider.id, "movie")
     overrides = override_keys(db, provider.id, "movie")
+    others = _other_providers(db, provider)
     found = {}   # tmdb_id -> code -> [stream]
     complete = True
     for cat in cats:
@@ -318,6 +361,7 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         pause = getattr(client, "job_pause", None)
         if stand_aside and pause is not None and pause.would_wait():
             complete = False
+            stats["stood_aside"] = True
             break
         _pause_between_categories(client, db, progress_callback, "movies",
                                   f"Other languages: {cat.category_name}", progress_stats or {})
@@ -350,8 +394,9 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             key = str(num)
             if key in blocked:
                 continue
-            tid = overrides.get(key) or _provider_tmdb_hint(s)
-            if tid in ours:
+            fixed = overrides.get(key)
+            tid = fixed or _provider_tmdb_hint(s)
+            if tid in ours and (fixed or _names_the_film(s, ours[tid])):
                 found.setdefault(tid, {}).setdefault(code, []).append(s)
 
     # Two rows on one .strm (a layout from before #155): which film the
@@ -376,7 +421,8 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             current = _stream_number(have[code]) if code in have else None
             pick = next((s for s in streams if int(s["stream_id"]) == current), None) or \
                 min(streams, key=lambda s: int(s["stream_id"]))
-            url = client.movie_stream_url(pick["stream_id"], pick.get("container_extension") or "mp4")
+            from services.sync import _container_of
+            url = client.movie_stream_url(pick["stream_id"], _container_of(pick))
             path = version_path(main, code)
             if len(path.name.encode("utf-8")) > 255:
                 continue   # a long title's name has no room for " - <language>"
@@ -394,7 +440,8 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
                     written.add(code)
         # A version left by another provider (the film was taken over) is
         # never kept unless this pass wrote it.
-        theirs = {c for c, f in have.items() if not _plays_provider(f, provider)}
+        theirs = {c for c, f in have.items() if not _plays_provider(f, provider, others)}
+        theirs |= {c for c, f in have.items() if str(_stream_number(f)) in blocked}
         keep = written if complete else written | ((set(have) & codes) - theirs)
         stats["removed"] += remove_versions(main, keep)
     logger.info(f"[Versions] {provider.name}: {len(cats)} other-language categories "
@@ -484,6 +531,8 @@ def _run_all() -> int:
                     client.vod_links = sync.vod_links_for(db, provider)
                     s = sync_versions(db, provider, client, stand_aside=True)
                     changed += s["written"] + s["removed"]
+                    if s.get("stood_aside"):
+                        _soon["again"] = True   # live TV: tried again after PASS_GAP_SECONDS
                 except Exception as e:
                     db.rollback()
                     # The type only: a requests error's text can carry the login

@@ -262,6 +262,9 @@ class Versions(Base):
         self.assertEqual(fr, "http://panel.test/movie/u/p/500.mkv")
 
     def test_another_providers_version_goes(self):
+        from models.database import Provider
+        self.db.add(Provider(name="Other", server_url="http://other.test", username="x", password="y"))
+        self.db.commit()
         self.pick(self.gran, "fre")
         old = Path(self.heat.strm_path).with_name("Heat (1995) - German.strm")
         old.write_text("http://other.test/movie/x/y/77.mp4")
@@ -327,6 +330,39 @@ class Versions(Base):
         c.job_pause = Busy()
         sync_versions(self.db, self.p, c, stand_aside=True)
         self.assertEqual(c.read, [])
+
+    def test_an_older_address_of_this_provider_is_still_its_own(self):
+        self.pick(self.gran, "fre")
+        self.pick(self.me, "ger")
+        old = Path(self.heat.strm_path).with_name("Heat (1995) - German.strm")
+        old.write_text("http://old-panel.test/movie/u/p/600.mp4")
+        self.run_sync(fail={"20"})
+        self.assertTrue(old.exists())
+
+    def test_a_copy_tagged_with_the_wrong_film_is_skipped(self):
+        self.listings["11"] = [{"stream_id": 450, "name": "FR - Ronin (1998)", "tmdb": "949"}]
+        self.listings["10"] = [{"stream_id": 460, "name": "FR - Le Casse (1995)", "tmdb": "949"}]
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        fr = Path(self.heat.strm_path).with_name("Heat (1995) - French.strm").read_text()
+        self.assertEqual(fr, "http://panel.test/movie/u/p/460.mp4")   # translated title, right year
+
+    def test_a_blocked_version_goes_even_on_an_incomplete_read(self):
+        from models.database import BlockedStream
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.db.add(BlockedStream(provider_id=self.p.id, media_type="movie", stream_key="499"))
+        self.db.commit()
+        self.listings["10"] = []
+        self.run_sync(fail={"10", "11"})
+        self.assertNotIn("Heat (1995) - French.strm", self.files(self.heat))
+
+    def test_container_is_cleaned(self):
+        self.listings["11"] = [{"stream_id": 499, "name": "FR - Heat", "tmdb": "949", "container_extension": ".mkv "}]
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        fr = Path(self.heat.strm_path).with_name("Heat (1995) - French.strm").read_text()
+        self.assertEqual(fr, "http://panel.test/movie/u/p/499.mkv")
 
     def test_someone_elses_file_is_never_touched(self):
         self.pick(self.gran, "fre")

@@ -502,7 +502,9 @@ read that row.
   says one of them (`category_language()`: "FR - ", "|DE|", "[IT]",
   "FRENCH", "(MULTI)"; subtitled ones like VOSTFR/SUBS never) are read
   (paced like the rest); a copy whose provider TMDB id is one of this
-  provider's films (not by title) becomes `<stem> - French.strm` /
+  provider's films, and whose label agrees (the film's title, or a year
+  within one of it: a dub's title is often translated; a fixed stream
+  counts as its fix), becomes `<stem> - French.strm` /
   `<stem> - Multi-language.strm` beside the film's `.strm` (the lowest
   stream number, or the one already written while listed; never the
   film's own stream). Jellyfin shows one title with a version picker, bare
