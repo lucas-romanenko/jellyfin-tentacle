@@ -187,6 +187,69 @@ class AskedForWhileTheAccountIsInUse(_Account):
         self.assertTrue(asyncio.run(go()))
 
 
+class AFileOfOursMeanwhile(_Account):
+    """A recording, or a film on the server itself, needs no provider
+    connection: titles that wait for one don't hold it up."""
+
+    def meanwhile(self, picture):
+        plan = {**PLAN, "video": picture}
+
+        async def look(url, token, item):
+            return {"format": {}} if item == ours.item_id else await self.look(url, token, item)
+
+        async def ffmpeg(job, *a):
+            if job is not ours:
+                return await self.ffmpeg(job)
+            job.done, job.size, job.finished, job.reached = True, 1000, time.time(), 60.0
+
+        async def go():
+            lease = await self.watch(self.kind)
+            making = asyncio.ensure_future(self.make(*theirs))
+            await asyncio.sleep(0.3)
+            self.assertTrue(theirs[0].waiting and theirs[1].waiting)
+            try:
+                await asyncio.wait_for(self.make(ours), 1.5)
+            except asyncio.TimeoutError:
+                pass
+            got = ours.done
+            self.livetv._stream_slots.release_lease(lease)
+            await making
+            return got
+        theirs, ours = [self._job(n, 1000) for n in range(1, 5)], self._job(9, 1000)
+        from services import multiview
+
+        async def encoder():
+            return "x264"
+        with mock.patch.object(self.C, "probe", look), mock.patch.object(self.C, "_ffmpeg", ffmpeg), \
+                mock.patch.object(self.C, "plan", lambda *a: dict(plan)), \
+                mock.patch.object(multiview, "encoder", encoder):
+            got = asyncio.run(go())
+        self.assertEqual([(True, "")] * 4, [(j.done, j.error) for j in theirs], "the titles that waited")
+        self.assertLessEqual(self.most, 1)
+        self.assertEqual([[]] * 5, [getattr(j, "turns", []) for j in [*theirs, ours]])
+        self.assertEqual(self.C.MAX_JOBS, self.C._semaphore()._value, "a place got lost")
+        return got
+
+    kind = "recording"
+
+    def test_it_gets_ready_while_the_others_wait(self):
+        self.assertTrue(self.meanwhile("copy"), "it waited for a connection it doesn't need")
+
+    def test_the_same_when_its_picture_is_converted(self):
+        self.assertTrue(self.meanwhile("encode"))
+
+    def test_removed_while_it_waits_no_place_is_lost(self):
+        async def go():
+            await self.watch()
+            job = self._job(1, 1000)
+            job.task = asyncio.ensure_future(self.C._make(job, frozenset(), "http://jellyfin/x", "k", "Roman"))
+            await asyncio.sleep(0.15)
+            job.task.cancel()
+            await asyncio.wait([job.task], timeout=2)
+            return self.C._semaphore()._value
+        self.assertEqual(self.C.MAX_JOBS, asyncio.run(go()))
+
+
 class BrokenForAnotherReason(_Account):
     def test_it_fails_at_once(self):
         job = self._job(1, 1000)
