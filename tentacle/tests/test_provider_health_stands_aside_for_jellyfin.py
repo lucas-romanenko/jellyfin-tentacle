@@ -176,6 +176,48 @@ class Sweep(unittest.TestCase):
         self.sh._sweep()
         self.assertEqual(len(self.probed), 4)
 
+    def _known_bad(self, n):
+        """n titles marked dead long ago, each with its .strm on disk."""
+        from datetime import datetime, timedelta
+        from pathlib import Path
+        import models.database as mdb
+        folder = Path(temp_dir(self))
+        db = self.sh.SessionLocal()
+        self.addCleanup(db.close)
+        for i in range(n):
+            strm = folder / f"dead{i}.strm"
+            strm.write_text(f"http://one.example.test/movie/u/p/{900 + i}.mp4")
+            db.add(mdb.StreamHealth(tmdb_id=900 + i, media_type="movie", title=f"Dead {i}", strm_path=str(strm),
+                                    last_checked_at=datetime.utcnow() - timedelta(days=30)))
+        db.commit()
+        return db
+
+    def test_playback_starting_during_the_re_tests_stops_them(self):
+        """The sweep's first part (titles marked dead) opens the same streams
+        as its second, but only looked at Tentacle's own live streams."""
+        self._known_bad(4)
+        tested = []
+
+        def check(db, media_type, kind, stream_id, *a, **k):
+            tested.append(stream_id)
+            self.playing[0] = True
+            return False
+        with mock.patch.object(self.sh, "check_stream", check):
+            self.sh._sweep()
+        self.assertEqual(len(tested), 1)
+        self.assertEqual(self.probed, [])
+
+    def test_the_recheck_button_waits_for_jellyfin_too(self):
+        db = self._known_bad(2)
+        self.playing[0] = True
+        with mock.patch.object(self.sh, "check_stream", side_effect=AssertionError("opened a stream")):
+            r = self.sh.recheck_known_bad(db, limit=10)
+        self.assertEqual((r["rechecked"], r["deferred"]), (0, True))
+        self.playing[0] = False
+        with mock.patch.object(self.sh, "check_stream", return_value=True):
+            r = self.sh.recheck_known_bad(db, limit=10)
+        self.assertEqual((r["rechecked"], r["deferred"]), (2, False))
+
 
 if __name__ == "__main__":
     unittest.main()
