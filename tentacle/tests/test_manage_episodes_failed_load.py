@@ -179,7 +179,8 @@ class JellyfinWebManageEpisodes(_Cases, unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class DashboardManageEpisodes(_Cases, unittest.TestCase):
     def save(self, load, untick=False):
-        fns = "\n".join(_pages_fn(n) for n in ("_getSelectedEpisodes", "_epSourceBadges", "showManageEpisodesModal",
+        fns = "\n".join(_pages_fn(n) for n in ("_getSelectedEpisodes", "_epSourceBadges", "_arrFavouriteRow",
+                                               "showManageEpisodesModal",
                                                "confirmManageEpisodes"))
         return _run(DASHBOARD_PAGE % {"load": LOADS[load], "fns": fns, "untick": json.dumps(untick)})
 

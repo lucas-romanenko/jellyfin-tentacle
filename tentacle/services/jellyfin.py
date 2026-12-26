@@ -52,19 +52,23 @@ TITLE_POLL_SECONDS = 3
 
 def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) -> Optional[dict]:
     """Wait for a download to reach Jellyfin: found when it is there, not at
-    the end of a fixed wait. None after `seconds`; listed by then but not read
-    yet, Jellyfin is asked to read it, for the next look."""
+    the end of a fixed wait. None after `seconds`. Listed but not read yet,
+    Jellyfin is asked to read it the moment that shows, once per wait."""
+    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
+    asked = not (title and name)
     for _ in range(max(1, round(seconds / TITLE_POLL_SECONDS))):
         time.sleep(TITLE_POLL_SECONDS)
         found = jf.search_by_tmdb_id(tmdb_id, media_type, quick=True, **wanted)
         if found:
             return found
-    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
-    if title and name:
+        if asked:
+            continue
         try:
-            if jf.read_new_item(media_type, title, name):
+            asked = jf.read_new_item(media_type, title, name)
+            if asked:
                 logger.info(f"[Jellyfin] '{title}' is listed but not read yet: asked Jellyfin to read it now")
         except requests.RequestException as e:
+            asked = True
             logger.debug(f"[Jellyfin] '{title}' could not be asked for: {e}")
     return None
 
@@ -1524,6 +1528,25 @@ class JellyfinService:
         except Exception as e:
             logger.debug(f"Metadata refresh failed for {item_id}: {e}")
             return False
+
+    def wait_for_episode_files(self, series_id: str, files: set, max_wait: int = 30, poll_interval: int = 2) -> bool:
+        """Wait until Jellyfin has these files as episodes of the series, after a
+        refresh of it. files: {(season, file name)}. True when it has them all."""
+        import time
+        left, elapsed = {(s, f.casefold()) for s, f in files}, 0
+        while True:
+            for season in {s for s, _ in left}:
+                try:
+                    data = self._get(f"/Shows/{series_id}/Episodes", params={
+                        "season": season, "Fields": "Path", "EnableImages": "false", "EnableUserData": "false"})
+                except requests.RequestException:
+                    data = None
+                left -= {(season, re.split(r"[\\/]", e.get("Path") or "")[-1].casefold())
+                         for e in (data or {}).get("Items") or []}
+            if not left or elapsed >= max_wait:
+                return not left
+            time.sleep(poll_interval)
+            elapsed += poll_interval
 
     def wait_for_images(self, item_id: str, max_wait: int = 30, poll_interval: int = 3) -> bool:
         """Wait for Jellyfin to fetch poster/backdrop images after a metadata refresh.
