@@ -2269,8 +2269,11 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
   (set/left/theirs; `pending` = sent, not read back yet: settled next pass
   and still removed by Off; logo `none` = TMDB has none, `logo_lang` = the
-  artwork language it was picked in, picked again when that changes). A
-  failed TMDB logo download is tried again. Jellyfin lists backdrops
+  artwork language it was picked in, picked again when that changes, never
+  while the language is only the fallback, `_art_language`). A failed TMDB
+  logo download is tried again (one that isn't a picture: 3 times). Off keeps
+  a row whose background/logo a person removed or set (state `off`), so On
+  never sets those again. Jellyfin lists backdrops
   in `BackdropImageTags`, not `ImageTags`, and POST Images/Backdrop with no
   index **appends** (ImageSaver: index = count): Tentacle only uploads when
   the item has no backdrop (a replace deletes its own by index first, and

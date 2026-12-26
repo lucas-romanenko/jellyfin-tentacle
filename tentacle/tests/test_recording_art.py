@@ -2075,3 +2075,55 @@ class BackdropAndLogo(Base):
             self.run_pass()
         self.assertEqual("title", self.row("r1").source)
         self.assertIsNone(self.backdrop("r1"))
+
+    def test_off_and_on_again_never_sets_a_background_a_person_removed(self):
+        from models.database import set_setting
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.jf.remove("r1", "Backdrop")                  # a person removed only the background
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertEqual({}, self.jf.tags("r1"))          # its two pictures went
+        set_setting(self.db, J.SETTING, "true")
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").state)     # its two pictures came back
+        self.assertEqual({"Primary", "Thumb"}, set(self.jf.tags("r1")))
+        self.assertEqual("left", self.row("r1").backdrop_state)
+        self.assertEqual([], self.jf.extra_writes)
+
+    def test_a_language_that_isnt_known_yet_never_swaps_logos(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value="fr"):
+            self.tmdb_pass()
+        self.jf.extra_writes.clear()
+        with mock.patch.object(J, "_art_language", return_value=None):   # Jellyfin not read yet
+            self.tmdb_pass()
+            self.tmdb_pass()
+        self.assertEqual([], self.jf.extra_writes)
+        self.assertEqual(("set", "fr"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+
+    def test_a_damaged_logo_is_tried_again_then_given_up(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        J._logo_misses.clear()
+        self.tmdb_pass(logo=b"\x89PNG cut off")
+        self.assertIsNone(self.row("r1").logo_state)
+        self.tmdb_pass(logo=b"\x89PNG cut off")
+        self.tmdb_pass(logo=b"\x89PNG cut off")
+        self.assertEqual("none", self.row("r1").logo_state)
+
+    def test_a_failed_upload_is_not_claimed(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        real = self.jf.upload
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            if kind == "Backdrop":
+                raise J.requests.HTTPError("500")
+            return real(iid, kind, data, content_type)
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
+        self.assertIsNone(self.row("r1").backdrop_state)
+        self.jf.put("r1", "Backdrop", "person")           # meanwhile a person sets one
+        self.run_pass()
+        self.assertEqual("theirs", self.row("r1").backdrop_state)
