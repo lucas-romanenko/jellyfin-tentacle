@@ -111,7 +111,7 @@
     if (window.TentacleMenu) {
       window.TentacleMenu.onGesture(el, '.tr-card[data-item]', function (card, x, y) {
         var item = R.items[card.getAttribute('data-item')];
-        if (item) recordingMenu(item, { x: x, y: y, el: card });
+        if (item) canDelete(item).then(function () { recordingMenu(item, { x: x, y: y, el: card }); });
       });
     }
     R.container = el;
@@ -310,6 +310,16 @@
     Promise.resolve(a.ajax({ type: 'DELETE', url: a.getUrl('Items/' + item.Id) }))
       .then(function () { window.TentacleMenu.toast('Recording deleted'); setTimeout(load, 300); },
         function () { window.TentacleMenu.toast('The recording couldn’t be deleted.'); });
+  }
+
+  // Jellyfin leaves CanDelete out of LiveTv/Recordings, whatever Fields asks (10.11), so
+  // Delete was never offered: the one recording is asked when its menu opens. No answer
+  // within 1.5 s: the menu opens without Delete.
+  function canDelete(item) {
+    if (recording(item) || item.CanDelete !== undefined) return Promise.resolve();
+    var asked = apiGet('Items/' + item.Id, { userId: api().getCurrentUserId() })
+      .then(function (i) { item.CanDelete = !!(i && i.CanDelete); }, function () { });
+    return Promise.race([asked, new Promise(function (done) { setTimeout(done, 1500); })]);
   }
 
   function recordingMenu(item, at) {
