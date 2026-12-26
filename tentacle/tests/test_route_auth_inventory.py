@@ -17,7 +17,7 @@ from fastapi.routing import APIRoute
 ROUTER_MODULES = [
     "auth", "settings", "providers", "sync", "library", "duplicates", "lists",
     "widget", "radarr", "sonarr", "tags", "collections", "smartlists",
-    "discover", "activity", "livetv", "livetv_checker", "my_livetv", "multiview", "family", "notifications", "health", "youtube", "vod", "music", "offline", "subtitles",
+    "discover", "activity", "livetv", "livetv_checker", "my_livetv", "multiview", "catchup", "family", "notifications", "health", "youtube", "vod", "music", "offline", "subtitles",
 ]
 
 # (METHOD, path) -> reason. Keep this list short and justified.
@@ -50,6 +50,8 @@ ALLOW = {
     ("HEAD", "/api/live/stream/{channel_id}"): "tuner probe",
     ("GET", "/api/live/multiview/{session_id}/stream.ts"): "multi-view picture for a player; the session id is the secret",
     ("GET", "/api/live/multiview/{session_id}/web.mp4"): "the same picture for a browser (fMP4); the session id is the secret",
+    ("GET", "/api/live/catchup/{rid}/stream.ts"): "a catch-up replay for a player (#867); the replay id is the secret",
+    ("GET", "/api/live/catchup/{rid}/web.mp4"): "the same replay for a browser (fMP4); the replay id is the secret",
     ("GET", "/api/vod/{kind}/{token_file}"): ".strm playback; signed token (services.vod_tokens)",
     ("HEAD", "/api/vod/{kind}/{token_file}"): ".strm probe; signed token",
     ("POST", "/api/vod/link"): "the plugin's Download hook; answers only for an address carrying a provider's own login",

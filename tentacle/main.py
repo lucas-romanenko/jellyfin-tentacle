@@ -1268,6 +1268,8 @@ from routers import recordings as recordings_router  # noqa: E402
 app.include_router(recordings_router.router)
 from routers import multiview as multiview_router  # noqa: E402
 app.include_router(multiview_router.router)
+from routers import catchup as catchup_router  # noqa: E402
+app.include_router(catchup_router.router)
 from routers import livetv_checker as livetv_checker_router
 app.include_router(livetv_checker_router.router)
 from routers import livetv_catalog as livetv_catalog_router
