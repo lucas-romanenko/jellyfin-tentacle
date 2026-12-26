@@ -5226,80 +5226,10 @@ async function _updateDupBadges() {
   } catch {}
 }
 
-// ── LOG VIEWER ────────────────────────────────────────────────────────────
-let _logAutoScroll = true;
-let _logEventSource = null;
-let _logLineCount = 0;
-
-function stopLogStream() {
-  if (_logEventSource) { _logEventSource.close(); _logEventSource = null; }
-}
-
-function initLogViewer() {
-  if (state.sessionExpired) return;
-  if (_logEventSource) _logEventSource.close();
-
-  const body = document.getElementById('log-body');
-  const dot = document.getElementById('log-conn-dot');
-
-  _logEventSource = new EventSource('/api/radarr/logs/stream');
-  _logEventSource.onopen = () => { if (dot) dot.className = 'dot dot-green'; };
-  _logEventSource.onmessage = (e) => {
-    try { appendLogLine(JSON.parse(e.data)); } catch (_) {}
-  };
-  _logEventSource.onerror = () => {
-    if (dot) dot.className = 'dot dot-red';
-    if (_logEventSource && _logEventSource.readyState === EventSource.CLOSED) return;
-    _logEventSource.close();
-    setTimeout(initLogViewer, 3000);
-  };
-}
-
-function appendLogLine(entry) {
-  const body = document.getElementById('log-body');
-  if (!body) return;
-
-  const placeholder = body.querySelector('[style*="Connecting"]');
-  if (placeholder) placeholder.remove();
-
-  const isHighlight = entry.msg.includes('+') && (entry.msg.includes('new') || entry.msg.includes('Series'));
-  const isError = entry.color === 'error';
-  const ts = entry.ts ? entry.ts.split('T')[1]?.split('.')[0] || '' : '';
-
-  const line = document.createElement('div');
-  line.className = 'log-line';
-  line.innerHTML = `
-    <span class="log-ts">${escapeAttr(ts)}</span>
-    <span class="log-level ${entry.color}">${escapeAttr(entry.level.substring(0,4))}</span>
-    <span class="log-msg ${isHighlight ? 'highlight' : isError ? 'error' : ''}">${escapeHtml(entry.msg)}</span>`;
-
-  body.appendChild(line);
-  _logLineCount++;
-
-  while (body.children.length > 300) body.removeChild(body.firstChild);
-  if (_logAutoScroll) body.scrollTop = body.scrollHeight;
-}
-
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
-
-function clearLogPanel() {
-  const body = document.getElementById('log-body');
-  if (body) body.innerHTML = '';
-  _logLineCount = 0;
-}
-
-function toggleLogScroll() {
-  _logAutoScroll = !_logAutoScroll;
-  const btn = document.getElementById('log-scroll-btn');
-  if (btn) btn.textContent = _logAutoScroll ? '↓ Auto-scroll' : '○ Auto-scroll';
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  setTimeout(() => { if (state.currentUser?.is_admin) initLogViewer(); }, 500);
-});
 
 // ── RADARR SCAN ───────────────────────────────────────────────────────────
 async function scanRadarr() {
@@ -7679,7 +7609,6 @@ function renderHealthLog() {
     setDupRuleMode, dupRuleEdit, saveDupRule, previewDupRule, runDupRule, showDupRulePlan, hideDupRulePlan, setPreferDownload,
     dupTitlePreferOff, dupTitleStrmOn, dupTitleSearch, dupTitleAdd,
     // Log viewer
-    clearLogPanel, toggleLogScroll,
     // Radarr / Sonarr
     scanRadarr, scanSonarr, writeNfos,
     // Migration
