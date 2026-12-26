@@ -50,10 +50,9 @@ function _playTrailerInModal(url) {
   overlay.id = 'trailer-overlay';
   overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.85);display:flex;align-items:center;justify-content:center;cursor:pointer';
   overlay.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0" style="width:80vw;max-width:960px;aspect-ratio:16/9;border:none;border-radius:8px" allow="autoplay;encrypted-media" allowfullscreen></iframe>`;
-  overlay.addEventListener('click', function(e) { if (e.target === overlay) overlay.remove(); });
-  var escHandler = function(e) { if (e.key === 'Escape') { overlay.remove(); document.removeEventListener('keydown', escHandler); } };
-  document.addEventListener('keydown', escHandler);
+  overlay.addEventListener('click', function(e) { if (e.target === overlay) { overlay.remove(); watchForBack(); } });
   document.body.appendChild(overlay);
+  watchForBack();   // Escape and Back close it first (app.js)
 }
 
 // ── HISTORY PAGE ──────────────────────────────────────────────────────────
