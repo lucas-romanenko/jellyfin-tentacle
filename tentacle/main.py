@@ -1026,6 +1026,12 @@ def setup_scheduler(db):
     scheduler.add_job(_artwork.run_scheduled, IntervalTrigger(minutes=_artwork.PASS_MINUTES,
                                                               start_date=datetime.now() + timedelta(seconds=540)),
                       id="artwork_check", replace_existing=True, max_instances=1, coalesce=True)
+    # A TMDB trailer for titles Jellyfin has none for (services/trailer_check.py,
+    # #933), a few titles per pass.
+    from services import trailer_check as _trailers
+    scheduler.add_job(_trailers.run_scheduled, IntervalTrigger(minutes=_trailers.PASS_MINUTES,
+                                                               start_date=datetime.now() + timedelta(seconds=600)),
+                      id="trailer_check", replace_existing=True, max_instances=1, coalesce=True)
     # The welcome's "You now have access to N movies, N TV shows and N live TV
     # channels" for everyone it is still due for, kept counted (services/welcome.py).
     # Backup & restore (services/backup.py, #870): the setup (categories,

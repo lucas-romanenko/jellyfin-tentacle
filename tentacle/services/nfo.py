@@ -42,6 +42,48 @@ def _date_added(metadata: dict) -> str:
     when = metadata.get("date_added")
     return (when if isinstance(when, datetime) else datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
 
+# A YouTube video id as TMDB gives it ("dQw4w9WgXcQ")
+_YOUTUBE_KEY = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
+# The form Jellyfin's own NFO saver writes; its NFO reader turns it into the
+# RemoteTrailer https://www.youtube.com/watch?v=<key>, the same URL its TMDB
+# lookup adds, so a trailer Jellyfin already has isn't listed twice (#933).
+TRAILER_PREFIX = "plugin://plugin.video.youtube/?action=play_video&videoid="
+
+
+def trailer_line(key) -> str:
+    """The <trailer> line for a TMDB YouTube key; "" for none or a bad key."""
+    if not key or not _YOUTUBE_KEY.match(str(key)):
+        return ""
+    return f"  <trailer>{_x(TRAILER_PREFIX + str(key))}</trailer>"
+
+
+def add_nfo_trailer(nfo_path: Path, key: str) -> str:
+    """Put a trailer into an existing NFO that has none (#933), keeping
+    everything else as it is. "written"; "has" when it already names a
+    trailer (Jellyfin's NFO saver, an earlier pass); "skipped" when it is
+    not ours to change (no </movie> or </tvshow>: Radarr's metadata-URL
+    NFO, a release .nfo), the key is bad, or it can't be read."""
+    line = trailer_line(key)
+    if not line:
+        return "skipped"
+    try:
+        original = nfo_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "skipped"
+    if re.search(r"<trailer>\s*\S", original):
+        return "has"
+    close_tag = next((t for t in ("</movie>", "</tvshow>") if t in original), None)
+    if close_tag is None:
+        return "skipped"
+    i = original.rindex(close_tag)
+    head = original[:i].rstrip(" \t")
+    content = head + ("" if head.endswith("\n") else "\n") + line + "\n" + original[i:]
+    try:
+        nfo_path.write_text(content, encoding="utf-8")
+    except OSError:
+        return "skipped"
+    return "written"
+
 
 def write_movie_nfo(
     nfo_path: Path,
@@ -130,6 +172,10 @@ def write_movie_nfo(
             # over its own pick, which falls back to any language.
             lines.append(f'  <thumb aspect="clearlogo">https://image.tmdb.org/t/p/original{metadata["logo_path"]}</thumb>')
 
+        if trailer_line(metadata.get("nfo_trailer")):
+            # The TMDB trailer in the household's or the title's own language (#933)
+            lines.append(trailer_line(metadata["nfo_trailer"]))
+
         lines.append('</movie>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')
@@ -207,6 +253,10 @@ def write_series_nfo(
             # The logo in the household's language (#888); Jellyfin takes it
             # over its own pick, which falls back to any language.
             lines.append(f'  <thumb aspect="clearlogo">https://image.tmdb.org/t/p/original{metadata["logo_path"]}</thumb>')
+
+        if trailer_line(metadata.get("nfo_trailer")):
+            # The TMDB trailer in the household's or the title's own language (#933)
+            lines.append(trailer_line(metadata["nfo_trailer"]))
 
         lines.append('</tvshow>')
 
