@@ -157,7 +157,8 @@
 
   function phoneLayout() { return window.innerWidth < 700; }
 
-  // opts: { title, body (html), items: [{ label, hint, danger, run }], x, y, anchor }
+  // opts: { title, body (html), items: [{ label, hint, danger, run }], x, y, anchor, focus (which
+  // item has the keyboard, else the first), hold (ms in which a danger item can't be pressed yet) }
   function openMenu(opts) {
     closeMenu();
     var items = (opts.items || []).filter(Boolean);
@@ -172,7 +173,7 @@
       }).join('') +
       '</div>';
     document.body.appendChild(scrim);
-    var box = scrim.querySelector('.tmenu');
+    var box = scrim.querySelector('.tmenu'), opened = Date.now();
     MENU.el = scrim;
     MENU.back = document.activeElement;
     if (!phoneLayout()) {
@@ -187,6 +188,7 @@
       var b = e.target.closest('.tmenu-item');
       if (b) {
         var it = items[+b.dataset.i];
+        if (it && it.danger && Date.now() - opened < (opts.hold || 0)) return;
         closeMenu();
         if (it && it.run) it.run();
         return;
@@ -199,7 +201,7 @@
       var b = e.target.closest('.tmenu-item');
       if (b && document.activeElement !== b && e.movementX + e.movementY !== 0) b.focus({ preventScroll: true });
     });
-    var first = scrim.querySelector('.tmenu-item');
+    var first = scrim.querySelectorAll('.tmenu-item')[opts.focus || 0];
     if (first) first.focus({ preventScroll: true });
     return scrim;
   }
@@ -215,9 +217,12 @@
   }
 
   // "Remove PBS Kids from your Favorites?" Remove / Cancel
+  // One that can't be undone (danger) starts on Cancel and takes no press at once: it opens where
+  // "Delete recording…" was pressed, so a double click or tap, or Enter twice, answered it.
   function confirmMenu(opts) {
     return openMenu({
       title: opts.message, anchor: opts.anchor, x: opts.x, y: opts.y,
+      focus: opts.danger ? 1 : 0, hold: opts.danger ? 700 : 0,
       items: [
         { label: opts.confirm, danger: !!opts.danger, run: opts.run },
         { label: opts.cancel || 'Cancel' },
@@ -237,7 +242,7 @@
       var n = list[(i + d + list.length) % list.length];
       if (n) n.focus();
     } else if (e.key === 'Enter' || e.key === ' ') {
-      if (i >= 0) list[i].click();
+      if (i >= 0 && !e.repeat) list[i].click();   // a key held down is one press
     } else {
       return;
     }
