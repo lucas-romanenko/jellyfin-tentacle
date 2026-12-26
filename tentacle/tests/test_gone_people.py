@@ -75,6 +75,62 @@ class Gone(Case):
         log = self.db.query(mdb.ActivityLog).filter_by(event="person_removed").one()
         self.assertIn("Ann", log.message)
 
+    def _forget_ann(self):
+        del self.jf.users[ANN]
+        self.assertEqual(["Ann"], gone_people.forget_gone(self.db, self.jf.get("/Users")))
+
+    def test_a_new_person_with_their_name_starts_with_no_downloads(self):
+        from services.tagger import tentacle_owned_tags
+        nfo = Path(self.tmp) / "movie.nfo"
+        nfo.write_text("<movie>\n  <title>Dune</title>\n  <tag>Ann&apos;s Downloads</tag>\n"
+                       "  <tag>by hand</tag>\n</movie>\n")
+        self.db.add_all([
+            mdb.Movie(tmdb_id=self.ann_id, title="Dune", source="radarr", nfo_path=str(nfo),
+                      tags=["Downloaded Movies", "Ann's Downloads", "Ben's Downloads"]),
+            mdb.Movie(tmdb_id=99, title="Heat", source="radarr", tags=["Ben's Downloads"])])
+        self.db.commit()
+        with mock.patch("routers.lists._follow_list_change") as push:
+            self._forget_ann()
+        self.assertEqual([["Downloaded Movies", "Ben's Downloads"], ["Ben's Downloads"]],
+                         [m.tags for m in self.db.query(mdb.Movie).order_by(mdb.Movie.title)])
+        self.assertNotIn("Ann", nfo.read_text())
+        self.assertIn("by hand", nfo.read_text())
+        self.assertEqual((set(), {"Movie": {self.ann_id}, "Series": set()}), push.call_args.args[1:])
+        # A copy of the title the push didn't reach loses it at the nightly refresh
+        self.assertIn("Ann's Downloads", tentacle_owned_tags(self.db))
+
+    def test_the_nightly_takes_their_list_and_rule_tags_off_and_leaves_shared_ones(self):
+        from services.tagger import refresh_recently_added_tags
+        self.db.query(mdb.ListItem).delete()
+        self.db.query(mdb.TagRule).delete()
+        theirs = mdb.ListSubscription(user_id=self.ann_id, name="W", type="trakt", url="http://x", tag="Ann watches")
+        theirs.items.append(mdb.ListItem(tmdb_id=1, media_type="movie"))
+        both = [mdb.ListSubscription(user_id=u, name="S", type="trakt", url="http://x", tag="Shared")
+                for u in (self.ann_id, self.ben.id)]
+        for sub in both:
+            sub.items.append(mdb.ListItem(tmdb_id=1, media_type="movie"))
+        self.db.add_all([theirs, *both, mdb.TagRule(user_id=self.ann_id, name="R", output_tag="Ann likes"),
+                         mdb.Movie(tmdb_id=1, title="Dune", source="radarr", source_tag="Netflix",
+                                   tags=["Ann watches", "Ann likes", "Shared", "by hand"])])
+        self.db.commit()
+        self._forget_ann()
+        refresh_recently_added_tags(self.db)
+        tags = self.db.query(mdb.Movie).one().tags
+        self.assertNotIn("Ann watches", tags)
+        self.assertNotIn("Ann likes", tags)
+        self.assertIn("Shared", tags)
+        self.assertIn("by hand", tags)
+
+    def test_the_admins_message_about_a_waiting_request_goes(self):
+        asked = {r.user_id: r.id for r in self.db.query(mdb.MediaRequest)}
+        for uid in (self.ann_id, self.ben.id):
+            mdb.create_notification(self.db, self.admin.id, 1, "movie", "Dune", "asked for this",
+                                    kind="request", force=True, request_id=asked[uid])
+        self._forget_ann()
+        open_ = [n.request_id for n in self.db.query(mdb.Notification).filter(
+            mdb.Notification.request_id.isnot(None), mdb.Notification.dismissed_at.is_(None))]
+        self.assertEqual([asked[self.ben.id]], open_)
+
     def test_jellyfin_ids_with_dashes_count_as_present(self):
         self.jf.users[ANN]["Id"] = F.dashed(ANN)
         self.assertEqual([], gone_people.forget_gone(self.db, self.jf.get("/Users")))
