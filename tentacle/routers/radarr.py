@@ -562,6 +562,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
             # jf_item stays None when Jellyfin is not configured or the movie
             # has no tags; the playlist block below reads it (#284).
             jf_item = None
+            late = False    # Jellyfin doesn't have it: services.late_imports goes on looking
             jf_url = get_setting(db, "jellyfin_url")
             jf_key = get_setting(db, "jellyfin_api_key")
             jf_uid = get_setting(db, "jellyfin_user_id", "")
@@ -649,8 +650,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                             f"[Radarr webhook] '{title}' (tmdb:{tmdb_id}) not found in Jellyfin "
                             f"after {max_attempts} attempts — still looking while Jellyfin scans"
                         )
-                        if event_type == "Download":
-                            late_imports.wait_for("movie", tmdb_id, title)
+                        late = event_type == "Download"
             except requests.HTTPError as e:
                 # Jellyfin refused a read or write of the item (e.g. it was just
                 # removed). The tags and playlists catch up on the next scan;
@@ -701,12 +701,17 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                     elif dr:
                         message = (f"A new copy of {db_movie.title} is ready to watch" if replaced
                                    else f"{db_movie.title} has completed and is ready to watch")
-                        # Everyone who asked for it (#959), then the admins once.
-                        from models.database import notify_requesters
-                        notify_requesters(db, tmdb_id, "movie", db_movie.title, message,
-                                          db_movie.poster_path, db_movie.jellyfin_item_id)
+                        if late:
+                            late_imports.tell_when_there(db, "movie", tmdb_id, db_movie.title, message)
+                        else:
+                            # Everyone who asked for it (#959), then the admins once.
+                            from models.database import notify_requesters
+                            notify_requesters(db, tmdb_id, "movie", db_movie.title, message,
+                                              db_movie.poster_path, db_movie.jellyfin_item_id)
                 except Exception as e:
                     logger.warning(f"[Radarr webhook] Notification creation failed: {e}")
+            if late:    # after the message is stored: the next look may find it
+                late_imports.wait_for("movie", tmdb_id, title)
             ready = bool(jf_item)
 
             # Activity log

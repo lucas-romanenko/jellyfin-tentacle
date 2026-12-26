@@ -10,8 +10,13 @@ Such a title is noted here instead, and one thread looks again until Jellyfin
 lists it: then it gets its tags and goes into its playlists, as the webhook
 would have done. In memory only: after a restart, or past LOOK_MAX_SECONDS, the
 nightly sync picks it up as before.
+
+The "ready to watch" message waits with it: sent when the webhook gave up, it
+came 4 to 44 minutes before the film could be found, and nobody was told when
+it could. It is stored (a setting per title), so a restart doesn't lose it.
 """
 import functools
+import json
 import logging
 import re
 import threading
@@ -39,6 +44,67 @@ def wait_for(media_type: str, tmdb_id: int, title: str) -> None:
             _worker.start()
 
 
+def _notice_key(media_type: str, tmdb_id: int) -> str:
+    return f"late_notice:{media_type}:{tmdb_id}"
+
+
+def tell_when_there(db, media_type: str, tmdb_id: int, title: str, message: str) -> None:
+    """The requesters get this message once Jellyfin has the title, not now.
+    A later episode of a show that still waits joins the message there is."""
+    from models.database import get_setting, set_setting
+    key = _notice_key(media_type, int(tmdb_id))
+    if media_type == "series" and get_setting(db, key):
+        message = f"New episodes of {title} have completed and are ready to watch"
+    set_setting(db, key, json.dumps({"title": title, "message": message}))
+
+
+def _take_notice(db, media_type: str, tmdb_id: int) -> "dict | None":
+    """The stored message, taken out with the caller's next commit."""
+    from models.database import Setting
+    row = db.query(Setting).filter(Setting.key == _notice_key(media_type, tmdb_id)).first()
+    if row is None:
+        return None
+    db.delete(row)
+    try:
+        return json.loads(row.value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _tell(db, media_type: str, tmdb_id: int) -> None:
+    from models.database import Movie, Series, notify_requesters
+    notice = _take_notice(db, media_type, tmdb_id)
+    if notice:
+        model = Movie if media_type == "movie" else Series
+        row = db.query(model).filter(model.tmdb_id == tmdb_id).first()
+        notify_requesters(db, tmdb_id, media_type, notice["title"], notice["message"],
+                          row and row.poster_path, row and row.jellyfin_item_id)
+    db.commit()
+
+
+def _give_up(media_type: str, tmdb_id: int) -> None:
+    """Not found for hours, so more likely listed in a way Tentacle can't match
+    than still missing: the message goes out."""
+    from models.database import SessionLocal
+    db = SessionLocal()
+    try:
+        _tell(db, media_type, tmdb_id)
+    finally:
+        db.close()
+
+
+def resume(db) -> None:
+    """At startup: go on looking for the titles whose message still waits."""
+    from models.database import Setting
+    for row in db.query(Setting).filter(Setting.key.like("late_notice:%")).all():
+        try:
+            _, media_type, tmdb_id = row.key.split(":")
+            wait_for(media_type, int(tmdb_id), json.loads(row.value)["title"])
+        except (KeyError, TypeError, ValueError):
+            db.delete(row)
+    db.commit()
+
+
 def is_other_stream(item, file_name: str) -> bool:
     """Whether this Jellyfin item is a .strm while the download is a real file:
     the VOD copy of the film, not the download."""
@@ -56,9 +122,14 @@ def _run() -> None:
             logger.warning(f"[Late imports] Looking in Jellyfin failed, trying again: {e}")
         now = time.monotonic()
         with _lock:
-            for key in [k for k, e in _waiting.items() if now >= e["until"]]:
-                logger.warning(f"[Late imports] '{_waiting.pop(key)['title']}' still not in Jellyfin: "
-                               f"left to the nightly sync")
+            late = [(k, _waiting.pop(k)) for k in [k for k, e in _waiting.items() if now >= e["until"]]]
+        for key, entry in late:
+            logger.warning(f"[Late imports] '{entry['title']}' still not in Jellyfin: left to the nightly sync")
+            try:
+                _give_up(*key)
+            except Exception as e:
+                logger.warning(f"[Late imports] The message for '{entry['title']}' was not sent: {e}")
+        with _lock:
             if not _waiting:
                 _worker = None
                 return
@@ -114,6 +185,8 @@ def _finish(db, jf, listing, media_type: str, tmdb_id: int) -> bool:
     model = Movie if media_type == "movie" else Series
     row = db.query(model).filter(model.tmdb_id == tmdb_id).first()
     if row is None or (row.source or "").startswith("provider_") and row.downloaded_at is None:
+        _take_notice(db, media_type, tmdb_id)
+        db.commit()
         return True     # deleted again while it waited
     # Asked for by its title: while Jellyfin scans, the listing gets no answer in
     # time, and this only looks while it scans. The listing when that finds nothing.
@@ -135,6 +208,7 @@ def _finish(db, jf, listing, media_type: str, tmdb_id: int) -> bool:
     added = add_item_to_matching_playlists(db, item["Id"], tags, media_type, jf_item=full)
     logger.info(f"[Late imports] '{row.title}' is in Jellyfin now: tagged, "
                 f"added to {added.get('added_to', 0)} playlist(s)")
+    _tell(db, media_type, tmdb_id)
     return True
 
 
