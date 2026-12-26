@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from models.database import (
     AutoPlaylistToggle, DownloadHistory, DownloadRequest, HomeRowOrder, ListSubscription, LiveUserChannel,
-    LiveUserLineup, MediaRequest, MusicImport, Notification, TagRule, TentacleUser, YouTubeFollow,
+    LiveUserLineup, MediaRequest, Movie, MusicImport, Notification, Series, TagRule, TentacleUser, YouTubeFollow,
     get_setting, log_activity,
 )
 from services import livetv_lineups as L
@@ -77,6 +77,39 @@ def _remove_unfollowed(db: Session, channel_ids: list) -> None:
                 logger.warning(f"[People] Could not remove YouTube channel {cid} nobody follows now: {e}")
 
 
+def _let_go_of_tags(db: Session, row: TentacleUser) -> dict:
+    """Their lists' and rules' tags and "<name>'s Downloads" stay known as
+    Tentacle's, so the nightly refresh takes them off the titles, as when a
+    list or rule is deleted. The Downloads one comes off now: a new person
+    with this name would find these titles in their own My Downloads.
+    Returns the titles changed, for the Jellyfin push. Does not commit."""
+    from services.tagger import downloads_tag, retire_tag, set_row_tags, tentacle_owned_tags
+    changed = {"Movie": set(), "Series": set()}
+    tags = {t for (t,) in db.query(ListSubscription.tag).filter(ListSubscription.user_id == row.id)}
+    tags |= {t for (t,) in db.query(TagRule.output_tag).filter(TagRule.user_id == row.id)}
+    mine = downloads_tag(row.display_name)
+    if not db.query(TentacleUser.id).filter(TentacleUser.display_name == row.display_name,
+                                            TentacleUser.id != row.id).first():
+        tags.add(mine)
+    for tag in sorted(t for t in tags if t):
+        retire_tag(db, tag)
+        db.flush()
+    if mine not in tags:
+        return changed
+    owned = tentacle_owned_tags(db)
+    for request_type, media_type, model in (("movie", "Movie", Movie), ("series", "Series", Series)):
+        asked = {t for (t,) in db.query(DownloadRequest.tmdb_id).filter(
+            DownloadRequest.user_id == row.id, DownloadRequest.media_type == request_type)}
+        for title in (db.query(model).filter(model.tmdb_id.in_(asked)) if asked else ()):
+            if mine in (title.tags or []):
+                try:
+                    set_row_tags(title, [t for t in title.tags if t != mine], owned)
+                except Exception as e:    # the row is right; the next scan rewrites the NFO
+                    logger.warning(f"[People] Could not rewrite the NFO of '{title.title}': {e}")
+                changed[media_type].add(title.tmdb_id)
+    return changed
+
+
 def forget(db: Session, row: TentacleUser) -> str:
     """Remove one person's Tentacle data: rows, files, caches, the defaults
     that named them."""
@@ -84,6 +117,9 @@ def forget(db: Session, row: TentacleUser) -> str:
     from services import smartlists as S
 
     uid, name, pk = row.jellyfin_user_id, row.display_name, row.id
+    pending = [rid for (rid,) in db.query(MediaRequest.id).filter(MediaRequest.user_id == pk,
+                                                                  MediaRequest.status == "pending")]
+    untagged = _let_go_of_tags(db, row)
     for sub in db.query(ListSubscription).filter(ListSubscription.user_id == pk).all():
         db.delete(sub)     # its cached list items go with it
     for model in PER_PERSON:
@@ -95,6 +131,12 @@ def forget(db: Session, row: TentacleUser) -> str:
     db.delete(row)
     db.commit()
     _remove_unfollowed(db, left)
+    from services import approvals
+    for rid in pending:      # the admins' "asked for this": nothing left to answer
+        approvals._answered(db, rid)
+    if untagged["Movie"] or untagged["Series"]:
+        from routers.lists import _follow_list_change
+        _follow_list_change(db, set(), untagged)
 
     d = F.defaults(db)
     if pk in (d["home_from"], d["channels_from"]):
