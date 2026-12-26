@@ -164,6 +164,14 @@ same tags hide non-kids channels from kids on one lineup.
   everyone with Live TV. Recording needs `EnableLiveTvManagement`.
   Recordings are one library; a tag on a recording item hides it like a
   channel (survives scans; recording NFOs are locked).
+- A guide refresh (`RefreshTimers`) deletes a timer whose programme isn't in
+  the guide any more: it ended, was dropped, or moved (a programme's id is
+  its channel and start). That includes a timer that is InProgress: the
+  recording runs on to the padded end it began with, and
+  `/LiveTv/Recordings?IsInProgress=true&UserId=` still lists it with its
+  `TimerId`; a cancelled one isn't listed. `livetv` tells the two apart that
+  way (`_jellyfin_active_timer_ids`). A rename or another end keeps the timer.
+  (10.11.8, throwaway Jellyfin, 25 Dec 2026)
 - A recording in progress is an item of Type `Recording` from its first
   seconds: `/Items?Ids=` finds it, the library's recursive `/Items`
   listing doesn't, `/LiveTv/Recordings?IsInProgress=true` lists it only
