@@ -39,7 +39,8 @@ def torrent_hashes(db, tag: str = "") -> Optional[set]:
     if user or password:
         r = s.post(f"{url}/api/v2/auth/login", data={"username": user, "password": password}, timeout=TIMEOUT)
         r.raise_for_status()
-        if r.text.strip() != "Ok.":
+        # Accepted: "Ok." up to qBittorrent 5.1, an empty 204 from 5.2 on.
+        if r.status_code != 204 and r.text.strip() != "Ok.":
             raise RuntimeError("qBittorrent refused the user name or password")
     params = {"tag": tag} if tag else {}
     r = s.get(f"{url}/api/v2/torrents/info", params=params, timeout=TIMEOUT)
