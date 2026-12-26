@@ -132,6 +132,35 @@ class DownloadedByFile(_Db):
         self.assertEqual([], self.server.tags("strm"))
 
 
+class PickerSaysWhatThePlaylistHolds(_Db):
+    def test_count_and_wording(self):
+        from models.database import set_setting
+        from routers.smartlists import _compute_auto_playlists
+        self.db.add(Movie(tmdb_id=1, title="x", source="radarr", tags=[MOVIES]))
+        self.db.commit()
+        by_key = {p["key"]: p for p in _compute_auto_playlists(self.db)}
+        self.assertEqual(1, by_key["builtin:downloaded_movies"]["item_count"], "before the first pass")
+        set_setting(self.db, "downloaded_on_disk_movies", "221")
+        set_setting(self.db, "downloaded_on_disk_tv", "72")
+        by_key = {p["key"]: p for p in _compute_auto_playlists(self.db)}
+        self.assertEqual(221, by_key["builtin:downloaded_movies"]["item_count"])
+        self.assertEqual(72, by_key["builtin:downloaded_tv"]["item_count"])
+        self.assertNotIn("Radarr", by_key["builtin:downloaded_movies"]["origin"])
+
+    def test_the_pass_saves_the_count(self):
+        from models.database import get_setting
+        server = Server()
+        self.db.add(Movie(tmdb_id=1, title="x", source="radarr", tags=[MOVIES],
+                          downloaded_at=datetime(2026, 12, 1)))
+        self.db.commit()
+        server.film("tracked", 1, "/media/movies/T/T.mkv", [MOVIES])
+        server.film("loose", 949, "/media/movies/Heat.mkv", [])
+        server.film("strm", 950, "/media/movies/X.strm", [MOVIES])
+        from services.jellyfin import sync_owned_tags
+        sync_owned_tags(self.db, server.service())
+        self.assertEqual("2", get_setting(self.db, "downloaded_on_disk_movies"))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

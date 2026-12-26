@@ -163,9 +163,12 @@ def keep_on_push(jf, jf_item: dict, media_type: str, listed: list, desired: list
     tag = DOWNLOADED_MOVIES_TAG if media_type == "Movie" else DOWNLOADED_TV_TAG
     if tag not in listed or tag in desired:
         return desired
-    item = jf_item
-    if media_type == "Movie" and "Path" not in item:
-        item = jf._get(jf._item_path(jf_item["Id"])) or {}
-    if item.get("Id") and has_real_file(jf, item, media_type):
-        return desired + [tag]
+    try:
+        item = jf_item
+        if media_type == "Movie" and "Path" not in item:
+            item = jf._get(jf._item_path(jf_item["Id"])) or {}
+        if item.get("Id") and has_real_file(jf, item, media_type):
+            return desired + [tag]
+    except Exception as e:   # unknown: the push does what it always did
+        logger.debug(f"[Tags] Couldn't check '{jf_item.get('Name')}' for a real file: {e}")
     return desired
