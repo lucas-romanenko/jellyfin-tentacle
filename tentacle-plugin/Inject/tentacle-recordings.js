@@ -1,12 +1,14 @@
-// Tentacle Recordings — Jellyfin Web's Live TV "Recordings" and "Schedule" pages
+// Tentacle Recordings — Jellyfin Web's Live TV Recordings page: Recorded | Scheduled
 //
 // The Tentacle guide's Recordings (#/livetv?tab=3) and Schedule (#/livetv?tab=4)
-// buttons open these instead of Jellyfin's own tabs, styled like the guide:
-//   - Schedule: what will record, soonest first, by day: Tentacle's teams and
+// buttons open it instead of Jellyfin's own tabs, styled like the guide, with
+// the TV app's names and order (#1149):
+//   - Scheduled: what will record, soonest first, by day: Tentacle's teams and
 //     rules (why, which channel, what waits and why) and what people set with
 //     Record in Jellyfin; what teams and rules in preview would record, folded.
-//   - Recordings: what Jellyfin has recorded, newest first (a tap opens it to
-//     play), and what is recording now.
+//   - Recorded: the TV app's rows (#203): Recording now, Recently recorded,
+//     Shows (one card per show, opening its recordings), Movies, Sports, Other,
+//     Needs attention; a card shows a tick when watched, a bar when started.
 //   - A click plays (Resume where it was left). A recording still recording
 //     asks first (as the TV, #239): Watch live, Resume from … (when a
 //     position is saved), Play from start. Right-click / a long press (as the
@@ -29,7 +31,7 @@
   'use strict';
 
   var POLL_MS = 30000;
-  var R = { active: false, tab: 0, container: null, poll: null, socket: null, seq: 0, items: {} };
+  var R = { active: false, tab: 0, container: null, poll: null, socket: null, seq: 0, items: {}, show: null, last: null, rowsY: 0 };
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -88,6 +90,7 @@
     R.active = false;
     document.body.classList.remove('tentacle-recordings-active');
     if (R.container) R.container.style.display = 'none';
+    R.show = null;
     if (R.poll) { clearInterval(R.poll); R.poll = null; }
   }
 
@@ -97,6 +100,12 @@
     el.id = 'tentacleRecordingsContainer';
     document.body.appendChild(el);
     el.addEventListener('click', function (e) {
+      var sh = e.target.closest('[data-show],[data-shows-back]');
+      if (sh && R.tab === 3) {
+        e.preventDefault();
+        openShow(sh.hasAttribute('data-shows-back') ? null : sh.getAttribute('data-show'));
+        return;
+      }
       var a = e.target.closest('[data-item]');
       if (!a) return;
       var item = R.items[a.getAttribute('data-item')];
@@ -118,6 +127,17 @@
   }
 
   var ICON_BACK = '<svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>';
+  var ICON_TICK = '<svg viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
+
+  // A show card opens that show's recordings in place of the rows; Shows goes back (to where it was).
+  function openShow(title) {
+    var body = R.container.querySelector('.tr-body');
+    if (title) R.rowsY = body.scrollTop;
+    R.show = title || null;
+    if (!R.last) return;
+    body.innerHTML = renderRecordings(R.last);
+    body.scrollTop = R.show ? 0 : R.rowsY;
+  }
 
   function renderShell() {
     R.container.innerHTML =
@@ -125,8 +145,8 @@
         '<a class="tr-back" href="#/livetv" title="Guide">' + ICON_BACK + '<span>Guide</span></a>' +
         '<div class="tr-title"></div>' +
         '<div class="tr-toggle">' +
-          '<a class="tr-seg" data-tab="4" href="#/livetv?tab=4">Schedule</a>' +
-          '<a class="tr-seg" data-tab="3" href="#/livetv?tab=3">Recordings</a>' +
+          '<a class="tr-seg" data-tab="3" href="#/livetv?tab=3">Recorded</a>' +
+          '<a class="tr-seg" data-tab="4" href="#/livetv?tab=4">Scheduled</a>' +
         '</div>' +
       '</div>' +
       '<div class="tr-body"><div class="tr-none">Loading…</div></div>';
@@ -134,7 +154,7 @@
   }
 
   function markTab() {
-    R.container.querySelector('.tr-title').textContent = R.tab === 4 ? 'Schedule' : 'Recordings';
+    R.container.querySelector('.tr-title').textContent = 'Recordings';
     Array.prototype.forEach.call(R.container.querySelectorAll('.tr-seg'), function (s) {
       s.classList.toggle('active', s.getAttribute('data-tab') === String(R.tab));
     });
@@ -156,10 +176,11 @@
         if (!r[0] && !r[2]) return '<div class="tr-none">The schedule couldn’t be read from Jellyfin.</div>';
         return renderSchedule(r[0], r[1], r[2]);
       })
-      : apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete', EnableUserData: true, EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, Limit: 300 })
+      : apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete,Genres', EnableUserData: true, EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, Limit: 300 })
         .then(function (r) {
           R.items = {};
           ((r && r.Items) || []).forEach(function (i) { R.items[i.Id] = i; });
+          R.last = r;
           return renderRecordings(r);
         }, function () { return '<div class="tr-none">Recordings couldn’t be read from Jellyfin.</div>'; });
     p.then(function (html) {
@@ -236,34 +257,134 @@
   // is when the file was last written: the end, padding included, the next day for
   // an evening game. Jellyfin puts the start in the file name, in its own time zone
   // ("Title 2026_10_29_20_00_00.ts"); the TV app reads it there too.
+  function fileStart(path) {
+    var name = String(path || '').split(/[\\/]/).pop();
+    var all = name.match(/\d{4}_\d\d_\d\d_\d\d_\d\d_\d\d/g);
+    if (!all) return 0;
+    var m = all[all.length - 1].split('_').map(Number);
+    var d = new Date(m[0], m[1] - 1, m[2], m[3], m[4], m[5]);
+    return d.getMonth() === m[1] - 1 && d.getDate() === m[2] && d.getHours() === m[3] ? d.getTime() : 0;   // 2026_13_40: none
+  }
+
   function whenOf(i) {
-    var m = /(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)/.exec(String(i.Path || '').split(/[\\/]/).pop());
-    var t = m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : 0;
-    return t || Date.parse(i.StartDate || i.DateCreated || i.PremiereDate) || 0;    // no date: no time shown
+    return fileStart(i.Path) || Date.parse(i.StartDate || i.DateCreated || i.PremiereDate) || 0;    // no date: no time shown
+  }
+
+  // ── The rows, as the TV app's RecordingsLayout.kt (#203, #1149) ─────────
+  //
+  // Recording now, Recently recorded (the last RECENT_DAYS days, unwatched),
+  // then every recording in exactly one of Shows (one card per title), Movies,
+  // Sports, Other and Needs attention (under a minute: it failed or stopped at
+  // once), so a wrong guess never hides one. A show is an episode, or any title
+  // that isn't sport recorded more than once: IPTV guides rarely carry episode
+  // numbers, so Jellyfin files most recordings as films. The same cases are
+  // checked on both clients (tests/fixtures/recordings_layout_cases.json).
+  var RECENT_DAYS = 7, MINUTE_TICKS = 600000000;
+
+  function tooShort(i) { return typeof i.RunTimeTicks === 'number' && i.RunTimeTicks < MINUTE_TICKS; }
+  function isSports(i) {
+    return i.IsSports === true || (i.Genres || []).some(function (g) { return /^sports?$/i.test(String(g)); });
+  }
+  function isEpisode(i) { return i.Type === 'Episode' || i.IsSeries === true || !!String(i.SeriesName || '').trim(); }
+  // a film: Jellyfin says so, or names the file "Title (Year)" without the air time (it does that for films)
+  function isMovie(i) { return i.IsMovie === true || (i.Type === 'Movie' && !!i.Path && !fileStart(i.Path)); }
+  function showTitle(i) { return String(i.SeriesName || '').trim() || String(i.Name || '').trim(); }
+
+  function groupRecordings(items, nowMs) {
+    var seen = {}, list = [];
+    items.forEach(function (i) { if (!seen[i.Id]) { seen[i.Id] = true; list.push(i); } });
+    list.sort(function (a, b) {
+      return (whenOf(b) - whenOf(a)) || (String(a.Name || '') < String(b.Name || '') ? -1 : String(a.Name || '') > String(b.Name || '') ? 1 : 0);
+    });
+    var live = function (i) { return i.Status === 'InProgress'; };
+    var from = nowMs - RECENT_DAYS * 86400000;
+    var g = { recordingNow: list.filter(live), shows: [], movies: [], sports: [], other: [], needsAttention: [] };
+    g.recentlyRecorded = list.filter(function (i) {
+      return !live(i) && !(i.UserData && i.UserData.Played) && !tooShort(i) && whenOf(i) > from;
+    });
+    var titles = [], byTitle = {};
+    list.forEach(function (i) {
+      if (!live(i) && tooShort(i)) g.needsAttention.push(i);
+      else if (!isEpisode(i) && isSports(i)) g.sports.push(i);
+      else if (!isEpisode(i) && isMovie(i)) g.movies.push(i);
+      else {
+        var k = showTitle(i).toLowerCase();
+        if (!byTitle[k]) { byTitle[k] = []; titles.push(k); }
+        byTitle[k].push(i);
+      }
+    });
+    titles.forEach(function (k) {
+      var group = byTitle[k];
+      if (group.length > 1 || group.some(isEpisode)) g.shows.push({ title: showTitle(group[0]), items: group });
+      else g.other.push(group[0]);
+    });
+    g.shows.sort(function (a, b) {
+      return (whenOf(b.items[0]) - whenOf(a.items[0])) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+    });
+    return g;
+  }
+
+  // Watched: a tick; started: how far, a bar along the picture's foot (as the TV).
+  function watchedMark(i) {
+    var u = i.UserData || {};
+    if (u.Played) return '<span class="tr-watched" title="Watched">' + ICON_TICK + '</span>';
+    var pos = u.PlaybackPositionTicks || 0, run = i.RunTimeTicks || 0;
+    if (pos > 0 && run > 0) {
+      var pct = Math.max(2, Math.min(100, Math.round(pos / run * 100)));
+      return '<span class="tr-progress"><span style="width:' + pct + '%"></span></span>';
+    }
+    return '';
+  }
+
+  function imageOf(i) {
+    var tag = i.ImageTags && (i.ImageTags.Thumb || i.ImageTags.Primary);
+    return tag ? api().getUrl('Items/' + i.Id + '/Images/' + (i.ImageTags.Thumb ? 'Thumb' : 'Primary'), { tag: tag, maxWidth: 360 }) : '';
+  }
+
+  function card(i) {
+    var img = imageOf(i);
+    var when = whenOf(i);
+    var name = i.EpisodeTitle && i.Name ? i.Name + ': ' + i.EpisodeTitle : (i.Name || '');
+    return '<button class="tr-card" data-item="' + esc(i.Id) + '" title="' + esc(name) + '">' +
+      '<span class="tr-img"' + (img ? ' style="background-image:url(\'' + esc(img) + '\')"' : '') + '>' +
+        (i.Status === 'InProgress' ? '<span class="tr-pill rec">Recording</span>' : '') + watchedMark(i) + '</span>' +
+      '<span class="tr-cname">' + esc(name) + '</span>' +
+      '<span class="tr-cmeta">' + esc((when ? dayOf(when) + ' ' + fmtTime(when) : '') + (i.ChannelName ? ' · ' + i.ChannelName : '')) + '</span>' +
+    '</button>';
+  }
+
+  // One card per show: its newest recording's picture, the count, and when the newest aired.
+  function showCard(s) {
+    var img = imageOf(s.items[0]);
+    var when = whenOf(s.items[0]);
+    var n = s.items.length + (s.items.length === 1 ? ' recording' : ' recordings');
+    return '<button class="tr-card tr-show" data-show="' + esc(s.title) + '" title="' + esc(s.title) + '">' +
+      '<span class="tr-img"' + (img ? ' style="background-image:url(\'' + esc(img) + '\')"' : '') + '>' +
+        '<span class="tr-count">' + s.items.length + '</span></span>' +
+      '<span class="tr-cname">' + esc(s.title) + '</span>' +
+      '<span class="tr-cmeta">' + esc(n + (when ? ' · newest ' + dayOf(when) : '')) + '</span>' +
+    '</button>';
   }
 
   function renderRecordings(r) {
     var items = (r && r.Items) || [];
     if (!items.length) return '<div class="tr-none">No recordings yet. Record from the guide, or follow a team in Tentacle.</div>';
-    items.sort(function (a, b) { return whenOf(b) - whenOf(a); });
-    var now = items.filter(function (i) { return i.Status === 'InProgress'; });
-    var done = items.filter(function (i) { return i.Status !== 'InProgress'; });
-    var card = function (i) {
-      var tag = i.ImageTags && (i.ImageTags.Thumb || i.ImageTags.Primary);
-      var img = tag ? api().getUrl('Items/' + i.Id + '/Images/' + (i.ImageTags.Thumb ? 'Thumb' : 'Primary'), { tag: tag, maxWidth: 360 }) : '';
-      var when = whenOf(i);
-      var name = i.EpisodeTitle && i.Name ? i.Name + ': ' + i.EpisodeTitle : (i.Name || '');
-      return '<button class="tr-card" data-item="' + esc(i.Id) + '" title="' + esc(name) + '">' +
-        '<span class="tr-img"' + (img ? ' style="background-image:url(\'' + esc(img) + '\')"' : '') + '>' +
-          (i.Status === 'InProgress' ? '<span class="tr-pill rec">Recording</span>' : '') + '</span>' +
-        '<span class="tr-cname">' + esc(name) + '</span>' +
-        '<span class="tr-cmeta">' + esc((when ? dayOf(when) + ' ' + fmtTime(when) : '') + (i.ChannelName ? ' · ' + i.ChannelName : '')) + '</span>' +
-      '</button>';
-    };
-    var html = '';
-    if (now.length) html += '<div class="tr-h">Recording now</div><div class="tr-grid">' + now.map(card).join('') + '</div>';
-    html += '<div class="tr-h">Recorded</div><div class="tr-grid">' + done.map(card).join('') + '</div>';
-    return html;
+    var g = groupRecordings(items, Date.now());
+    var show = R.show && g.shows.filter(function (s) { return s.title === R.show; })[0];
+    if (!show) R.show = null;
+    if (show) {
+      return '<div class="tr-showtop"><button class="tr-back tr-showback" data-shows-back title="Shows">' + ICON_BACK + '<span>Shows</span></button>' +
+        '<div class="tr-h">' + esc(show.title + ' · ' + show.items.length + (show.items.length === 1 ? ' recording' : ' recordings')) + '</div></div>' +
+        '<div class="tr-grid">' + show.items.map(card).join('') + '</div>';
+    }
+    var row = function (title, html) { return html ? '<div class="tr-h">' + esc(title) + '</div><div class="tr-grid">' + html + '</div>' : ''; };
+    return row('Recording now', g.recordingNow.map(card).join('')) +
+      row('Recently recorded', g.recentlyRecorded.map(card).join('')) +
+      row('Shows', g.shows.map(showCard).join('')) +
+      row('Movies', g.movies.map(card).join('')) +
+      row('Sports', g.sports.map(card).join('')) +
+      row('Other', g.other.map(card).join('')) +
+      row('Needs attention', g.needsAttention.map(card).join(''));
   }
 
   // ── Play, and the menu ───────────────────────────────────────────────
@@ -654,6 +775,6 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', onRoute);
   else onRoute();
 
-  window.TentacleRecordings = { isActive: function () { return R.active; }, internals: { renderSchedule: renderSchedule, renderRecordings: renderRecordings, routeTab: routeTab, recordingChoices: recordingChoices,
+  window.TentacleRecordings = { isActive: function () { return R.active; }, internals: { renderSchedule: renderSchedule, renderRecordings: renderRecordings, groupRecordings: groupRecordings, routeTab: routeTab, recordingChoices: recordingChoices,
     growingSeekTarget: growingSeekTarget, growingResumeReady: growingResumeReady, growingStopTicks: growingStopTicks, growingReport: growingReport, growingExpectedMs: growingExpectedMs, growingCaughtUp: growingCaughtUp, GR: GR } };
 })();
