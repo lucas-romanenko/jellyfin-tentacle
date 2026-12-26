@@ -161,6 +161,19 @@ folder and your Radarr/Sonarr downloads folder pointing at the same place —
 downloaded episodes, subtitles and artwork in those folders are left untouched,
 and empty folders are tidied up afterwards.
 
+## Subtitles
+
+Each person picks their subtitle languages on their own page (Subtitles &
+skipping); people who never pick get the household's choice, else English.
+The player's subtitle menu lists only those languages, one entry per kind
+(plain, SDH, forced), and only those are ever read or fetched. A streamed
+title with none of them lists none of the tracks inside the stream (with
+subtitles always on, Jellyfin Web says "No English subtitles for this title"), since picking a track
+Tentacle never reads would make Jellyfin read the whole stream; subtitle
+files placed beside it stay. A downloaded file with none of them
+keeps its own tracks, and while nobody has picked languages a file with only
+a few languages is left as it is.
+
 ## Safety Guards on Removal
 
 Content disappearing from a provider's catalog, or files disappearing from

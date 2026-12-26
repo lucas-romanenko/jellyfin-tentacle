@@ -28,11 +28,12 @@ public static class WatchPrefs
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(4) };
 
     /// <summary>One person's choices.</summary>
-    /// <param name="Languages">ISO 639-2/B codes the subtitle menu is cut to, first = their main language; empty while nobody chose (the menu is left as it is).</param>
+    /// <param name="Languages">ISO 639-2/B codes the subtitle menu is cut to, first = their main language (their own, the household's, else English); empty only from an older Tentacle (the menu is left as it is).</param>
     /// <param name="SubtitleMode">off | always | foreign.</param>
     /// <param name="SkipIntro">button | auto | off.</param>
     /// <param name="SkipCredits">button | auto | off.</param>
-    public sealed record Prefs(IReadOnlyList<string> Languages, string SubtitleMode, string SkipIntro, string SkipCredits)
+    /// <param name="Chosen">Languages the person or the household chose; false while they are only the built-in English (a short list on a file on disk is then left as it is).</param>
+    public sealed record Prefs(IReadOnlyList<string> Languages, string SubtitleMode, string SkipIntro, string SkipCredits, bool Chosen = true)
     {
         /// <summary>Gets the name of the film version in their language ("French", #957); empty for the household's own.</summary>
         public string AudioVersion { get; init; } = string.Empty;
@@ -111,10 +112,12 @@ public static class WatchPrefs
             return null;
         }
 
-        // What the menu is cut to: empty while nobody (they or the household)
-        // chose languages, then the menu is left as Jellyfin lists it (#1017).
-        // An older server doesn't send it: its subtitle_languages, as before.
-        if (root.TryGetProperty("menu_languages", out var menu) && menu.ValueKind == JsonValueKind.Array)
+        // What the menu is cut to. This server says whether the languages
+        // were chosen (menu_chosen) and cuts to subtitle_languages either way;
+        // an older server sends no menu_chosen and menu_languages ([] while
+        // nobody chose = the menu left as Jellyfin lists it), or neither.
+        var hasChosen = root.TryGetProperty("menu_chosen", out var chosen);
+        if (!hasChosen && root.TryGetProperty("menu_languages", out var menu) && menu.ValueKind == JsonValueKind.Array)
         {
             langs = menu;
         }
@@ -126,7 +129,8 @@ public static class WatchPrefs
             langs.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList(),
             Text("subtitle_mode", "off"),
             Text("skip_intro", "button"),
-            Text("skip_credits", "button"))
+            Text("skip_credits", "button"),
+            !hasChosen || chosen.ValueKind != JsonValueKind.False)
         {
             AudioVersion = Text("audio_version", string.Empty),
         };

@@ -150,12 +150,15 @@ async def status(item_id: str, db: Session = Depends(get_db), user: TentacleUser
 
 
 @router.get("/api/subtitles/{item_id}/embedded")
-async def embedded_tracks(item_id: str, wait: int = 0, db: Session = Depends(get_db),
+async def embedded_tracks(item_id: str, wait: int = 0, want: str = "", db: Session = Depends(get_db),
                           user: TentacleUser = Depends(get_user_from_request)):
     """The plugin, when Jellyfin is asked for a title's embedded subtitle it
     doesn't have: which of its tracks (stream indexes) Tentacle has a copy
-    of. A title not read yet goes first in line and is waited for (at most
-    `wait` seconds)."""
+    of. A title not read yet, still being read, or read before the household
+    added a language goes first in line and is waited for (at most `wait`
+    seconds), unless every track asked for (`want`, the plugin's list of
+    the tracks someone picked) is already among the copies: then the copies
+    answer at once and a language added since is read in the background."""
     item_id = await _theirs(db, user, item_id)
 
     def tracks():
@@ -164,10 +167,29 @@ async def embedded_tracks(item_id: str, wait: int = 0, db: Session = Depends(get
             if (f.source_ref or "").isdigit() and os.path.exists(f.path))
     have = tracks()
     job = db.query(SubtitleJob).filter(SubtitleJob.jellyfin_item_id == item_id).first()
-    if not have or job is None or job.state != "done":
+    asked = {int(i) for i in want.split(",") if i.strip().isascii() and i.strip().isdigit()}
+    covered = job is not None and set(subtitles._codes(job.languages)) >= set(watch_prefs.household_languages(db))
+    reading = job is not None and job.state in ("queued", "running")
+    if asked:
+        # The plugin says what was picked: waited for only when it isn't
+        # among the copies and the title is being read or not read for
+        # every household language yet.
+        hold = not asked <= set(have) and (reading or not covered)
+    else:
+        # Not said (an older plugin, a background extraction): as before,
+        # copies of a title read once answer unless it is being read now.
+        hold = reading
+    if not have or job is None or not job.languages or hold:
+        # First in line and waited for, so Jellyfin never reads the whole
+        # stream itself for a track Tentacle is about to have.
         job = await subtitles.wait_for(db, item_id, min(max(wait, 0), WAIT_SECONDS))
         db.expire_all()
         have = tracks()
+    elif job is not None and job.state == "done" and not covered:
+        # What was picked is here and answers now; a language added since
+        # is read behind what people watch (a re-read that failed isn't
+        # put back in line from here on every pick).
+        subtitles.queue(db, item_id, subtitles.WATCHING)
     return {"state": job.state if job else "none", "tracks": have}
 
 

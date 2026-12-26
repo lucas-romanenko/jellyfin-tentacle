@@ -129,6 +129,20 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
         return wanted.Count > 0 && !targets.Any(t => wanted.Contains(t!.Value.Index));
     }
 
+    /// <summary>
+    /// The file indexes (Tentacle's numbering) of the tracks asked for lately. Wanted holds
+    /// Jellyfin's stream index, which counts files beside the title first: matched on that.
+    /// </summary>
+    /// Only the latest pick, and only from the last few minutes: Jellyfin renumbers once Tentacle
+    /// writes a file beside the title, so an older index may name another track now.
+    public static List<int> AskedFor(string sourceId, IEnumerable<(int JellyfinIndex, int FileIndex)> tracks)
+    {
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(5);
+        var latest = Wanted.Where(w => w.Key.SourceId == sourceId && w.Value > since)
+            .OrderByDescending(w => w.Value).Select(w => (int?)w.Key.Index).FirstOrDefault();
+        return latest is null ? new List<int>() : tracks.Where(x => x.JellyfinIndex == latest).Select(x => x.FileIndex).ToList();
+    }
+
     private static string CallerToken(IReadOnlyList<string> outputPaths)
     {
         var target = outputPaths.Select(CacheTarget).FirstOrDefault(t => t is not null);
@@ -328,9 +342,12 @@ public sealed class VodSubtitleExtractionPatch : IHostedService
         var key = "api_key=" + Uri.EscapeDataString(token);
         try
         {
-            // Which tracks Tentacle has; first in line and waited for when it is still reading.
+            // Which tracks Tentacle has; first in line and waited for when a track asked for
+            // (want=) isn't among its copies yet.
+            var asked = AskedFor(sourceId, srts.Select(x => (x.Target!.Value.Index, x.Index)));
+            var want = asked.Count > 0 ? "&want=" + string.Join(",", asked) : string.Empty;
             using var list = await TentacleClient.GetAsync(
-                $"{baseUrl}/api/subtitles/{sourceId}/embedded?wait={(int)WaitFor.TotalSeconds}&{key}", cancellationToken).ConfigureAwait(false);
+                $"{baseUrl}/api/subtitles/{sourceId}/embedded?wait={(int)WaitFor.TotalSeconds}{want}&{key}", cancellationToken).ConfigureAwait(false);
             if (!list.IsSuccessStatusCode)
             {
                 return 0;
