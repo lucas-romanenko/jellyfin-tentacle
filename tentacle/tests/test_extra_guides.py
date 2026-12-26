@@ -261,7 +261,52 @@ class ExtraGuides(unittest.TestCase):
                                      json={"url": "https://epg.example/lt.xml?token=secret"}).status_code)
         listed = c.get("/api/live/guide-sources").text
         self.assertNotIn("secret", listed)
-        self.assertIn("epg.example (lt.xml)", listed)
+        self.assertIn('"name":"epg.example"', listed.replace(" ", ""))
+        self.assertNotIn("lt.xml", listed)
+
+    def test_a_match_the_provider_takes_over_is_cleared_not_left_dangling(self):
+        """Review: a channel skipped because its provider guide now has
+        programmes must not keep pointing at listings no longer stored."""
+        self.assertTrue(self._provider_sync())
+        sid = self._add_source()
+        self.assertTrue(X.sync(sid, fresh=False))
+        btv = self._get("2")
+        btv.epg_channel_id = "BTV.other"
+        self.db.add(mdb.EPGProgram(channel_id="BTV.other", title="Another provider's", start=self.start,
+                                   stop=self.start + timedelta(hours=1)))
+        self.db.commit()
+        self.assertTrue(X.sync(sid, fresh=False))
+        self.assertEqual("BTV.other", self._get("2").guide_epg_id)
+
+    def test_a_pick_of_another_kind_clears_an_old_match(self):
+        self.assertTrue(self._provider_sync())
+        sid = self._add_source()
+        self.assertTrue(X.sync(sid, fresh=False))
+        btv = self._get("2")
+        btv.epg_id_override = "AMC.ca"
+        self.db.commit()
+        self.assertTrue(X.sync(sid, fresh=False))
+        self.assertIsNone(self._get("2").epg_name_match)
+
+    def test_the_providers_guide_end_ignores_extra_listings(self):
+        self.assertTrue(self._provider_sync())
+        sid = self._add_source()
+        self._write_extra(_programme("btv.lt", self.start + timedelta(days=9), "<title>Far</title>"))
+        self.assertTrue(X.sync(sid, fresh=False))
+        self.ch["3"].epg_id_override = f"guide{sid}:btv.lt"
+        self.db.commit()
+        ends = livetv_router._guide_ends_at(self.db, self.pid)
+        self.assertLess(ends, self.start + timedelta(days=1))
+
+    def test_a_backup_leaves_extra_picks_out_and_a_restore_keeps_this_installs(self):
+        from services import backup
+        sid = self._add_source()
+        self.ch["3"].epg_id_override = f"guide{sid}:Go3.Sport1.lt"
+        self.db.commit()
+        data = backup.export(self.db)
+        rows = [c for p in data["providers"] for c in p.get("live_channels", [])]
+        self.assertIn("LT: 3 SPORT HD", [c["name"] for c in rows])
+        self.assertFalse(any("guide" in (c.get("epg_id_override") or "") for c in rows), rows)
 
     def test_installs_without_extra_guides_are_unchanged(self):
         self.assertTrue(self._provider_sync())

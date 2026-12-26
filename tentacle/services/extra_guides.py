@@ -79,10 +79,9 @@ def _prefix_filter(source_id: int):
 # ── Sources ─────────────────────────────────────────────────────────────────
 
 def _name_for(url: str) -> str:
-    p = urlparse(url)
-    host = (p.hostname or "").removeprefix("www.")
-    tail = [x for x in (p.path or "").split("/") if x]
-    return f"{host} ({tail[-1]})" if host and tail else (host or url[:60])
+    """The host alone: a path or query can hold a key, and the name goes into
+    the activity feed, the logs and the dashboard."""
+    return (urlparse(url).hostname or "").removeprefix("www.") or "TV guide"
 
 
 def _check_url(url: str) -> str:
@@ -101,7 +100,9 @@ def add(db: Session, url: str) -> GuideSource:
     url = _check_url(url)
     if db.query(GuideSource).filter(GuideSource.url == url).first():
         raise GuideSourceError("That TV guide is already added")
-    src = GuideSource(name=_name_for(url), url=url, failures=0)
+    name = _name_for(url)
+    same = db.query(GuideSource).filter(GuideSource.name.like(name + "%")).count()
+    src = GuideSource(name=f"{name} ({same + 1})" if same else name, url=url, failures=0)
     db.add(src)
     db.commit()
     log_activity(db, "guide_source_added", f"Extra TV guide added: {src.name}")
@@ -255,7 +256,8 @@ def sync(source_id: int, fresh: bool = True) -> bool:
             try:
                 programs = stream_parse_xmltv(src.url, channel_ids=explicit, user_agent=USER_AGENT,
                                               timeout=300, force_download=fresh,
-                                              resolve_channels=_resolve, title_lang=lang)
+                                              resolve_channels=_resolve, title_lang=lang,
+                                              log_name=f"extra TV guide {src.id}")
             except Exception as e:
                 return _fail(db, src, _error_text(e))
             if not listed:
@@ -273,13 +275,12 @@ def sync(source_id: int, fresh: bool = True) -> bool:
                 if g in in_feed:
                     matches[r.id] = g
             keep = explicit | set(matches.values())
-            # What the household uses it for: picks, the matches it already
-            # fills, and new ones. A read with no programmes for any of them
-            # is a broken feed, not the end of its listings.
+            # What the household uses it for: picks and the matches it
+            # already fills. A read with no programmes for any of them is a
+            # broken feed, not the end of its listings. (A new match whose
+            # channel has no programmes in it is just not a match.)
             used = explicit | {feed_id_of(r.epg_name_match) for r in candidates
                                if source_of(r.epg_name_match) == source_id}
-            used |= {v.get("guide_id") for v in resolved.values()
-                     if v.get("method") in ("tvg-id", "name") and v.get("guide_id")}
             programs = [p for p in programs if p["channel_id"] in keep]
             if used and not programs:
                 return _fail(db, src, "it has no programmes for your channels")
@@ -303,10 +304,28 @@ def sync(source_id: int, fresh: bool = True) -> bool:
                 db.add_all(batch)
                 db.flush()
 
-            for r in candidates:
-                if r.id in matches:
-                    r.epg_name_match = guide_id(source_id, matches[r.id])
-                elif source_of(r.epg_name_match) == source_id:
+            # The download took a while: a provider's guide sync may have
+            # matched a channel or stored its programmes meanwhile. A row
+            # that changed since it was read is left as it is now, and a
+            # channel whose provider guide now has programmes keeps that.
+            snapshot = {r.id: (r.epg_name_match, r.epg_id_override) for r in rows}
+            current = {cid: (m, o) for cid, m, o in db.query(
+                LiveChannel.id, LiveChannel.epg_name_match, LiveChannel.epg_id_override)}
+            now_with = {g for g in _ids_with_programmes(db, datetime.utcnow()) if source_of(g) != source_id}
+            cand_ids = {r.id for r in candidates}
+            for r in rows:
+                if current.get(r.id) != snapshot[r.id]:
+                    continue
+                if r.id in cand_ids and r.id in matches:
+                    own = ((r.epg_channel_id or "").strip() if source_of(r.epg_name_match) is not None
+                           else r.guide_epg_id)
+                    if not (own and own in now_with):
+                        r.epg_name_match = guide_id(source_id, matches[r.id])
+                        continue
+                if source_of(r.epg_name_match) == source_id:
+                    # Not filled by this guide any more (the provider has it,
+                    # the admin picked something, the feed dropped it): a
+                    # match left behind would point at listings not stored.
                     r.epg_name_match = None
 
             src.last_ok_at = datetime.utcnow()
@@ -344,7 +363,7 @@ def sync_due(db: Session) -> bool:
         try:
             synced = sync(sid) or synced
         except Exception as e:
-            logger.error(f"[Guide] Extra TV guide {sid} failed: {e}")
+            logger.error(f"[Guide] Extra TV guide {sid} failed: {type(e).__name__}")
     return synced
 
 
@@ -361,7 +380,7 @@ def sync_in_background(source_id: int, fresh: bool = True) -> None:
                 finally:
                     db.close()
         except Exception as e:
-            logger.error(f"[Guide] Extra TV guide {source_id} failed: {e}")
+            logger.error(f"[Guide] Extra TV guide {source_id} failed: {type(e).__name__}")
     threading.Thread(target=_run, daemon=True, name=f"guide-source-{source_id}").start()
 
 

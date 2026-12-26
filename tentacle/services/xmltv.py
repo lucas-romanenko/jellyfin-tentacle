@@ -287,6 +287,7 @@ def stream_parse_xmltv(
     force_download: bool = False,
     resolve_channels: callable = None,
     title_lang: Optional[str] = None,
+    log_name: Optional[str] = None,
 ) -> list[dict]:
     """
     Download XMLTV (cached to disk for 8h), then stream-parse for matching channels.
@@ -298,6 +299,8 @@ def stream_parse_xmltv(
 
     `title_lang` (an extra guide, #960): take each programme's title in this
     language when it has several, and keep the others as "other_titles".
+    `log_name`: what the log calls the feed instead of its address (an extra
+    guide's address can carry a key in its path).
     """
     import os, time
 
@@ -313,7 +316,7 @@ def stream_parse_xmltv(
             on_progress(30, f"Using cached XMLTV ({cache_size_mb:.1f}MB, {cache_age_min}min old)")
     else:
         # Download to disk with progress
-        logger.info(f"[XMLTV] Downloading XMLTV from {url[:80]}...")
+        logger.info(f"[XMLTV] Downloading XMLTV from {log_name or url[:80]}...")
         if on_progress:
             on_progress(5, "Downloading XMLTV from provider...")
 

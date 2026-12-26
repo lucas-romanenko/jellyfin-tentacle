@@ -5203,10 +5203,13 @@ def _guide_ends_at(db: Session, provider_id: int):
     the latest: on a live install one channel's schedule ran six weeks ahead
     while the rest ended the next morning, and the latest would never have
     come within GUIDE_TOP_UP_BELOW."""
+    from services.extra_guides import is_extra
     gid = _guide_id_expr()
+    # The provider's own guide: an extra TV guide's ids (#960) end when that
+    # guide's do, and say nothing about this provider's.
     ids = sorted({row[0] for row in db.query(gid).filter(
         LiveChannel.provider_id == provider_id, LiveChannel.enabled == True,  # noqa: E712
-        gid.isnot(None)).distinct()})
+        gid.isnot(None)).distinct() if not is_extra(row[0])})
     ends = []
     for chunk in _chunked(ids):
         ends += [last for _, last in db.query(EPGProgram.channel_id, func.max(EPGProgram.stop)).filter(
@@ -5377,12 +5380,12 @@ def run_guide_top_up() -> None:
         # Extra TV guides (#960): their own addresses, never the provider's,
         # read every few hours on the same check.
         try:
-            if not _recording_starts_soon(db):
+            if not recording_protected(db) and not _recording_starts_soon(db):
                 from services import extra_guides
                 if extra_guides.sync_due(db):
                     synced = True
         except Exception as e:   # never in the way of the provider's guide
-            logger.error(f"[LiveTV] Extra TV guides not read: {e}")
+            logger.error(f"[LiveTV] Extra TV guides not read: {type(e).__name__}")
         if synced:
             refresh_jellyfin_guide_after_sync(db)
     except Exception as e:
@@ -5523,9 +5526,8 @@ def update_channel(channel_id: int, update: ChannelUpdate, db: Session = Depends
         new_src = source_of(override)
         if new_src is not None and db.get(GuideSource, new_src) is None:
             raise HTTPException(400, "That extra TV guide has been removed")
-        reread_guides = {x for x in (source_of((ch.epg_id_override or "").strip()), new_src) if x is not None}
-        if new_src is not None and source_of(ch.epg_name_match) not in (None, new_src):
-            reread_guides.add(source_of(ch.epg_name_match))
+        reread_guides = {x for x in (source_of((ch.epg_id_override or "").strip()), new_src,
+                                     source_of(ch.epg_name_match)) if x is not None}
         ch.epg_id_override = override or None
 
     ch.updated_at = datetime.utcnow()
@@ -5733,12 +5735,16 @@ def refresh_jellyfin_guide(db: Session = Depends(get_db)):
         .all()
     )
     for (pid,) in providers_with_channels:
+        # An extra TV guide's ids (#960) are filled by that guide, never by
+        # this provider's sync.
+        from services.extra_guides import is_extra
         enabled_epg_ids = {
             ch.guide_epg_id
             for ch in db.query(LiveChannel).filter(
                 LiveChannel.provider_id == pid,
                 LiveChannel.enabled == True,
             ).all()
+            if not is_extra(ch.guide_epg_id)
         } - {None}
         if not enabled_epg_ids:
             continue
