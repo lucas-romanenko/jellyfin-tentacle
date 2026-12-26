@@ -208,24 +208,26 @@ class Matcher:
         self.pos = defaultdict(list)
         for i, v in enumerate(self.a):
             self.pos[v].append(i)
+        self.mine = {v: p for v, p in self.pos.items() if len(p) <= MAX_PER_SOURCE}
         self.runs = []
         self.add(me, self.a, placed=True)
 
-    def add(self, partner, points, placed: bool = True) -> list:
+    def add(self, partner, points, placed: bool = True, cap: int = MAX_PER_SOURCE) -> list:
         """Repeats of this recording in `points`: [(start s, end s, partner, partner start s or None)].
-        `placed`: the points are a recording's (a position means something); kept pieces aren't."""
+        `placed`: the points are a recording's (a position means something); kept pieces aren't.
+        `cap`: how often a point may occur in `points` (kept pieces hold the same ad many times)."""
         a, b = self.a, points
         same = partner == self.me
         min_sep = int(MIN_SEP_S / POINT_S)
         min_len = int(REPEAT_MIN_S / POINT_S)
-        mine = {v: p for v, p in self.pos.items() if len(p) <= MAX_PER_SOURCE}
+        mine = self.mine
         theirs = defaultdict(list)
         for j, v in enumerate(b):
             if v in mine:
                 theirs[v].append(j)
         votes = defaultdict(list)
         for v, js in theirs.items():
-            if len(js) > MAX_PER_SOURCE:
+            if len(js) > cap:
                 continue
             for i in mine[v]:
                 for j in js:
@@ -297,10 +299,11 @@ def logo_mask(samples: list) -> Optional[bytes]:
     if not samples:
         return None
     from PIL import Image, ImageChops
-    acc = Image.new("I", (W, H), 0)
+    samples = samples[:LOGO_SAMPLES]               # counts stay below 256: an "L" picture holds them
+    acc = Image.new("L", (W, H), 0)
     for raw in samples:
-        acc = ImageChops.add(acc, Image.frombytes("1", (W, H), raw).convert("I"))
-    need = LOGO_SHARE * 255 * len(samples)
+        acc = ImageChops.add(acc, Image.frombytes("1", (W, H), raw).convert("L").point(lambda v: 1 if v else 0))
+    need = LOGO_SHARE * len(samples)
     mask = acc.point(lambda v: 255 if v >= need else 0).convert("L")
     border = Image.new("L", (W, H), 0)
     border.paste(255, (LOGO_BORDER, LOGO_BORDER, W - LOGO_BORDER, H - LOGO_BORDER))

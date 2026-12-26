@@ -219,6 +219,8 @@ def run_scheduled() -> None:
         summary = run_pass(db)
         if any(v for k, v in summary.items() if k != "waiting"):
             logger.info(f"[Recording check] pass: {summary}")
+            from services import ad_breaks
+            ad_breaks.wake()                       # a checked recording: its ad breaks are looked for
     except Exception as e:
         db.rollback()
         logger.warning(f"[Recording check] pass failed: {e}")
