@@ -354,8 +354,10 @@ class Routes(unittest.TestCase):
 
         async def go():
             resp = await R.replay_ts(opened["id"], at=start + 1805, db=self.db)
-            leases = [l for l in LT._stream_slots.leases.values() if l.owner == f"catchup:{opened['id']}"]
+            leases = list(LT._stream_slots.leases.values())
             self.assertEqual([l.kind for l in leases], ["vod"])
+            self.assertTrue(leases[0].owner.startswith("catchup:7:"))
+            self.assertNotIn(opened["id"], leases[0].owner)
             n = await self._read_all(resp, limit=188 * 64 * 3)
             self.assertGreater(n, 0)
             await resp._read.close()

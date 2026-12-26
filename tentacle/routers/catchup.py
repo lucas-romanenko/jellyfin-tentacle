@@ -307,6 +307,13 @@ class _Read:
         self.lease = None
 
 
+def _owner(rid: str, channel_id: int) -> str:
+    """The lease's name (logged, shown on the dashboard): never the replay id,
+    which is what lets a player open the replay."""
+    import hashlib
+    return f"catchup:{channel_id}:{hashlib.sha256(rid.encode()).hexdigest()[:8]}"
+
+
 async def _start_read(rid: str, at: Optional[int], db: Session) -> _Read:
     from routers import livetv as LT
     r = _replay(rid)
@@ -339,7 +346,7 @@ async def _start_read(rid: str, at: Optional[int], db: Session) -> _Read:
     LT._stream_slots.set_protect(LT._protect_recordings(db))
     try:
         read.lease = await LT._stream_slots.acquire_lease(
-            limit, LT._SLOT_WAIT_SECONDS, "vod", f"catchup:{rid}", provider_id=provider.id,
+            limit, LT._SLOT_WAIT_SECONDS, "vod", _owner(rid, ch.id), provider_id=provider.id,
             provider_limit=provider_limit, account=LT._account_key(provider))
     except LT.RecordingProtected:
         read.done.set()
