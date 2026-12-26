@@ -6166,7 +6166,12 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
         return _SubscriberResponse(shared, q, viewer=lease.kind == "live")
     except _PlaceholderRefusal:
         _open_failed()
-        slate = await _nothing_on_response(channel_id, _placeholder_lines(ch)) if lease.kind == "live" else None
+        # Asked afresh whether it's a recording, as below: a timer made by
+        # "Record now" a moment ago isn't in the cached answer, and Jellyfin
+        # would keep the picture as the recording and never try again.
+        if lease.kind != "live" or channel_id in await _recording_channel_ids(db, force=True, fresh_after=open_began):
+            raise
+        slate = await _nothing_on_response(channel_id, _placeholder_lines(ch))
         if slate is None:
             raise
         return slate
@@ -6587,6 +6592,8 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
                             reason = str(e)
                             backoff_cap = _REFUSAL_BACKOFF_CAP
                             await _note_placeholder(channel_id, e.segment)
+                            if sent_bytes == 0 and nothing_on is not None and refresh_recordings is not None:
+                                await refresh_recordings()      # "Record now" a moment ago: a recording
                             if (sent_bytes == 0 and nothing_on is not None
                                     and not (is_recording is not None and is_recording())):
                                 from services import livetv_slate
