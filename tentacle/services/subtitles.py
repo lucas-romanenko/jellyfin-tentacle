@@ -25,8 +25,11 @@ What happens instead:
 - Each language is written beside the title as `<name>.<lang>[.sdh|.forced].srt`,
   where every Jellyfin app finds it, and Jellyfin is asked to look again.
   The plugin then shows only those (and only the person's languages).
-- A language the file doesn't have is fetched from a subtitle site through
-  Jellyfin (services/subtitle_fetch.py) and lined up with the sound.
+- A language the file doesn't have is fetched from OpenSubtitles.com
+  (services/subtitle_fetch.py) and lined up with the sound, only for the
+  person watching, with subtitles on, in their languages (`wanted`): never
+  for the season ahead, a new download or the whole household, since the
+  site allows a home 5 downloads a day.
 
 The same pass keeps the film's speech pattern (where people talk,
 services/subtitle_sync.py), so lining up a fetched subtitle, now or after a
@@ -95,7 +98,7 @@ def jellyfin_items(db, ids: list) -> list:
     if not url or not key or not ids:
         return []
     r = requests.get(f"{url}/Items", params={
-        "Ids": ",".join(ids), "Fields": "Path,MediaSources,MediaStreams,ParentId,SeasonId,SeriesId",
+        "Ids": ",".join(ids), "Fields": "Path,MediaSources,MediaStreams,ParentId,SeasonId,SeriesId,ProviderIds",
         "EnableImages": "false", "EnableUserData": "false"}, headers=jf_headers(key), timeout=20)
     r.raise_for_status()
     return r.json().get("Items") or []
@@ -329,18 +332,30 @@ def readable(item: dict) -> bool:
     return item.get("Status") != "InProgress"
 
 
-def queue(db, item_id: str, priority: int, name: str = "", force: bool = False) -> SubtitleJob:
+def _codes(text: Optional[str]) -> list:
+    return [c for c in (text or "").split(",") if c]
+
+
+def queue(db, item_id: str, priority: int, name: str = "", force: bool = False,
+          wanted: Optional[list] = None) -> SubtitleJob:
     """Put a title in line (or move it up). A title already done for the
-    household's languages isn't read again unless `force`."""
+    household's languages isn't read again unless `force`, or someone
+    watching it wants a language (`wanted`) the subtitle site wasn't asked
+    for yet."""
     item_id = item_id.replace("-", "").lower()
     job = db.query(SubtitleJob).filter(SubtitleJob.jellyfin_item_id == item_id).first()
     langs = watch_prefs.household_languages(db)
     if job is None:
-        job = SubtitleJob(jellyfin_item_id=item_id, name=name or None, priority=priority, state="queued")
+        job = SubtitleJob(jellyfin_item_id=item_id, name=name or None, priority=priority, state="queued",
+                          wanted=",".join(wanted or []) or None)
         db.add(job)
     else:
-        covered = set((job.languages or "").split(",")) >= set(langs)
-        if job.state == "done" and covered and not force:
+        if wanted:
+            job.wanted = ",".join(dict.fromkeys(_codes(job.wanted) + list(wanted)))
+        covered = set(_codes(job.languages)) >= set(langs)
+        new_want = set(wanted or []) - set(_codes(job.fetched))
+        if job.state == "done" and covered and not new_want and not force:
+            db.commit()
             return job
         if job.state in ("done", "failed") or force:
             if job.state != "running":
@@ -367,10 +382,32 @@ def _episode_name(item: dict) -> str:
     return f"{item.get('Name') or ''}" + (f" ({item['ProductionYear']})" if item.get("ProductionYear") else "")
 
 
-def on_play(db, item_id: str) -> int:
+def wanted_languages(db, user, item: dict) -> list:
+    """The languages worth fetching from the subtitle site for this person
+    watching this title: theirs, when they watch with subtitles on (for
+    "only when the sound isn't in my language", when the title's sound
+    isn't in one of them). None with subtitles off: nothing is spent on a
+    title nobody reads subtitles for."""
+    if user is None:
+        return []
+    prefs = watch_prefs.for_person(db, user)
+    langs = list(prefs["subtitle_languages"])
+    if prefs["subtitle_mode"] == "always":
+        return langs
+    if prefs["subtitle_mode"] == "foreign":
+        audio = [s for s in (item.get("MediaStreams") or []) if s.get("Type") == "Audio"]
+        main = next((s for s in audio if s.get("IsDefault")), audio[0] if audio else None)
+        sound = watch_prefs.normalize((main or {}).get("Language"))
+        return [] if sound and sound in langs else langs
+    return []
+
+
+def on_play(db, item_id: str, user=None) -> int:
     """Someone started a title: it first, then the next episodes of its
     season (subtitles); and its season's intros and credits
-    (services/segments.py). Returns how many titles were queued."""
+    (services/segments.py). Only the title they play gets their languages
+    fetched from the subtitle site (`wanted_languages`); the season ahead is
+    read out of the file only. Returns how many titles were queued."""
     import requests
     items = jellyfin_items(db, [item_id])
     if not items:
@@ -378,7 +415,7 @@ def on_play(db, item_id: str) -> int:
     item = items[0]
     if not readable(item):
         return 0
-    queue(db, item["Id"], WATCHING, _episode_name(item))
+    queue(db, item["Id"], WATCHING, _episode_name(item), wanted=wanted_languages(db, user, item))
     n = 1
     if item.get("Type") == "Episode" and item.get("SeasonId"):
         url, key = _jellyfin(db)
@@ -463,9 +500,12 @@ async def _do(db, job: SubtitleJob) -> str:
     streams, fmt = await probe(source, background)
     picks = choose(streams, langs, have)
     covered = {k[0] for k in have} | {key[0] for _, key in picks}
-    missing = [l for l in langs if l not in covered]
+    # Fetched from the site: only what someone watching wants. The speech
+    # pattern is kept whenever a household language is missing (the same
+    # read), so a later fetch for the next episode needs no second read.
+    missing = [l for l in _codes(job.wanted) if l not in covered and l not in _codes(job.fetched)]
     speech = subtitle_sync.speech_path(job.jellyfin_item_id)
-    need_speech = bool(missing) and not speech.exists()
+    need_speech = any(l not in covered for l in langs) and not speech.exists()
     wrote = []
     job.method = "stream" if background else "file"
     if picks or need_speech:
@@ -501,10 +541,16 @@ async def _do(db, job: SubtitleJob) -> str:
             except OSError:
                 pass
     fetched = []
+    # Done with: what was asked for at the site, and what the file or a
+    # file beside it already has (a replay then doesn't queue it again).
+    asked = _codes(job.fetched) + [l for l in _codes(job.wanted) if l in covered]
     for lang in missing:
         got = await subtitle_fetch.fetch(db, item, media, lang)
         if got:
             fetched.append(got)
+        if got or not subtitle_fetch.resting():
+            asked.append(lang)      # asked; a day's allowance used up asks again on the next play
+    job.fetched = ",".join(dict.fromkeys(asked)) or None
     job.languages = ",".join(langs)
     db.commit()
     if wrote or fetched:

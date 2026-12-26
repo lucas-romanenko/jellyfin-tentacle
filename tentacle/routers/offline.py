@@ -102,7 +102,7 @@ def subtitles(item_id: str, db: Session = Depends(get_db), user: TentacleUser = 
                     continue
                 tracks.append({"language": code, "label": watch_prefs.name(code) + (" SDH" if hi else "")
                                + (" (forced)" if forced else ""), "vtt": S.srt_to_vtt(text)})
-    job = S.queue(db, item_id, S.WATCHING) if items else None
+    job = S.queue(db, item_id, S.WATCHING, wanted=S.wanted_languages(db, user, items[0])) if items else None
     from services import segments
     return {"tracks": tracks, "ready": job is None or job.state == "done", "mode": prefs["subtitle_mode"],
             # Skip intro / Skip credits go with it too, with the person's choice for each.
