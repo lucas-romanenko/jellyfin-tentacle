@@ -85,6 +85,60 @@ class ByTitle(unittest.TestCase):
         self.assertNotIn("listing", jf.asked)
 
 
+class ListedButNotRead(unittest.TestCase):
+    """A scan lists a new title at once and reads it, its TMDB id first of all,
+    when its turn comes: minutes later on a large library."""
+
+    BARE = dict(SHOW, Name="My Show (2026)", ProviderIds={})
+
+    def wait(self, *items, title="My Show", **wanted):
+        jf, self.read = Jellyfin(list(items)), []
+
+        def refresh(item_id):
+            self.read.append(item_id)
+            jf.items = [dict(i, Name=title, ProviderIds={"Tmdb": "42"}) if i["Id"] == item_id else i for i in jf.items]
+            return True
+        jf.refresh_item_metadata = refresh
+        wanted = wanted or {"prefer_name": "My Show (2026)"}
+        with mock.patch.object(J.time, "sleep", lambda s: None):
+            return [(J.wait_for_title(jf, 15, 42, "Movie" if "file_name" in wanted else "Series",
+                                      title=title, **wanted) or {}).get("Id") for _ in range(2)]
+
+    def test_jellyfin_is_asked_to_read_it_and_the_next_look_finds_it(self):
+        self.assertEqual([None, "s1"], self.wait(VOD, self.BARE))
+        self.assertEqual(["s1"], self.read)
+
+    def test_a_stream_in_a_folder_of_the_same_name_does_not_hide_it(self):
+        stream = dict(SHOW, Id="s2", Path="/media/vod/My Show (2026)", ProviderIds={"Tmdb": "43"})
+        self.assertEqual([None, "s1"], self.wait(stream, self.BARE))
+        self.assertEqual(["s1"], self.read)
+
+    def test_a_film_by_its_file(self):
+        bare = dict(FILM, ProviderIds={})
+        other = dict(bare, Id="m2", Path="/media/movies/My Film/old.mkv")
+        self.assertEqual([None, "m1"], self.wait(other, bare, title="My Film", file_name="new.mkv"))
+        self.assertEqual(["m1"], self.read)
+
+    def test_it_goes_by_the_folders_name_until_it_is_read(self):
+        bare = dict(SHOW, Name="My Show - The Series", Path="/media/tv/My Show - The Series (2026)", ProviderIds={})
+        self.assertEqual([None, "s1"], self.wait(bare, title="My Show: The Series",
+                                                 prefer_name="My Show - The Series (2026)"))
+        self.assertEqual(["s1"], self.read)
+
+    def test_nothing_else_is_read(self):
+        """Not there; the stream's folder beside it; there with an id already."""
+        for items in ([], [dict(VOD, ProviderIds={})], [dict(SHOW, ProviderIds={"Tmdb": "43"})]):
+            self.assertEqual([None, None], self.wait(*items))
+            self.assertEqual([], self.read)
+
+    def test_no_answer_does_not_end_the_wait(self):
+        jf = Jellyfin([])
+        jf.read_new_item = mock.Mock(side_effect=J.requests.HTTPError("401"))
+        with mock.patch.object(J.time, "sleep", lambda s: None):
+            self.assertIsNone(J.wait_for_title(jf, 15, 42, "Series", title="My Show", prefer_name="x"))
+        jf.read_new_item.assert_called_once()
+
+
 class StillLooking(unittest.TestCase):
     """services.late_imports looks on while Jellyfin scans: the hour in which the listing gets no answer."""
 

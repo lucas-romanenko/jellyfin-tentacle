@@ -420,6 +420,9 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
     file_path = str(movie_file.get("path") or "").replace("\\", "/")
     arr_folder = file_path.rsplit("/", 1)[0] if "/" in file_path else movie_data.get("folderPath")
     logger.info(f"[Radarr webhook] {event_type} for '{title}' (tmdb:{tmdb_id})")
+    if event_type == "Download":
+        from routers.activity import download_arrived
+        download_arrived("radarr")
 
     if not tmdb_id:
         return {"status": "skipped", "reason": "no tmdbId"}
@@ -658,6 +661,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                 logger.warning(f"[Radarr webhook] Jellyfin update for '{title}' stopped: {e}")
                 jf_item = None
 
+            again = False
             # Add item directly to matching playlists — no need to wait for
             # Jellyfin tag indexing since we match by known tags from the DB.
             try:
@@ -667,6 +671,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                         db, jf_item["Id"], list(db_movie.tags or []), "movie", jf_item=jf_item
                     )
                     logger.info(f"[Radarr webhook] Added '{title}' to {result.get('added_to', 0)} playlist(s)")
+                    again = event_type == "Download" and result.get("again", False)
                 else:
                     # Item not in Jellyfin yet — skip playlist update.
                     # services.late_imports (or the nightly sync) adds it once
@@ -710,7 +715,7 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
                                               db_movie.poster_path, db_movie.jellyfin_item_id)
                 except Exception as e:
                     logger.warning(f"[Radarr webhook] Notification creation failed: {e}")
-            if late:    # after the message is stored: the next look may find it
+            if late or again:    # after the message is stored: the next look may find it
                 late_imports.wait_for("movie", tmdb_id, title)
             ready = bool(jf_item)
 

@@ -271,6 +271,73 @@ class SonarrDownload(unittest.TestCase):
         self.assertEqual(["real"], adds, "the download folder's item, not the VOD one")
 
 
+class StillToDo(base._Pass):
+    """The title is in Jellyfin, but not in every playlist: a playlist couldn't
+    be read (skipped until the nightly sync before), or the show has no
+    episodes there yet."""
+
+    def setUp(self):
+        super().setUp()
+        no_thread(self)
+        self.results, self.told, self.reads = [], [], []
+        for p in (mock.patch("services.smartlists.add_item_to_matching_playlists",
+                             lambda *a, **k: self.results.pop(0)),
+                  mock.patch.object(mdb, "notify_requesters", lambda *a, **k: self.told.append(a[4])),
+                  mock.patch.object(FakeJellyfin, "set_item_owned_tags", lambda *a, **k: "written", create=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def look(self):
+        FakeJellyfin.listings, FakeJellyfin._listed = [[NEW]], 0
+        return late_imports.look_once()
+
+    def test_an_unread_playlist_is_done_at_the_next_look(self):
+        FakeJellyfin.listings = [[NEW]]
+        self.results = [{"added_to": 1, "again": True}, {"added_to": 0, "again": True}, {"added_to": 1}]
+        self.download(upgrade=False)
+        self.assertEqual([("movie", TMDB)], list(late_imports._waiting))
+        self.assertEqual([0, 1], [self.look(), self.look()])
+        self.assertEqual(({}, []), (late_imports._waiting, self.results))
+
+    def show(self, *results):
+        """A show's webhook with these playlist results; returns its session."""
+        self.results = list(results)
+        db = self.Session()
+        self.addCleanup(db.close)
+        db.add(mdb.Series(tmdb_id=7, title="Show", source="sonarr", tags=["Downloaded TV"],
+                          sonarr_path="/data/tv/Show", downloaded_at=datetime(2026, 12, 21)))
+        db.commit()
+        item = {"Id": "show", "Name": "Show", "Path": "/media/tv/Show", "ProviderIds": {"Tmdb": "7"}}
+
+        class Jellyfin(jfmod.JellyfinService):
+            def __init__(self, *a, **k):
+                self.user_id = "u"
+            search_by_tmdb_id = get_item_by_id = lambda self, *a, **k: dict(item)
+            set_item_tags = wait_for_images = lambda self, *a, **k: True
+            set_item_owned_tags = lambda self, *a, **k: "written"
+            refresh_item_metadata = lambda jf, item_id: self.reads.append(item_id) or True
+        for p in (mock.patch("services.jellyfin.JellyfinService", Jellyfin),
+                  mock.patch.object(sonarr, "emit_library_event", lambda *a, **k: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        sonarr._after_scan(db, 7, "Show", "Download")
+
+    def test_a_show_without_episodes_is_told_once_it_has_them(self):
+        none = {"added_to": 0, "no_episodes": True, "again": True}
+        self.show(none, none, {"added_to": 3})
+        self.assertEqual([], self.told, "nothing to play yet")
+        self.assertEqual(0, late_imports.look_once())
+        self.assertEqual((["show", "show"], []), (self.reads, self.told), "Jellyfin is asked to read it")
+        self.assertEqual(1, late_imports.look_once())
+        self.assertEqual(1, len(self.told))
+
+    def test_a_show_with_an_unread_playlist_is_told_at_once_and_once(self):
+        self.show({"added_to": 1, "again": True}, {"added_to": 1})
+        self.assertEqual(1, len(self.told))
+        self.assertEqual(1, late_imports.look_once())
+        self.assertEqual(1, len(self.told))
+
+
 class TheMessageOfAShow(unittest.TestCase):
     def test_a_second_episode_joins_the_message(self):
         db = mock.Mock()

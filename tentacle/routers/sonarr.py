@@ -211,6 +211,9 @@ def sonarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
         episodes = []
     episodes = [e for e in episodes if isinstance(e, dict)]
     logger.info(f"[Sonarr webhook] {event_type} for '{title}' (tmdb:{tmdb_id})")
+    if event_type == "Download":
+        from routers.activity import download_arrived
+        download_arrived("sonarr")
 
     # EpisodeFileDelete with upgrade reason — file is being replaced, ignore
     if event_type == "EpisodeFileDelete":
@@ -447,6 +450,7 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                 late = event_type == "Download"
 
         # Add item directly to matching playlists — no Jellyfin tag query needed
+        again = False
         try:
             if jf_item:
                 from services.smartlists import add_item_to_matching_playlists
@@ -454,6 +458,9 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                     db, jf_item["Id"], list(db_series.tags or []), "series", jf_item=jf_item
                 )
                 logger.info(f"[Sonarr webhook] Added '{title}' to {result.get('added_to', 0)} playlist(s)")
+                again = event_type == "Download" and result.get("again", False)
+                if result.get("no_episodes"):   # nothing to play yet: the message waits too
+                    late = event_type == "Download"
             else:
                 logger.info(f"[Sonarr webhook] Skipping playlist update for '{title}' (not in Jellyfin yet)")
 
@@ -496,7 +503,7 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                                       db_series.poster_path, db_series.jellyfin_item_id)
             except Exception as e:
                 logger.warning(f"[Sonarr webhook] Notification creation failed: {e}")
-        if late:    # after the message is stored: the next look may find it
+        if late or again:    # after the message is stored: the next look may find it
             late_imports.wait_for("series", tmdb_id, title)
         ready = bool(jf_item)
 
