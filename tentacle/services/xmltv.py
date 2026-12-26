@@ -166,7 +166,8 @@ def _pick_lang(els: list, lang: str):
     """(the element in `lang`, else the first; the others' texts)."""
     if not els:
         return None, []
-    chosen = next((e for e in els if _lang_of(e) == lang), els[0]) if lang else els[0]
+    with_text = [e for e in els if (e.text or "").strip()] or els
+    chosen = next((e for e in with_text if _lang_of(e) == lang), with_text[0]) if lang else els[0]
     others = [t for t in dict.fromkeys((e.text or "").strip() for e in els if e is not chosen) if t]
     return chosen, others
 
@@ -288,6 +289,7 @@ def stream_parse_xmltv(
     resolve_channels: callable = None,
     title_lang: Optional[str] = None,
     log_name: Optional[str] = None,
+    cache_path: Optional[str] = None,
 ) -> list[dict]:
     """
     Download XMLTV (cached to disk for 8h), then stream-parse for matching channels.
@@ -301,11 +303,16 @@ def stream_parse_xmltv(
     language when it has several, and keep the others as "other_titles".
     `log_name`: what the log calls the feed instead of its address (an extra
     guide's address can carry a key in its path).
+    `cache_path`: where the download is kept instead of the shared cache
+    (an extra guide keeps its own, outside the provider feeds' icons).
     """
     import os, time
 
     logger.info(f"[XMLTV] Looking for channel IDs: {channel_ids}")
-    cache_path = _get_cache_path(url)
+    if cache_path is None:
+        cache_path = _get_cache_path(url)
+    else:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
 
     # Use cached file if fresh
     if not force_download and _is_cache_fresh(cache_path):

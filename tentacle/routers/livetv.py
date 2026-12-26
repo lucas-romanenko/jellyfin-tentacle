@@ -5526,8 +5526,9 @@ def update_channel(channel_id: int, update: ChannelUpdate, db: Session = Depends
         new_src = source_of(override)
         if new_src is not None and db.get(GuideSource, new_src) is None:
             raise HTTPException(400, "That extra TV guide has been removed")
-        reread_guides = {x for x in (source_of((ch.epg_id_override or "").strip()), new_src,
-                                     source_of(ch.epg_name_match)) if x is not None}
+        if override != (ch.epg_id_override or "").strip():
+            reread_guides = {x for x in (source_of((ch.epg_id_override or "").strip()), new_src,
+                                         source_of(ch.epg_name_match)) if x is not None}
         ch.epg_id_override = override or None
 
     ch.updated_at = datetime.utcnow()

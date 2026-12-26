@@ -90,9 +90,19 @@ class ExtraGuides(unittest.TestCase):
         with open(xmltv._get_cache_path(url), "w", encoding="utf-8") as f:
             f.write(feed)
 
+    def _write_feed(self, feed):
+        """The extra guide's download: in its own cache once it is added."""
+        self.extra_feed = feed
+        if getattr(self, "sid", None):
+            path = X.cache_path(self.sid)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".new", "w", encoding="utf-8") as f:
+                f.write(feed)
+            os.replace(path + ".new", path)    # as a download lands: a new file, never in place
+
     def _write_extra(self, more=""):
         s = self.start
-        self._write(EXTRA_URL,
+        self._write_feed(
                     '<tv><channel id="AMC.lt"><display-name>AMC</display-name></channel>'
                     '<channel id="btv.lt"><display-name>BTV</display-name></channel>'
                     '<channel id="Go3.Sport1.lt"><display-name>Go3 Sport 1</display-name></channel>'
@@ -110,6 +120,8 @@ class ExtraGuides(unittest.TestCase):
 
     def _add_source(self):
         src = X.add(self.db, EXTRA_URL)
+        self.sid = src.id
+        self._write_feed(self.extra_feed)
         return src.id
 
     def _client(self):
@@ -233,9 +245,44 @@ class ExtraGuides(unittest.TestCase):
         self.assertTrue(self._provider_sync())
         sid = self._add_source()
         self.assertTrue(X.sync(sid, fresh=False))
-        self._write(EXTRA_URL, '<tv><channel id="btv.lt"><display-name>BTV</display-name></channel></tv>')
+        self._write_feed('<tv><channel id="btv.lt"><display-name>BTV</display-name></channel></tv>')
         self.assertFalse(X.sync(sid, fresh=False))
         self.assertEqual(1, self.db.query(mdb.EPGProgram).filter_by(channel_id=f"guide{sid}:btv.lt").count())
+        # the bad file doesn't stay: the picker still lists the guide's channels
+        self.assertIn("Go3 Sport 1", [c["names"][0] for c in X.feed_channels(self.db.get(mdb.GuideSource, sid))])
+        self.assertIn("Go3.Sport1.lt", open(X.cache_path(sid), encoding="utf-8").read())
+
+    def test_a_pick_with_nothing_on_yet_isnt_a_broken_guide(self):
+        self.assertTrue(self._provider_sync())
+        sid = self._add_source()
+        self._write_extra('<channel id="empty.lt"><display-name>Empty</display-name></channel>')
+        self.ch["3"].epg_id_override = f"guide{sid}:empty.lt"
+        self.db.commit()
+        self.assertTrue(X.sync(sid, fresh=False))
+        self.db.expire_all()
+        self.assertEqual(0, self.db.get(mdb.GuideSource, sid).failures)
+
+    def test_a_save_that_fails_is_a_failure_with_its_back_off(self):
+        self.assertTrue(self._provider_sync())
+        sid = self._add_source()
+        with mock.patch.object(X, "_store", side_effect=RuntimeError("database is locked")):
+            self.assertFalse(X.sync(sid, fresh=False))
+        self.db.expire_all()
+        src = self.db.get(mdb.GuideSource, sid)
+        self.assertEqual(1, src.failures)
+        self.assertFalse(X.due(src, datetime.utcnow()))
+
+    def test_a_removed_guides_read_writes_nothing_and_ids_are_not_reused(self):
+        sid = self._add_source()
+        X.remove(self.db, sid)
+        self.assertFalse(os.path.exists(X.cache_path(sid)))
+        self.assertGreater(X.add(self.db, "http://192.0.2.30/other.xml").id, sid)
+
+    def test_the_extra_title_in_the_households_language_must_have_text(self):
+        import xml.etree.ElementTree as ET
+        el = ET.fromstring('<programme start="20260101000000 +0000" stop="20260101010000 +0000" channel="a">'
+                           '<title lang="lt"></title><title lang="en">Evening News</title></programme>')
+        self.assertEqual("Evening News", xmltv._programme_dict(el, "a", "lt")["title"])
 
     def test_removing_it_takes_its_listings_and_picks_away(self):
         self.assertTrue(self._provider_sync())

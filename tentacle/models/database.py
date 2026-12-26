@@ -1623,6 +1623,10 @@ class GuideSource(Base):
     programmes = Column(Integer, nullable=True)
     filled = Column(Integer, nullable=True)
 
+    # Ids are never reused: "guide<id>:" names a guide's programmes, and a
+    # read of a removed guide must not land in a newer one.
+    __table_args__ = {"sqlite_autoincrement": True}
+
 
 def log_activity(db, event: str, message: str, detail: dict = None):
     """Write an activity log entry.
