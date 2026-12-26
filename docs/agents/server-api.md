@@ -200,6 +200,12 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/live/people` | admin | my_livetv.py:live_people |
 | GET | `/api/live/playlist.m3u` | none | livetv.py:live_playlist_m3u |
 | POST | `/api/live/refresh-guide` | admin | livetv.py:refresh_jellyfin_guide |
+| GET | `/api/live/guide-sources` | admin | livetv.py:guide_sources |
+| POST | `/api/live/guide-sources` | admin | livetv.py:add_guide_source |
+| POST | `/api/live/guide-sources/{source_id}/sync` | admin | livetv.py:sync_guide_source |
+| DELETE | `/api/live/guide-sources/{source_id}` | admin | livetv.py:delete_guide_source |
+| GET | `/api/live/guide-sources/channels` | admin | livetv.py:guide_source_channels |
+| GET | `/api/live/guide-sources/channel/{channel_id}` | admin | livetv.py:guide_source_for_channel |
 | POST | `/api/live/reserve` | admin or internal | livetv.py:live_reserve |
 | DELETE | `/api/live/reserve/{channel_id}` | admin or internal | livetv.py:live_unreserve |
 | POST | `/api/live/setup` | admin | my_livetv.py:live_setup_now |

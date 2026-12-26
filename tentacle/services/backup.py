@@ -46,6 +46,8 @@ from models.database import (
     YouTubeChannel, get_setting, set_setting,
 )
 
+from services.extra_guides import is_extra
+
 logger = logging.getLogger(__name__)
 
 FORMAT = "tentacle-setup"
@@ -159,7 +161,11 @@ def _export_provider(db: Session, p: Provider, parts: set, scrub: _Scrub) -> dic
         chans = []
         q = db.query(LiveChannel).filter(LiveChannel.provider_id == p.id).order_by(LiveChannel.id)
         for c in q.yield_per(1000):
-            custom = (c.custom_name or c.custom_logo_url or c.epg_id_override
+            # An extra TV guide's pick (#960) stays out: the guides themselves
+            # aren't in the file (their addresses can hold a key), and the
+            # pick names one by this install's id.
+            override = None if is_extra((c.epg_id_override or "").strip()) else c.epg_id_override
+            custom = (c.custom_name or c.custom_logo_url or override
                       or c.channel_number is not None or c.sort_order)
             # Switched on, switched off inside a group that is on, or the
             # admin's own name/number/logo/guide id: the rest is the provider's
@@ -172,8 +178,8 @@ def _export_provider(db: Session, p: Provider, parts: set, scrub: _Scrub) -> dic
                 row["number"] = c.channel_number
             if c.sort_order:
                 row["sort_order"] = c.sort_order
-            if c.epg_id_override:
-                row["epg_id_override"] = c.epg_id_override
+            if override:
+                row["epg_id_override"] = override
             logo = scrub.clean(c.custom_logo_url, f"the logo of channel {c.name} (its address has a login)")
             if logo:
                 row["custom_logo_url"] = logo
@@ -613,8 +619,11 @@ def _restore_live(db, data, choices, replace, apply) -> dict:
             if row is not None:
                 want = {"custom_name": row.get("custom_name") or None, "channel_number": row.get("number"),
                         "sort_order": row.get("sort_order") or 0,
-                        "epg_id_override": row.get("epg_id_override") or None,
+                        "epg_id_override": (None if is_extra((row.get("epg_id_override") or "").strip())
+                                            else row.get("epg_id_override") or None),
                         "custom_logo_url": row.get("custom_logo_url") or None}
+                if want["epg_id_override"] is None and is_extra((c.epg_id_override or "").strip()):
+                    del want["epg_id_override"]   # this install's own extra-guide pick stays
                 # merge: the file's own names, numbers and logos; one set
                 # here is cleared only when replacing
                 for k, v in want.items():

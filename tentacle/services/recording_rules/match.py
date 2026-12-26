@@ -93,9 +93,13 @@ class Listing:
     description: str = ""
     category: str = ""
     channel: str = ""          # the channel's name (event channels carry the league there)
+    # The title in the guide's other languages (an extra TV guide, #960),
+    # joined by U+001F: a rule's English team names find a local listing.
+    other_titles: str = ""
 
     def text(self, description: bool = True) -> str:
         parts = [strip_prefix(self.title), self.sub_title or ""]
+        parts += [strip_prefix(t) for t in (self.other_titles or "").split("\x1f") if t]
         if description:
             parts.append(self.description or "")
         return fold(" | ".join(parts))
@@ -192,7 +196,8 @@ def match_team(listing: Listing, league: dict, team: dict, foreign_names: Iterab
     of this one) that may contain this team's city or name."""
     full = listing.text()
     text = without(full, foreign_names)
-    raw = " ".join([listing.title or "", listing.sub_title or "", listing.description or ""])
+    raw = " ".join([listing.title or "", listing.sub_title or "", listing.description or "",
+                    (listing.other_titles or "").replace("\x1f", " ")])
     alone, weak = _team_names(team, league)
     strong = any_of(full, alone)
     venue = any_of(text, team.get("venue") or [])

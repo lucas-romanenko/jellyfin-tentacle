@@ -253,7 +253,7 @@ def channel_countries(ch: LiveChannel, home: list) -> list:
     ("tlc.ca"), the provider's name prefix ("CA EN:"), then the household's
     usual countries."""
     out = []
-    gid = ch.guide_epg_id or ""
+    gid = _own_gid(ch)
     if "." in gid:
         tail = gid.rsplit(".", 1)[1].upper()
         if len(tail) == 2 and tail.isalpha():
@@ -267,6 +267,14 @@ def channel_countries(ch: LiveChannel, home: list) -> list:
 
 
 # ── The guide's icons ───────────────────────────────────────────────────────
+
+def _own_gid(ch) -> str:
+    """The channel's guide id as feeds and the logo library name it: an extra
+    TV guide's "guide<id>:TSN1.ca" is "TSN1.ca" (#960)."""
+    from services.extra_guides import feed_id_of
+    gid = ch.guide_epg_id or ""
+    return feed_id_of(gid) or gid
+
 
 def guide_icons() -> dict:
     """{guide id lower: icon url} from the cached XMLTV feeds' <channel>s."""
@@ -493,10 +501,10 @@ def candidates(ch: LiveChannel, groups: set, by_key: dict, icons: dict, lib: dic
     for other in by_key.get(channel_name_key(ch.name), []):
         if other.id != ch.id and other.logo_url and _base_key(other.logo_url) not in groups:
             out.append(("same channel", other.logo_url))
-    gid = (ch.guide_epg_id or "").lower()
+    gid = _own_gid(ch).lower()
     if gid and icons.get(gid) and _base_key(icons[gid]) not in groups:
         out.append(("guide", icons[gid]))
-    found = library_match(lib, ch.guide_epg_id, [ch.name, ch.guide_name], channel_countries(ch, home))
+    found = library_match(lib, _own_gid(ch) or None, [ch.name, ch.guide_name], channel_countries(ch, home))
     if found:
         out.append(("library", found))
     if own and _base_key(own) in groups:
@@ -552,7 +560,7 @@ def _home_countries(channels: list, lib: dict) -> list:
     """The countries most of the household's channels are from (their guide
     ids), so a name the library has in several countries picks the usual one."""
     ids = lib.get("ids") or {}
-    count = Counter(ids[g][1] for g in ((c.guide_epg_id or "").lower() for c in channels) if g in ids)
+    count = Counter(ids[g][1] for g in (_own_gid(c).lower() for c in channels) if g in ids)
     return [cc for cc, _ in count.most_common(3)]
 
 
@@ -568,7 +576,7 @@ def run_pass(db, fetch: bool = True, budget: int = CHECKS_PER_PASS) -> dict:
         if c.logo_url:
             by_key[channel_name_key(c.name)].append(c)
     icons = guide_icons()
-    groups |= group_logos((c.name, icons.get((c.guide_epg_id or "").lower())) for c in every)
+    groups |= group_logos((c.name, icons.get(_own_gid(c).lower())) for c in every)
     lib = library(fetch=fetch)
     home = _home_countries(enabled, lib)
     states = {r.url: r for r in db.query(LiveLogo).all()}

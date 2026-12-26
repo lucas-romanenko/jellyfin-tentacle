@@ -1292,6 +1292,26 @@ guide at `/api/live/xmltv.xml`, streams through `/api/live/stream/{id}`
 (follows provider redirects with the provider's user agent, HLS → MPEG-TS).
 User docs: `docs/features/live-tv.md`.
 
+- **Extra TV guides** (#960; admin, `services/extra_guides.py`, table
+  `guide_sources`, routes `/api/live/guide-sources*`, dashboard Live TV →
+  More and the pool's Edit → TV listings): XMLTV addresses besides the
+  providers'. Programmes are stored in `epg_programs` under
+  `guide<source id>:<feed id>`, never a provider's id. A channel takes one by
+  the admin's pick (`epg_id_override` = such an id) or automatically, only
+  when its provider guide has no programmes (`resolve_guide_ids` over the
+  extra feed, stored in `epg_name_match`). The provider's guide sync never
+  deletes `guide*` ids, treats an extra override as no override, keeps an
+  extra `epg_name_match` until the provider has programmes for the channel,
+  and leaves extra-picked channels out of its coverage. Read by the guide
+  top-up check (every 6 h; failures back off 5/15/30/60 min) and right after
+  an add, Update, or a pick (from the disk copy); a failed read or a feed
+  with no programmes for what uses it keeps the last listings. Titles in
+  several languages: the household's (`artwork_language.content_language`)
+  is `title`, the rest `epg_programs.other_titles` (U+001F-joined), which
+  recording rules match (`match.Listing.other_titles`). The address is never
+  returned by the API (only a name made from its host) and is not in
+  backups.
+
 - **New from your provider** (admin; `services/provider_new.py`,
   `routers/provider_new.py`, dashboard `static/js/newgroups.js`, Sources →
   Live TV → New groups, plus a card on the VOD providers tab):

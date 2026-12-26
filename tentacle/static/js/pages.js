@@ -6447,6 +6447,94 @@ function loadLiveMore() {
   if (typeof recSpaceLoad === 'function') recSpaceLoad();
   checkerLoad();
   if (typeof recArtLoad === 'function') recArtLoad();
+  guideSrcLoad();
+}
+
+// Extra TV guides (#960): GET/POST /api/live/guide-sources, POST …/{id}/sync, DELETE …/{id}
+let _guideSrcPoll = null;
+function _guideSrcAgo(iso) {
+  const min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (min < 2) return 'just now';
+  if (min < 90) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 36 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+function _guideSrcLine(s) {
+  if (!s.last_ok_at && !s.error) return { text: 'Reading it…', bad: false };
+  const parts = [];
+  if (s.last_ok_at) {
+    const n = s.filled || 0;
+    parts.push(`${n} channel${n === 1 ? '' : 's'} take${n === 1 ? 's' : ''} listings from it`);
+    parts.push(`${(s.channels || 0).toLocaleString()} in it`);
+    parts.push(`read ${_guideSrcAgo(s.last_ok_at)}`);
+  }
+  if (s.error) parts.push(`last try failed: ${s.error}${s.last_ok_at ? ', its last listings are kept' : ''}`);
+  return { text: parts.join(' · '), bad: !!s.error || s.stale };
+}
+
+async function guideSrcLoad() {
+  const el = document.getElementById('guide-src-list');
+  if (!el) return;
+  let d;
+  try { d = await api('/api/live/guide-sources'); } catch (e) { return; }
+  const list = d.sources || [];
+  el.innerHTML = list.map(s => {
+    const line = _guideSrcLine(s);
+    return `<div class="guide-src">
+      <div class="guide-src-text"><div class="guide-src-name" title="${escapeAttr(s.name)}">${escapeAttr(s.name)}</div>
+        <div class="guide-src-sub${line.bad ? ' bad' : ''}">${escapeAttr(line.text)}</div></div>
+      <button class="btn btn-secondary btn-sm" onclick="guideSrcSync(${s.id}, this)">Update</button>
+      <button class="btn btn-secondary btn-sm" onclick="guideSrcRemove(${s.id}, this)">Remove</button>
+    </div>`;
+  }).join('');
+  clearTimeout(_guideSrcPoll);
+  const reading = list.some(s => (!s.last_ok_at && !s.error) || s.reading);
+  if (reading && document.getElementById('live-panel-more')?.classList.contains('active')) {
+    _guideSrcPoll = setTimeout(guideSrcLoad, 3000);
+  }
+}
+
+async function guideSrcAdd(btn) {
+  const input = document.getElementById('guide-src-url');
+  const url = (input?.value || '').trim();
+  if (!url) { toast('Paste the TV guide’s address first', 'warning'); return; }
+  btn.disabled = true;
+  try {
+    await api('/api/live/guide-sources', { method: 'POST', body: { url } });
+    input.value = '';
+    toast('Added. Tentacle reads it now; its listings show in the guide in a minute or two.', 'success');
+  } catch (e) {
+    if (!e.sessionExpired) toast(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+  guideSrcLoad();
+}
+
+async function guideSrcSync(id, btn) {
+  btn.disabled = true;
+  try {
+    await api(`/api/live/guide-sources/${id}/sync`, { method: 'POST' });
+    toast('Reading it again…', 'success', 2500);
+  } catch (e) {
+    if (!e.sessionExpired) toast(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+  setTimeout(guideSrcLoad, 1500);
+}
+
+async function guideSrcRemove(id, btn) {
+  if (!confirm('Remove this TV guide? Channels that take listings from it lose them (they go back to the provider’s guide, if it has any).')) return;
+  btn.disabled = true;
+  try {
+    await api(`/api/live/guide-sources/${id}`, { method: 'DELETE' });
+    toast('Removed', 'success', 2500);
+  } catch (e) {
+    if (!e.sessionExpired) toast(e.message, 'error');
+  }
+  guideSrcLoad();
 }
 
 // Channel checker (GET /api/live/checker/status, PUT /api/live/checker/enabled)
@@ -7665,6 +7753,7 @@ function renderHealthLog() {
     loadLiveTV, showLiveTab,
     liveSyncChannels, liveSyncEpg,
     loadLiveChannels, toggleLiveChannel, renameLiveChannel, setLiveChannelGuideId, toggleAllChannels, saveLiveChannels, searchLiveChannels, filterLiveChannels, filterLiveChannelsByEpg, liveChPage,
+    guideSrcLoad, guideSrcAdd, guideSrcSync, guideSrcRemove,
   ];
   for (const fn of fns) {
     if (typeof fn === 'function') window[fn.name] = fn;

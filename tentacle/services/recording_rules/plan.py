@@ -148,7 +148,8 @@ def padding(rule: Rule, airing) -> tuple:
 
 
 def _listing(a) -> M.Listing:
-    return M.Listing(a.title, a.sub_title, a.description, a.category, a.channel_raw)
+    return M.Listing(a.title, a.sub_title, a.description, a.category, a.channel_raw,
+                     getattr(a, "other_titles", "") or "")
 
 
 def _hit(rule: Rule, a):

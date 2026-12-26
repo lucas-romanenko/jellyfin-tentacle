@@ -1644,6 +1644,19 @@ button, a, .lib-card, .coverage-card, .user-card, .cat-row, .live-group-row, .li
 .pool-namelogo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .pool-namelogo .form-input { width: 280px; max-width: 100%; padding: 4px 8px; font-size: 12px; }
 .pool-logos { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.pool-listings { margin-bottom: 10px; }
+.pool-listings-now { margin-bottom: 6px; color: var(--text2); }
+.pool-listings-hits { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pool-listing { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg1); color: var(--text); font-size: 12px; cursor: pointer; max-width: 240px; text-align: left; }
+.pool-listing:hover, .pool-listing:focus-visible { border-color: var(--accent); }
+.pool-listing span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.pool-listing small { color: var(--text3); font-size: 11px; }
+.guide-src { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 12px; }
+.guide-src:first-child { border-top: 0; }
+.guide-src-text { flex: 1; min-width: 0; }
+.guide-src-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-src-sub { color: var(--text3); }
+.guide-src-sub.bad { color: var(--amber); }
 .pool-logo { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border2); border-radius: 2px; background: none; color: var(--text2); font-size: 11px; cursor: pointer; max-width: 260px; }
 .pool-logo.on { border-color: var(--accent); color: var(--text); }
 .pool-logo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3408,6 +3421,18 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                   <input class="form-input" id="pool-region" placeholder="e.g. CA: Toronto, Ontario, Buffalo" aria-label="Your region">
                   <button class="btn btn-secondary btn-sm" onclick="poolSaveRegion()">Save</button>
                   <span id="pool-region-note"></span>
+                </div>
+              </div>
+            </div>
+            <!-- Extra TV guides (#960; services/extra_guides, pages.js guideSrc*) -->
+            <div class="live-more-row" id="guide-src-row">
+              <div style="flex:1;min-width:0">
+                <div class="live-more-title">Extra TV guides</div>
+                <div class="live-more-hint">For channels your provider&rsquo;s guide leaves out: paste the address of another TV guide (XMLTV) you use. Channels with no listings take them from it by themselves when the names match; for the others, open the channel under <strong>Household channels</strong> &rarr; Edit &rarr; TV listings. The provider&rsquo;s guide always comes first. Recording rules see these listings too.</div>
+                <div id="guide-src-list" aria-live="polite"></div>
+                <div class="pool-region">
+                  <input class="form-input" id="guide-src-url" type="url" placeholder="https://… (an XMLTV file, .xml or .xml.gz)" aria-label="Extra TV guide address">
+                  <button class="btn btn-secondary btn-sm" onclick="guideSrcAdd(this)">Add</button>
                 </div>
               </div>
             </div>
@@ -5294,9 +5319,9 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="/static/js/app.js?v=52"></script>
 <script src="/static/js/sources.js?v=47"></script>
-<script src="/static/js/pages.js?v=58"></script>
+<script src="/static/js/pages.js?v=59"></script>
 <script src="/static/js/music.js?v=46"></script>
-<script src="/static/js/mychannels.js?v=51"></script>
+<script src="/static/js/mychannels.js?v=53"></script>
 <script src="/static/js/newgroups.js?v=45"></script>
 <script src="/static/js/family.js?v=50"></script>
 <script src="/static/js/welcome.js?v=50"></script>

@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session
 
 from models.database import (
     EPGProgram,
+    GuideSource,
     LiveChannel,
     LiveChannelGroup,
     Provider,
@@ -4581,8 +4582,14 @@ def _epg_feed_url(provider_data: dict) -> str | None:
 
 
 def _epg_channel_info(rows) -> list:
+    """The channels for a provider's guide sync. An override that picks an
+    extra TV guide's channel (#960) is not this feed's: the sync matches the
+    channel as if it had none, and the override still wins in guide_epg_id."""
+    from services.extra_guides import is_extra
     return [{"id": r.id, "name": r.name, "tvg_id": r.epg_channel_id,
-             "override": r.epg_id_override, "enabled": bool(r.enabled)} for r in rows]
+             "override": None if is_extra((r.epg_id_override or "").strip()) else r.epg_id_override,
+             "enabled": bool(r.enabled), "extra": is_extra((r.epg_id_override or "").strip())}
+            for r in rows]
 
 
 def _epg_sync_inputs(epg_url: str, chan_info: list) -> str | None:
@@ -4765,10 +4772,12 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
 
             # Everything this provider's channels were, or are about to be,
             # stored under: a name match that moved leaves nothing behind.
+            # An extra TV guide's ids (#960) are never this provider's to delete.
+            from services.extra_guides import is_extra
             provider_channel_epg_ids = {
                 gid for r in rows
                 for gid in (r.guide_epg_id, r.epg_name_match, (r.epg_channel_id or "").strip())
-                if gid
+                if gid and not is_extra(gid)
             }
             old_count = (
                 db.query(EPGProgram).filter(EPGProgram.channel_id.in_(provider_channel_epg_ids)).count()
@@ -4799,6 +4808,10 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
             # Replace guide data — quick transaction, no network inside it
             if resolved:
                 with_programmes = {p["channel_id"] for p in programs}
+                # An extra TV guide may have matched a channel while the feed
+                # downloaded (#960): its match as stored now, not as read.
+                stored_match = dict(db.query(LiveChannel.id, LiveChannel.epg_name_match).filter(
+                    LiveChannel.provider_id == pid))
                 # The parser kept programmes for every name match, including
                 # the ones dropped below: their ids go into the delete set too,
                 # so rows an earlier sync stored under them can't collide (#467).
@@ -4821,6 +4834,12 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
                         match = None
                         resolved[r.id] = {**resolved[r.id], "method": "tvg-id", "guide_id": tvg,
                                           "name_match": None}
+                    extra_match = stored_match.get(r.id)
+                    if (is_extra(extra_match) and tvg not in with_programmes
+                            and not (match and match in with_programmes)):
+                        # Listings from an extra TV guide stay until this
+                        # provider has programmes for the channel (#960).
+                        match = extra_match
                     r.epg_name_match = match
                 guide_ids = {v["guide_id"] for v in resolved.values() if v["guide_id"]}
                 provider_channel_epg_ids |= matched_ids | guide_ids
@@ -4883,7 +4902,7 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
             kept = {p["channel_id"] for p in programs}
             synced_record = json.dumps({
                 "inputs": inputs,
-                "empty": sorted({r.guide_epg_id for r in rows} - {None} - kept),
+                "empty": sorted({r.guide_epg_id for r in rows if not is_extra(r.guide_epg_id)} - {None} - kept),
             })
 
             # How many channels actually have a guide, and why the rest do not:
@@ -4891,7 +4910,9 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
             coverage_note = ""
             if resolved:
                 from services.epg_match import coverage_report, coverage_summary
-                report = coverage_report(chan_info, resolved, kept)
+                # Channels an extra TV guide fills are counted there, not
+                # here: the provider's own coverage isn't overstated (#960).
+                report = coverage_report([c for c in chan_info if not c.get("extra")], resolved, kept)
                 report["at"] = datetime.utcnow().isoformat() + "Z"
                 set_setting(db, _EPG_COVERAGE_KEY.format(pid), json.dumps(report))
                 coverage_note = f" — {coverage_summary(report)}"
@@ -4919,6 +4940,84 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
         _epg_last_failure[pid] = {"error": "the guide could not be stored"}
         _set_sync_status(pid, {"phase": "epg", "status": "error", "progress": 0, "message": str(e)})
         return False
+
+
+# ─── Extra TV guides (#960) ─────────────────────────────────────────────────
+#
+# XMLTV addresses besides the providers' own, for channels their guides leave
+# out (services/extra_guides.py). The household's: admin only, under Server.
+
+
+class GuideSourceIn(BaseModel):
+    url: str
+
+
+@router.get("/api/live/guide-sources", dependencies=_admin)
+def guide_sources(db: Session = Depends(get_db)):
+    from services import extra_guides
+    return {"sources": extra_guides.status(db)}
+
+
+@router.post("/api/live/guide-sources", dependencies=_admin)
+def add_guide_source(body: GuideSourceIn, db: Session = Depends(get_db)):
+    from services import extra_guides
+    try:
+        src = extra_guides.add(db, body.url)
+    except extra_guides.GuideSourceError as e:
+        raise HTTPException(400, str(e))
+    extra_guides.sync_in_background(src.id)
+    return {"success": True, "id": src.id, "name": src.name}
+
+
+@router.post("/api/live/guide-sources/{source_id}/sync", dependencies=_admin)
+def sync_guide_source(source_id: int, db: Session = Depends(get_db)):
+    from services import extra_guides
+    if db.get(GuideSource, source_id) is None:
+        raise HTTPException(404, "That extra TV guide has been removed")
+    extra_guides.sync_in_background(source_id)
+    return {"success": True}
+
+
+@router.delete("/api/live/guide-sources/{source_id}", dependencies=_admin)
+def delete_guide_source(source_id: int, db: Session = Depends(get_db)):
+    from services import extra_guides
+    if not extra_guides.remove(db, source_id):
+        raise HTTPException(404, "That extra TV guide has been removed")
+    extra_guides._refresh_jellyfin_soon()
+    return {"success": True}
+
+
+@router.get("/api/live/guide-sources/channels", dependencies=_admin)
+def guide_source_channels(q: str = "", db: Session = Depends(get_db)):
+    """The extra TV guides' channels whose names hold q: the guide picker."""
+    from services import extra_guides
+    return {"channels": extra_guides.search_channels(db, q)}
+
+
+@router.get("/api/live/guide-sources/channel/{channel_id}", dependencies=_admin)
+def guide_source_for_channel(channel_id: int, db: Session = Depends(get_db)):
+    """Where one channel's listings come from: the guide picker's status."""
+    from services import extra_guides
+    ch = db.get(LiveChannel, channel_id)
+    if ch is None:
+        raise HTTPException(404, "Channel not found")
+    gid = ch.guide_epg_id
+    has = bool(gid) and db.query(EPGProgram.id).filter(
+        EPGProgram.channel_id == gid, EPGProgram.stop > datetime.utcnow()).first() is not None
+    sid = extra_guides.source_of(gid)
+    src = db.get(GuideSource, sid) if sid else None
+    listing = None
+    if src is not None:
+        listing = next(((c["names"] or [c["feed_id"]])[0] for c in extra_guides.feed_channels(src)
+                        if c["guide_id"] == gid), extra_guides.feed_id_of(gid))
+    return {
+        "channel_id": ch.id, "guide_id": gid, "has_listings": has,
+        "from": "extra" if sid else ("provider" if gid else None),
+        "picked": bool((ch.epg_id_override or "").strip()),
+        "source": src.name if src else None, "listing": listing,
+        "reading": bool(sid) and extra_guides.reading(sid),
+        "sources": db.query(GuideSource).count(),
+    }
 
 
 # ─── Guide top-up and retry ─────────────────────────────────────────────────
@@ -5102,10 +5201,13 @@ def _guide_ends_at(db: Session, provider_id: int):
     the latest: on a live install one channel's schedule ran six weeks ahead
     while the rest ended the next morning, and the latest would never have
     come within GUIDE_TOP_UP_BELOW."""
+    from services.extra_guides import is_extra
     gid = _guide_id_expr()
+    # The provider's own guide: an extra TV guide's ids (#960) end when that
+    # guide's do, and say nothing about this provider's.
     ids = sorted({row[0] for row in db.query(gid).filter(
         LiveChannel.provider_id == provider_id, LiveChannel.enabled == True,  # noqa: E712
-        gid.isnot(None)).distinct()})
+        gid.isnot(None)).distinct() if not is_extra(row[0])})
     ends = []
     for chunk in _chunked(ids):
         ends += [last for _, last in db.query(EPGProgram.channel_id, func.max(EPGProgram.stop)).filter(
@@ -5273,6 +5375,15 @@ def run_guide_top_up() -> None:
                                            "message": f"The guide {reason}: syncing it again..."})
             if _run_epg_sync_background(_epg_provider_data(provider, rows), attempts=1, fresh=True):
                 synced = True
+        # Extra TV guides (#960): their own addresses, never the provider's,
+        # read every few hours on the same check.
+        try:
+            if not recording_protected(db) and not _recording_starts_soon(db):
+                from services import extra_guides
+                if extra_guides.sync_due(db):
+                    synced = True
+        except Exception as e:   # never in the way of the provider's guide
+            logger.error(f"[LiveTV] Extra TV guides not read: {type(e).__name__}")
         if synced:
             refresh_jellyfin_guide_after_sync(db)
     except Exception as e:
@@ -5401,18 +5512,31 @@ def update_channel(channel_id: int, update: ChannelUpdate, db: Session = Depends
         if len(custom) > CUSTOM_NAME_MAX:
             raise HTTPException(400, f"Channel names are limited to {CUSTOM_NAME_MAX} characters")
         ch.custom_name = custom or None
+    reread_guides = set()
     if update.epg_id_override is not None:
         # The feed's channel id to take the guide from; "" goes back to
-        # matching automatically. Applied at the next EPG sync.
+        # matching automatically. Applied at the next EPG sync; one of an
+        # extra TV guide's channels (#960) right away, from that guide.
+        from services.extra_guides import source_of
         override = update.epg_id_override.strip()
         if len(override) > EPG_ID_OVERRIDE_MAX:
             raise HTTPException(400, f"Guide ids are limited to {EPG_ID_OVERRIDE_MAX} characters")
+        new_src = source_of(override)
+        if new_src is not None and db.get(GuideSource, new_src) is None:
+            raise HTTPException(400, "That extra TV guide has been removed")
+        if override != (ch.epg_id_override or "").strip():
+            reread_guides = {x for x in (source_of((ch.epg_id_override or "").strip()), new_src,
+                                         source_of(ch.epg_name_match)) if x is not None}
         ch.epg_id_override = override or None
 
     ch.updated_at = datetime.utcnow()
     db.commit()
     if update.enabled is not None or update.custom_name is not None or update.sort_order is not None:
         _pool_changed(f"channel '{ch.guide_name}' changed")
+    if reread_guides:
+        from services.extra_guides import sync_in_background
+        for sid in sorted(reread_guides):
+            sync_in_background(sid, fresh=False)
     return {"success": True}
 
 
@@ -5610,12 +5734,16 @@ def refresh_jellyfin_guide(db: Session = Depends(get_db)):
         .all()
     )
     for (pid,) in providers_with_channels:
+        # An extra TV guide's ids (#960) are filled by that guide, never by
+        # this provider's sync.
+        from services.extra_guides import is_extra
         enabled_epg_ids = {
             ch.guide_epg_id
             for ch in db.query(LiveChannel).filter(
                 LiveChannel.provider_id == pid,
                 LiveChannel.enabled == True,
             ).all()
+            if not is_extra(ch.guide_epg_id)
         } - {None}
         if not enabled_epg_ids:
             continue
