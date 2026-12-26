@@ -429,17 +429,22 @@ class TMDBService:
         videos = data.get("videos") or {}
         original = data.get("original_language")
         own = A._two(original)
+        answered = True
         if own and own != lang and "videos" in data and not self._pick_video(videos, lang, original) \
                 and data.get("id"):
             try:
-                more = self._request(f"{path}/{int(data['id'])}/videos", {"include_video_language": own}) or {}
+                more = self._request(f"{path}/{int(data['id'])}/videos", {"include_video_language": own})
             except TMDBConnectionError:
-                more = {}
-            videos = {"results": list(videos.get("results") or []) + list(more.get("results") or [])}
+                more = None
+            answered = more is not None
+            videos = {"results": list(videos.get("results") or []) + list((more or {}).get("results") or [])}
         result["trailer_url"] = self._extract_trailer_url(videos, lang, original)
         nfo = self._pick_video(videos, lang, original)
         result["nfo_trailer"] = nfo["key"] if nfo else None
-        result["trailer_v"] = TRAILER_VERSION
+        if answered or nfo:
+            # Without it (TMDB didn't answer the extra request) the cached
+            # details are asked again next time, never kept as "no trailer"
+            result["trailer_v"] = TRAILER_VERSION
 
     RELATED_TTL_SECONDS = 7 * 86400
 
@@ -486,12 +491,14 @@ class TMDBService:
 
     @staticmethod
     def _details_params() -> dict:
-        """Credits, videos and the images in the household's language or
-        without text, in the one details request (a few KB more)."""
+        """Credits, videos (the household's language, none, English) and
+        the images in the household's language or without text, in the one
+        details request (a few KB more)."""
         from services.artwork_language import current
         return {"append_to_response": "credits,videos,images",
                 "include_image_language": f"{current()},null",
-                "include_video_language": f"{current()},null"}
+                # English last: the one language most titles have a trailer in
+                "include_video_language": ",".join(dict.fromkeys([current(), "null", "en"]))}
 
     @staticmethod
     def _other_art_language(cached) -> bool:

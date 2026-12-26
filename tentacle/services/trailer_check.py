@@ -90,7 +90,9 @@ def is_due(row: Optional[TrailerCheck], items: list, now: datetime) -> bool:
 
 
 def _refresh(jf, item_id: str) -> None:
-    jf.post(f"/Items/{item_id}/Refresh", None, MetadataRefreshMode="Default", ImageRefreshMode="None",
+    # Default for images too: a Series refresh also creates new episodes,
+    # which would keep no images with image refresh off (#677)
+    jf.post(f"/Items/{item_id}/Refresh", None, MetadataRefreshMode="Default", ImageRefreshMode="Default",
             ReplaceAllMetadata="false", ReplaceAllImages="false")
 
 
@@ -103,9 +105,12 @@ def check_title(jf, tmdb, kind: str, tmdb_id: int, items: list, nfo_path: Option
     if fresh:
         tmdb._cache_path(f"{kind}_details:{tmdb_id}").unlink(missing_ok=True)
     tmdb._tl.status = None
+    tmdb._tl.failed = False
     details = tmdb.get_movie_details(tmdb_id) if kind == "movie" else tmdb.get_series_details(tmdb_id)
     if not details:
-        return "failed" if getattr(tmdb._tl, "status", None) == 404 else None
+        # TMDB down or busy: next pass; anything else (an id TMDB dropped,
+        # no key): a day later, so it doesn't hold a place in every pass
+        return None if tmdb._lookup_failed() else "failed"
     key = details.get("nfo_trailer")
     if not key:
         return "none"

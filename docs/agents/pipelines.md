@@ -566,11 +566,12 @@ order).
   featurette for the `.nfo`; Discover's button still falls back to any
   YouTube video); within a type: household language → none → the title's
   own → other; official first. The details request asks
-  `include_video_language=<lang>,null`; with no trailer/teaser in it and a
+  `include_video_language=<lang>,null,en`; with no trailer/teaser in it and a
   title in another language, one more `/{movie|tv}/{id}/videos` request for
   its own language. `nfo_trailer` (a YouTube key) and `trailer_v` go into
   the cached details; details without `trailer_v` = TRAILER_VERSION are
-  fetched again.
+  fetched again, and so are details whose extra request TMDB didn't
+  answer (no `trailer_v` kept).
 - `.nfo`: `<trailer>plugin://plugin.video.youtube/?action=play_video&videoid=<key></trailer>`
   (Jellyfin's saver's form; its reader turns it into the same watch URL
   its TMDB lookup adds, so no duplicates). Nothing when TMDB has nothing.
@@ -579,7 +580,7 @@ order).
   YouTube library), only those whose Jellyfin items list no RemoteTrailers.
   `add_nfo_trailer` adds the one line to the existing `.nfo` (a `.nfo`
   with neither `</movie>` nor `</tvshow>` is left), then
-  `/Items/{id}/Refresh` in Default mode (ImageRefreshMode None) so
+  `/Items/{id}/Refresh` in Default mode (images too, #677) so
   Jellyfin reads it. `trailer_checks` keeps one row per title; "none" is
   asked again (fresh from TMDB) weekly while new (60 days); written but
   still not in Jellyfin: refreshed again a week later.

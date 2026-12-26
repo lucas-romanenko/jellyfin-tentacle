@@ -70,7 +70,7 @@ def add_nfo_trailer(nfo_path: Path, key: str) -> str:
         original = nfo_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "skipped"
-    if re.search(r"<trailer>\s*\S", original):
+    if re.search(r"<trailer>\s*[^<\s]", original):
         return "has"
     close_tag = next((t for t in ("</movie>", "</tvshow>") if t in original), None)
     if close_tag is None:

@@ -55,10 +55,15 @@ class FakeTMDB(TMDBService):
     def _request(self, endpoint, params=None):
         self.calls.append((endpoint, dict(params or {})))
         if endpoint.endswith("/videos"):
+            if self.videos is None:
+                self._tl.failed = True       # TMDB busy (429) or down
             return self.videos
         if endpoint.endswith("/images"):
             return {}
-        return dict(self.details) if self.details is not None else None
+        if self.details is None:
+            self._tl.failed = True
+            return None
+        return dict(self.details)
 
 
 TURKISH = {"id": 1400001, "title": "Bir Film", "release_date": "2026-03-01", "original_language": "tr",
@@ -104,6 +109,10 @@ class Details(unittest.TestCase):
                                               "videos": {"results": [_v("english1")]}})
         d = t.get_movie_details(1400001)
         self.assertEqual(t.calls[0][1]["include_video_language"], "en,null")
+        A._current = "de"
+        t.get_movie_details(1400001)
+        details = [p for e, p in t.calls if e == "movie/1400001"]
+        self.assertEqual(details[-1]["include_video_language"], "de,null,en")    # English last
         self.assertEqual(len(t.calls), 1)
         self.assertEqual((d["nfo_trailer"], d["trailer_url"]),
                          ("english1", "https://www.youtube.com/watch?v=english1"))
@@ -121,6 +130,14 @@ class Details(unittest.TestCase):
         d = t.get_movie_details(1400001)
         self.assertIsNone(d["nfo_trailer"])
         self.assertEqual(d["trailer_url"], "https://www.youtube.com/watch?v=clip0001")
+
+    def test_tmdb_not_answering_the_extra_request_is_not_kept_as_no_trailer(self):
+        t = FakeTMDB(temp_dir(self), details=TURKISH, videos=None)
+        d = t.get_movie_details(1400001)
+        self.assertIsNone(d["nfo_trailer"])
+        self.assertNotIn("trailer_v", d)
+        t.videos = {"results": [_v("turkce01", lang="tr")]}
+        self.assertEqual(t.get_movie_details(1400001)["nfo_trailer"], "turkce01")   # asked again
 
     def test_series_too(self):
         show = {"id": 9, "name": "Dizi", "first_air_date": "2020-01-01", "original_language": "tr",
@@ -167,6 +184,12 @@ class Nfo(unittest.TestCase):
                          body)
         self.assertEqual(add_nfo_trailer(nfo, "alien002"), "has")
         self.assertEqual(nfo.read_text(), text)
+
+    def test_an_empty_trailer_tag_gets_one(self):
+        nfo = Path(temp_dir(self)) / "m.nfo"
+        nfo.write_text("<movie>\n  <trailer></trailer>\n</movie>")
+        self.assertEqual(add_nfo_trailer(nfo, "alien001"), "written")
+        self.assertIn("videoid=alien001</trailer>", nfo.read_text())
 
     def test_an_nfo_that_isnt_ours_is_left(self):
         nfo = Path(temp_dir(self)) / "x.nfo"
@@ -231,7 +254,8 @@ class Pass(unittest.TestCase):
         refreshed = sorted(p for p, _ in jf.posts)
         self.assertEqual(refreshed, [f"/Items/{c * 32}/Refresh" for c in "abc"])
         params = jf.posts[0][1]
-        self.assertEqual((params["MetadataRefreshMode"], params["ReplaceAllMetadata"]), ("Default", "false"))
+        self.assertEqual((params["MetadataRefreshMode"], params["ImageRefreshMode"], params["ReplaceAllMetadata"]),
+                         ("Default", "Default", "false"))
         # Done: the next pass touches nothing
         jf.posts.clear()
         for it in jf.items[:3]:
@@ -269,6 +293,16 @@ class Pass(unittest.TestCase):
         jf = FakeJF([_item("a" * 32, 1400001)])
         C.run_pass(self.db, jf, self.tmdb, now=self.now)
         self.assertEqual(self.db.query(mdb.TrailerCheck).count(), 0)
+
+    def test_an_id_tmdb_dropped_waits_a_day(self):
+        class Gone(FakeTMDB):
+            def _request(self, endpoint, params=None):
+                self._tl.status = 404
+                return None
+        jf = FakeJF([_item("a" * 32, 1400001)])
+        tmdb = Gone(str(self.dir / "cache2"))
+        self.assertEqual(C.run_pass(self.db, jf, tmdb, now=self.now).get("failed"), 1)
+        self.assertFalse(C.is_due(self.db.query(mdb.TrailerCheck).one(), jf.items, self.now + timedelta(hours=1)))
 
     def test_a_missing_nfo_is_not_created(self):
         self.stream_nfo.unlink()
