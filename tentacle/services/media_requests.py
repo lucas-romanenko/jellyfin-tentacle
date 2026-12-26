@@ -59,11 +59,17 @@ class RequestOutcome:
     report: AddReport = field(default_factory=AddReport)
     added: list = field(default_factory=list)  # ids that were added
     release_date: Optional[str] = None
+    in_library: bool = False    # every episode asked for is downloaded already
+    no_message: bool = False    # the person is no requester of it: no "ready to watch" will come
 
     def as_response(self) -> dict:
         resp = self.report.as_response()
         if self.release_date:
             resp["release_date"] = self.release_date
+        if self.in_library:
+            resp["in_library"] = True
+        if self.no_message:
+            resp["no_message"] = True
         return resp
 
 
@@ -156,28 +162,36 @@ def record_download_request(db: Session, tmdb_id: int, media_type: str, user_id:
     db.commit()
 
 
+def _asked(db: Session, tmdb_id: int, media_type: str, user_id: Optional[int]) -> bool:
+    return db.query(DownloadRequest.id).filter(
+        DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type,
+        DownloadRequest.user_id == user_id).first() is not None
+
+
 def _join_request(db: Session, tmdb_id: int, media_type: str, user_id: Optional[int],
-                  via: str = "", asked_at: Optional[datetime] = None) -> None:
+                  via: str = "", asked_at: Optional[datetime] = None) -> bool:
     """Radarr/Sonarr already have a title: when someone in Tentacle asked for
     it, this person becomes a requester too (#959), so it shows in their
     Activity and they're told when it's ready. One that nobody asked for
     (added in Radarr/Sonarr directly) is left alone: asking for it mustn't hand
-    someone cancel and delete rights over the admin's own add."""
+    someone cancel and delete rights over the admin's own add. True when
+    they are a requester now, so will be told."""
     if user_id is None:
-        return
+        return False
     if media_type == "movie":
         from models.database import Movie
         have = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
         if have is not None and (have.source == "radarr" or have.radarr_path):
-            return  # already downloaded (a VOD row can hold Radarr's file too)
+            return False  # already downloaded (a VOD row can hold Radarr's file too)
     else:
         have = db.query(Series).filter(Series.tmdb_id == tmdb_id).first()
         if have is not None and have.source == "sonarr":
-            return  # a Sonarr show in the library: already downloaded
+            return False  # a Sonarr show in the library: already downloaded
     rows = {uid for (uid,) in db.query(DownloadRequest.user_id).filter(
         DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type)}
     if rows and user_id not in rows:   # someone asked, and not this person yet (no repeat history rows)
         record_download_request(db, tmdb_id, media_type, user_id, via=via, asked_at=asked_at)
+    return bool(rows)
 
 
 def _bust_discover_cache():
@@ -324,7 +338,7 @@ def request_movies(db: Session, tmdb_ids: Iterable[int], *, user_id: Optional[in
         outcome, reason = arr_add.add_movie_to_radarr(url, key, tmdb_id, profile_id, root)
         out.report.record(outcome, reason)
         if outcome == EXISTS and join:
-            _join_request(db, tmdb_id, "movie", user_id, via=via, asked_at=asked_at)
+            out.no_message = not _join_request(db, tmdb_id, "movie", user_id, via=via, asked_at=asked_at)
         if outcome != ADDED:
             continue
         out.added.append(tmdb_id)
@@ -404,6 +418,89 @@ def _series_added(db: Session, out: RequestOutcome, sonarr, added_id: int, reque
         record_download_request(db, request_id, "series", user_id, via=via, asked_at=asked_at)
 
 
+def _episodes_asked_for(episodes: list, monitor: str, selected_episodes: Optional[list]) -> list:
+    """The episodes of a show Sonarr has that a request means (pure), by the
+    names the clients send. Specials only when picked one by one."""
+    if selected_episodes:
+        picks = {(p.get("season"), p.get("episode")) for p in selected_episodes}
+        return [e for e in episodes if (e["seasonNumber"], e["episodeNumber"]) in picks]
+    regular = [e for e in episodes if (e["seasonNumber"] or 0) > 0]
+    seasons = [e["seasonNumber"] for e in regular]
+    if monitor == "all":
+        return regular
+    if monitor == "firstSeason":
+        return [e for e in regular if e["seasonNumber"] == min(seasons)]
+    if monitor == "lastSeason":
+        return [e for e in regular if e["seasonNumber"] == max(seasons)]
+    if monitor == "pilot":
+        return [e for e in regular if e["seasonNumber"] == min(seasons) and e["episodeNumber"] == 1]
+    return []
+
+
+def _more_of_existing(db: Session, out: RequestOutcome, sonarr, tmdb_id: Optional[int], tvdb_id: Optional[int],
+                      monitor: str, selected_episodes: Optional[list], user_id: Optional[int],
+                      via: str, asked_at: Optional[datetime]) -> bool:
+    """Sonarr already has the show: get what this request adds to it. Only
+    ever adds (nothing is unmonitored). False when it asks for nothing new;
+    the caller then reports the show as already there.
+
+    An episode ticked in a show that is itself unmonitored (paused, or Pick
+    Episodes left it so) isn't looked for by Sonarr, so it is searched too:
+    a search by episode ignores monitoring (Sonarr's ReleaseSearchService).
+    The show's own switch stays as it is, as Pick Episodes leaves it."""
+    name = f"tmdb:{tmdb_id}" if tmdb_id else f"tvdb:{tvdb_id}"
+    try:
+        series = next((s for s in sonarr.get_all_series(raise_errors=True)
+                       if (tmdb_id and s.get("tmdbId") == tmdb_id) or (tvdb_id and s.get("tvdbId") == tvdb_id)), None)
+        if series is None:
+            return False
+        # The other person's request may have added it a moment ago: before
+        # Sonarr has set it up, its own monitoring would undo this one.
+        episodes, _ = sonarr._await_series_setup(series["id"], None)
+        if episodes is None:
+            raise RuntimeError("Sonarr has not finished setting it up")
+        files = {f.get("id"): f.get("path") for f in sonarr.get_episode_files(series["id"])}
+    except Exception as e:
+        logger.warning(f"[Request] {name}: could not read the show from Sonarr: {e}")
+        out.report.record(FAILED, "Sonarr has this show, but its episodes could not be read. Please retry in a moment.")
+        return True
+    wanted = _episodes_asked_for(episodes, monitor, selected_episodes)
+    # A stream copy in the show's folder is a file to Sonarr, not a download (#889)
+    from services.duplicates import is_downloaded_file
+    missing = [e for e in wanted if not (e["hasFile"] and is_downloaded_file(files.get(e["episodeFileId"])))]
+    new = [e for e in missing if not e["monitored"]
+           or (series.get("monitored") is False and not sonarr.searched_lately(e["id"]))]
+    follow = bool(monitor == "all" and not selected_episodes and tmdb_id
+                  and (series.get("monitorNewItems") == "none" or series.get("monitored") is False))
+    key = tmdb_id or series.get("tmdbId") or -tvdb_id
+    if new or follow:
+        ids = [e["id"] for e in new]
+        if (follow and not sonarr.set_follow(tmdb_id, True)) or (ids and not sonarr.set_episode_monitoring(ids, True)):
+            out.report.record(FAILED, "Sonarr has this show, but did not accept monitoring the episodes asked for. "
+                                      "Please retry in a moment.")
+            return True
+        if ids and not sonarr.search_episodes(ids):
+            logger.warning(f"[Request] {name}: {len(ids)} more episode(s) monitored, but Sonarr did not start their search")
+        logger.info(f"[Request] series {name} via {via}: already in Sonarr, {len(ids)} more episode(s) monitored and searched")
+        out.report.record(ADDED)
+        out.added.append(key)
+    out.in_library = bool(wanted) and not missing and not follow
+    if user_id is not None and (new or follow or missing):
+        # Something is still to come, so they are told when it's there (#959).
+        askers = {uid for (uid,) in db.query(DownloadRequest.user_id).filter(
+            DownloadRequest.tmdb_id == key, DownloadRequest.media_type == "series")}
+        if askers and (new or follow or user_id not in askers):
+            record_download_request(db, key, "series", user_id, via=via, asked_at=asked_at)
+        elif new or follow:
+            # A show added in Sonarr directly stays the admin's: in the
+            # person's history, but no request that would let them delete it.
+            from services import download_history
+            download_history.record(db, user_id, key, "series", via=via, asked_at=asked_at)
+            db.commit()
+    out.no_message = not _asked(db, key, "series", user_id)
+    return bool(new or follow)
+
+
 def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Iterable[int] = (),
                    user_id: Optional[int], via: str,
                    quality_profile_override: Optional[int] = None,
@@ -411,8 +508,13 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                    monitor: str = "all", season_folder: bool = True,
                    selected_episodes: Optional[list] = None, monitor_new: bool = False,
                    already_owned: Optional[Callable[[int], bool]] = None,
-                   asked_at: Optional[datetime] = None, join: bool = False) -> RequestOutcome:
+                   asked_at: Optional[datetime] = None, join: bool = False,
+                   add_to_existing: bool = False) -> RequestOutcome:
     """Ask Sonarr for these series with the configured profile and root folder.
+
+    `add_to_existing`: when Sonarr already has the show, the episodes this
+    request asks for are monitored and searched there too (an approved request:
+    two people may ask for different seasons while both wait).
 
     Also decides where a hybrid series goes: a VOD (.strm) series that gains
     downloaded episodes must end up as ONE Jellyfin series (see the
@@ -444,7 +546,9 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
     tmdb = None
     for tmdb_id in tmdb_ids:
         if already_owned and already_owned(tmdb_id):
-            out.report.record(EXISTS)
+            if not (add_to_existing and _more_of_existing(
+                    db, out, sonarr, tmdb_id, None, monitor, selected_episodes, user_id, via, asked_at)):
+                out.report.record(EXISTS)
             continue
         existing = db.query(Series).filter(Series.tmdb_id == tmdb_id).first()
 
@@ -494,9 +598,14 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                                    monitor_new=monitor_new, tvdb_id=tvdb_id)
         if result and result.get("alreadyExists"):
             # Sonarr already has it — the outcome the user wanted, not a failure.
+            if add_to_existing and _more_of_existing(
+                    db, out, sonarr, tmdb_id, tvdb_id, monitor, selected_episodes, user_id, via, asked_at):
+                continue
             out.report.record(EXISTS)
             if join:
-                _join_request(db, tmdb_id, "series", user_id, via=via, asked_at=asked_at)
+                # Someone who asked for a show already is told of each new episode
+                out.no_message = not _join_request(db, tmdb_id, "series", user_id, via=via, asked_at=asked_at) \
+                    and not _asked(db, tmdb_id, "series", user_id)
         elif result:
             _series_added(db, out, sonarr, tmdb_id, tmdb_id, user_id, via, asked_at)
             # Mark VOD series with sonarr_path so scan skips duplicate detection
@@ -514,6 +623,9 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                                    monitor=monitor, season_folder=season_folder,
                                    selected_episodes=selected_episodes, monitor_new=monitor_new)
         if result and result.get("alreadyExists"):
+            if add_to_existing and _more_of_existing(
+                    db, out, sonarr, None, tvdb_id, monitor, selected_episodes, user_id, via, asked_at):
+                continue
             out.report.record(EXISTS)
             if join and user_id is not None:
                 # Sonarr's "already exists" carries no ids: the first asker's
@@ -524,8 +636,10 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                     logger.info(f"[Request] tvdb:{tvdb_id}: Sonarr's series list unreadable ({e}); "
                                 f"joining a request under -tvdb_id only")
                     rec = None
-                for key in {(rec or {}).get("tmdbId") or -tvdb_id, -tvdb_id}:
+                keys = {(rec or {}).get("tmdbId") or -tvdb_id, -tvdb_id}
+                for key in keys:
                     _join_request(db, key, "series", user_id, via=via, asked_at=asked_at)
+                out.no_message = not any(_asked(db, key, "series", user_id) for key in keys)
         elif result:
             # Sonarr's tmdbId when it has one, else the negative tvdb id
             _series_added(db, out, sonarr, -tvdb_id, result.get("tmdbId") or -tvdb_id, user_id, via, asked_at)
