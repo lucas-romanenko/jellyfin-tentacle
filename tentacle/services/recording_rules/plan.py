@@ -371,6 +371,8 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
     if rule.kind == "keywords" and rule.skip_replays and recorded:
         events = _replays_of_recorded(events, recorded, reruns)
+    if rule.kind == "keywords" and rule.skip_replays:
+        events = _keyword_matchup(events, recorded, reruns)
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
 
 
@@ -406,6 +408,98 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
             why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
             reruns.extend(NearMiss(o.airing, why) for o in ev.options)
             out.add(id(ev))
+    return [e for e in events if id(e) not in out]
+
+
+def _chan(a) -> str:
+    """A listing's or a recording's channel name."""
+    return getattr(a, "channel", None) or getattr(a, "channel_raw", "") or ""
+
+
+def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
+    """A keyword rule's games once a renamed replay is found (#917): a title
+    that reads as a game (M.game_key) with the same two teams and the same
+    description as one the rule recorded, or as an earlier event of this
+    plan, TEAM_WINDOW to MATCHUP_WINDOW before it; the competition's name
+    may differ ("EuroCup" live, "European Cup" in the replays). A later
+    event of this plan becomes that event's replay (its second chance when
+    the first gets no connection); one of a past recording goes to `reruns`.
+    Only a renamed title: the same title and description is the
+    same-programme rule's above, and the teams alone never make a replay
+    (the next game of a series, a doubleheader, a weekend pair or a Test's
+    next day has them too), so the description must match, and be one only
+    this game has (one that other
+    games in the rule's listings share, "MLB Baseball.", says nothing). Not
+    a "Live" listing, a series (SERIES_WORDS in either title), the return
+    game (the other team at home), a listing the rule booked already, after
+    a first showing that didn't record (ok=False: its replay is the second
+    chance), or an event channel's slot making a regular channel's listing
+    a replay (a slot's date is a guess)."""
+    def info(listings) -> tuple:
+        key = next((k for k in (M.game_key(a.title) for a in listings) if k), None)
+        descs = {M.fold(a.description).strip() for a in listings} - {""}
+        return key, descs
+
+    walk = []           # (start, key, descs, listings, Recorded or None, event or None)
+    for r in recorded:
+        k, d = info([r])
+        if k:
+            walk.append((r.start, k, d, [r], r, None))
+    for ev in events:
+        if ev.state != "replay":
+            listings = [o.airing for o in ev.options]
+            k, d = info(listings)
+            if k:
+                walk.append((ev.best.airing.start, k, d, listings, None, ev))
+    teams_of: dict = {}     # description -> the games (teams) it is used for
+    for _, k, d, _, _, _ in walk:
+        for x in d:
+            teams_of.setdefault(x, set()).add(M.teams(k))
+    walk.sort(key=lambda w: (w[0], w[5] is not None))
+
+    def series(listings) -> bool:
+        return any(M.any_of(M.fold(f"{a.title} {a.sub_title or ''}"), M.SERIES_WORDS) for a in listings)
+
+    games, out = [], set()
+    for start, k, d, listings, r, ev in walk:
+        if ev is None:
+            if r.ok:
+                games.append((start, k, d, listings, r, None))
+            continue
+        own = {x for x in d if len(teams_of.get(x, ())) == 1}
+        regular = any(not a.from_event for a in listings)
+        booked = any(M.same_game(k, M.game_key(x.title)) and abs(x.start - start) <= GAME_WINDOW
+                     and _chan(x) in {_chan(a) for a in listings} for x in recorded)
+        names = {M.fold(M.strip_prefix(a.title)) for a in listings}
+        before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
+                  and own & g[2] and not (regular and all(a.from_event for a in g[3]))
+                  and not series(g[3]) and not names & {M.fold(M.strip_prefix(a.title)) for a in g[3]}]
+        # A replay, not the next game: the guide marks this one as shown
+        # before, or the channel that showed the earlier one as "Live:" shows
+        # this one without it (a channel that writes "Live:" writes it on its
+        # next live game too)
+        shown = any(getattr(a, "previously_shown", None) for a in listings)
+        here = {_chan(a) for a in listings} - {""}
+        before = [g for g in before if shown or any(M.is_live_title(a.title) and _chan(a) in here for a in g[3])]
+        if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
+            g_start, _, _, _, g_rec, g_ev = before[-1]
+            if g_ev is not None:
+                a = g_ev.best.airing
+                why = f"a replay of “{M.strip_prefix(a.title)}”, {a.start:%H:%M} UTC on {a.channel}"
+                for later in events:        # its own replays are the game's now (fit's second chances)
+                    if later.replay_of is ev.best:
+                        later.replay_of, later.reason = g_ev.best, why if later.state == "replay" else later.reason
+                ev.replay_of, ev.state, ev.reason = g_ev.best, "replay", why
+            else:
+                why = (f"a replay of “{M.strip_prefix(g_rec.title)}”, "
+                       f"{g_start:%a} {g_start.day} {g_start:%b %H:%M} UTC")
+                reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+                out.add(id(ev))
+                for later in events:        # its own replays: of the same recording
+                    if later.replay_of is ev.best and later.state == "replay":
+                        later.reason = why
+            continue
+        games.append((start, k, d, listings, None, ev))
     return [e for e in events if id(e) not in out]
 
 

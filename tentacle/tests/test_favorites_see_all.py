@@ -68,6 +68,13 @@ class SeeAllPage(unittest.TestCase):
     def test_a_to_z_by_default(self):
         self.assertEqual(["m2", "m3", "m4", "m1"], self.page("{}"))
 
+    def test_a_to_z_follows_jellyfins_sort_name_like_the_row(self):
+        items = [movie(1, "A Sprinkle of Deceit", SortName="sprinkle of deceit"), movie(2, "Ace Ventura", SortName="ace ventura")]
+        self.assertEqual(["m2", "m1"], self.page("{}", items=items))
+
+    def test_the_sort_name_is_asked_for(self):
+        self.assertIn("SortName", SCRIPT.split("var FIELDS = ")[1].split(";")[0])
+
     def test_newest_first_then_undated_last(self):
         self.assertEqual(["m3", "m1", "m2", "m4"], self.page("{ sort: 'newest' }"))
 

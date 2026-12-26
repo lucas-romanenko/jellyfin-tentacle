@@ -42,7 +42,7 @@ from services import artwork_language as A
 logger = logging.getLogger(__name__)
 
 PASS_MINUTES = 15
-PER_PASS = 50
+PER_PASS = 200
 NEW_DAYS = 60
 RECHECK_DAYS = 7
 FAILED_RETRY_DAYS = 1

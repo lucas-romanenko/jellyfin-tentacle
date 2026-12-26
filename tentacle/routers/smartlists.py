@@ -1302,8 +1302,13 @@ def _compute_auto_playlists(db: Session, user_id: int = None) -> list:
         Movie.date_added >= recently_added_cutoff(db, Movie)).scalar() or 0
     recent_series = db.query(func.count(Series.id)).filter(
         Series.date_added >= recently_added_cutoff(db, Series)).scalar() or 0
-    dl_movies = db.query(func.count(Movie.id)).filter(Movie.source == "radarr").scalar() or 0
-    dl_series = db.query(func.count(Series.id)).filter(Series.source == "sonarr").scalar() or 0
+    # The playlists hold every title with a real file (#1042), so the count of
+    # the last tag pass; Tentacle's own downloads until it has run
+    from services.stale_download_tags import COUNT_SETTING
+    dl_movies = _int_setting(db, COUNT_SETTING["Movie"]) or \
+        db.query(func.count(Movie.id)).filter(Movie.source == "radarr").scalar() or 0
+    dl_series = _int_setting(db, COUNT_SETTING["Series"]) or \
+        db.query(func.count(Series.id)).filter(Series.source == "sonarr").scalar() or 0
 
     builtins = [
         {"key": "builtin:recently_added_movies", "name": "Recently Added Movies",
@@ -1313,10 +1318,10 @@ def _compute_auto_playlists(db: Session, user_id: int = None) -> list:
          "tag": "Recently Added TV", "origin": f"Last {recently_added_days} days",
          "media_type": ["Series"], "item_count": recent_series},
         {"key": "builtin:downloaded_movies", "name": "Downloaded Movies",
-         "tag": "Downloaded Movies", "origin": "From Radarr",
+         "tag": "Downloaded Movies", "origin": "Files on the server, not streams",
          "media_type": ["Movie"], "item_count": dl_movies},
         {"key": "builtin:downloaded_tv", "name": "Downloaded TV",
-         "tag": "Downloaded TV", "origin": "From Sonarr",
+         "tag": "Downloaded TV", "origin": "Files on the server, not streams",
          "media_type": ["Series"], "item_count": dl_series},
     ]
     # Per-user downloads playlist — items this user requested via Tentacle UI
@@ -1457,3 +1462,10 @@ def toggle_auto_playlist(req: AutoPlaylistToggleRequest, db: Session = Depends(g
         "enabled": req.enabled,
         "jellyfin_error": jellyfin_error,
     }
+
+
+def _int_setting(db, key: str) -> int:
+    try:
+        return int(get_setting(db, key) or 0)
+    except ValueError:
+        return 0
