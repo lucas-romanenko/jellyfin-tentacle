@@ -367,6 +367,8 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
             ev.state = "replay" if rule.skip_replays else "record"
             ev.reason = f"a replay of {a.start:%H:%M} UTC on {a.channel}" if rule.skip_replays else ""
         events.append(ev)
+    if rule.kind == "team" and rule.skip_replays and schedule is not None:
+        events = _over_before_the_game(rule, events, schedule, reruns)
     if rule.kind == "team" and rule.skip_replays and rule.league not in _SERIES_LEAGUES:
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
     if rule.kind == "keywords" and rule.skip_replays and recorded:
@@ -507,6 +509,36 @@ def _exempt(rule: Rule, listings: list) -> bool:
     """A playoff game (a series meets every other night) or a "Live" listing."""
     lg = LG.league(rule.league)
     return any(M.is_live_title(a.title) or M.is_playoff(_listing(a), lg) for a in listings)
+
+
+def _over_before_the_game(rule: Rule, events: list, schedule: S.Schedule, reruns: list) -> list:
+    """The events left once a replay earlier on a game day is taken out (to
+    `reruns`). A listing up to GAME_NEAR before a game counts as that game
+    (S.verdict: a pregame, an early slot), also yesterday's game shown again
+    in the afternoon: "NHL Hockey", "From Scotiabank Arena in Toronto." at
+    10:30 before a 2 pm game. It is a replay when it isn't marked live, is
+    over before that game starts, and the game has its own listing. An event
+    channel's slot (its time is a guess) is left as it is."""
+    def early(ev: Event) -> Optional[S.Game]:
+        listings = [o.airing for o in ev.options]
+        if any(a.from_event or M.is_live_title(a.title) for a in listings):
+            return None
+        first, last = min(a.start for a in listings), max(a.stop for a in listings)
+        near = [g for g in schedule.games if first - S.GAME_LATE <= g.start <= first + S.GAME_NEAR]
+        if not near or near[0].start <= last:
+            return None
+        return near[0] if any(o is not ev and abs(o.best.airing.start - near[0].start) <= TEAM_WINDOW
+                              for o in events) else None
+
+    out = []
+    for ev in events:
+        g = early(ev) if ev.state != "replay" else None
+        if g is None:
+            out.append(ev)
+            continue
+        why = f"rerun: {S._the(rule.league, rule.team)} play at {S._time(g.start)}, after this one ends"
+        reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+    return out
 
 
 def _same_matchup(rule: Rule, events: list, recorded: tuple, schedule: Optional[S.Schedule],
