@@ -360,6 +360,7 @@ def _fetch_imdb_graphql_items(root: str, key: str, label: str) -> "ListFetch":
     tv_types = {"tvSeries", "tvMiniSeries", "tvMovie", "tvSpecial"}
     result = []
     after = ""
+    read = 0        # entries, also those that are no title
     error = ""
     refusal = ""
 
@@ -383,7 +384,11 @@ def _fetch_imdb_graphql_items(root: str, key: str, label: str) -> "ListFetch":
                     refusal = _IMDB_REFUSALS[code]
                 elif code:
                     error = f"IMDb error {code}"
+                elif after and read < (items_data.get("total") or read + 1):
+                    # The page before said there is more: not the list's end.
+                    error = "an empty page"
                 break
+            read += len(edges)
 
             for edge in edges:
                 item = (edge.get("node") or {}).get("item") or {}
@@ -570,12 +575,15 @@ def fetch_letterboxd_rss(url: str) -> "ListFetch":
         logger.error("Refusing to fetch Letterboxd list: URL is not a public letterboxd.com address")
         return ListFetch([], complete=False, note="Not a Letterboxd address.")
     try:
+        # Without its query or fragment: "/page/2/" after a "?" is part of the
+        # query, so every page read was the first.
+        base = urlparse(url)._replace(params="", query="", fragment="").geturl().rstrip("/")
         # Collect all film slugs across pages
         all_slugs = []
         page = 1
         cut_short = False
         while True:
-            page_url = f"{url.rstrip('/')}/page/{page}/"
+            page_url = f"{base}/page/{page}/"
             r = session.get(page_url, timeout=15)
             if r.status_code == 404 and page > 1:
                 break
@@ -665,7 +673,7 @@ def fetch_trakt_list(url: str, client_id: str = "") -> list:
             logger.error("Refusing to fetch Trakt list: URL is not a public trakt.tv address")
             return []
         result = []
-        page = 1
+        page = pages = 1
         while True:
             # Page by page: asked without page and limit, Trakt answers with the
             # first 100 items only (since April 2026), and that looks like the
@@ -679,7 +687,9 @@ def fetch_trakt_list(url: str, client_id: str = "") -> list:
                 })
                 r.raise_for_status()
                 items = r.json()
-                pages = int(r.headers.get("X-Pagination-Page-Count") or 1)
+                pages = int(r.headers.get("X-Pagination-Page-Count") or pages)
+                if not items and 1 < page <= pages:
+                    raise ValueError("an empty page")
             except Exception as e:
                 if page == 1:
                     raise
