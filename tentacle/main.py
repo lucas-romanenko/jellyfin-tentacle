@@ -1100,6 +1100,14 @@ async def lifespan(app: FastAPI):
             db.rollback()
             logger.warning(f"Download history backfill failed: {e}")
 
+        # "Ready to watch" messages that waited for Jellyfin when Tentacle stopped
+        try:
+            from services import late_imports
+            late_imports.resume(db)
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"Waiting downloads not picked up: {e}")
+
         # Everyone but admins locks after a few wrong passwords (Jellyfin's
         # default never does), once Jellyfin answers
         if get_setting(db, "jellyfin_url"):

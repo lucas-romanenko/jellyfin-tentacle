@@ -28,6 +28,7 @@ import routers.sonarr as sonarr  # noqa: E402
 import services.jellyfin as jfmod  # noqa: E402
 from services import late_imports  # noqa: E402
 
+READY = "Film has completed and is ready to watch"
 OTHER = dict(NEW, Id="other", Name="Else", Path="/media/movies/Else (1999)/Else.mkv",
              ProductionYear=1999, ProviderIds={"Tmdb": "5"})
 
@@ -105,6 +106,121 @@ class RadarrDownload(base._Pass):
         self.assertEqual(1, self.look(NEW))
         self.assertEqual(["new"], self.playlist_adds)
 
+    # ── "Ready to watch" is said when Jellyfin has the title ──────────────
+    # It went out when the webhook gave up: on a live install for 15 films in
+    # six weeks, 4 to 44 minutes before Jellyfin listed them, with no item to
+    # open, and nobody was told when the film was there.
+
+    def said(self):
+        db = self.Session()
+        try:
+            return [(n.user_id, n.message, n.jellyfin_item_id)
+                    for n in db.query(mdb.Notification).order_by(mdb.Notification.id)]
+        finally:
+            db.close()
+
+    def ask(self, *names, admin=False):
+        db = self.Session()
+        for n in names:
+            u = mdb.TentacleUser(jellyfin_user_id=n, display_name=n, is_admin=admin)
+            db.add(u)
+            db.flush()
+            if not admin:
+                db.add(mdb.DownloadRequest(tmdb_id=TMDB, media_type="movie", user_id=u.id))
+        db.commit()
+        db.close()
+
+    def give_up(self):
+        FakeJellyfin.listings = [[OTHER]]
+        self.download(upgrade=False)
+
+    def test_told_when_it_is_there_and_once(self):
+        self.give_up()
+        self.assertEqual([], self.said())
+        self.look(OTHER)
+        self.assertEqual([], self.said())
+        self.look(OTHER, NEW)
+        self.assertEqual([(1, READY, "new")], self.said())
+        late_imports.wait_for("movie", TMDB, "Film")
+        self.look(OTHER, NEW)
+        self.assertEqual(1, len(self.said()), "never twice")
+
+    def test_everyone_who_asked_and_the_admin_once(self):
+        self.ask("second")
+        self.ask("boss", admin=True)
+        self.give_up()
+        self.ask("joined-while-it-waited")
+        self.look(NEW)
+        self.assertEqual([1, 2, 4, 3], [u for u, _, _ in self.said()])
+
+    def test_control_found_at_once_is_told_at_once(self):
+        FakeJellyfin.listings = [[NEW]]
+        self.download(upgrade=False)
+        self.assertEqual([(1, READY, "new")], self.said())
+        self.assertEqual([], self.stored())
+
+    def stored(self):
+        db = self.Session()
+        try:
+            return [s.key for s in db.query(mdb.Setting).filter(mdb.Setting.key.like("late_notice:%"))]
+        finally:
+            db.close()
+
+    def test_a_restart_in_between(self):
+        self.give_up()
+        late_imports.reset()
+        self.assertEqual(0, self.look(NEW), "nobody is looking")
+        db = self.Session()
+        mdb.set_setting(db, "late_notice:movie:x", "no json")
+        late_imports.resume(db)
+        db.close()
+        self.assertEqual(1, self.look(NEW))
+        self.assertEqual([(1, READY, "new")], self.said())
+        self.assertEqual([], self.stored())
+
+    def test_the_message_is_stored_before_anyone_looks(self):
+        seen, wait_for = [], late_imports.wait_for
+        with mock.patch.object(late_imports, "wait_for",
+                               lambda *a: seen.append(self.stored()) or wait_for(*a)):
+            self.give_up()
+        self.assertEqual([[f"late_notice:movie:{TMDB}"]], seen)
+
+    def test_a_refused_write_is_no_message_yet(self):
+        self.give_up()
+        with mock.patch.object(FakeJellyfin, "set_item_owned_tags", lambda *a, **k: "post_failed", create=True):
+            self.look(NEW)
+        self.assertEqual([], self.said())
+        self.look(NEW)
+        self.assertEqual(1, len(self.said()))
+
+    def test_deleted_while_it_waited_says_nothing(self):
+        self.give_up()
+        db = self.Session()
+        db.query(mdb.Movie).delete()
+        db.commit()
+        db.close()
+        self.look(NEW)
+        self.assertEqual(([], []), (self.said(), self.stored()))
+
+    def test_never_found_is_told_at_the_limit(self):
+        """Jellyfin down, or it lists the film in a way Tentacle can't match."""
+        self.give_up()
+        waiting = dict(late_imports._waiting)
+        for entry in waiting.values():
+            entry["until"] = 0
+        with mock.patch("models.database.SessionLocal", self.Session), \
+                mock.patch.object(late_imports, "look_once", side_effect=RuntimeError("Jellyfin is down")), \
+                mock.patch.object(late_imports.time, "sleep", lambda s: None):
+            late_imports._run()
+        self.assertEqual([READY], [m for _, m, _ in self.said()])
+        self.assertEqual(([], {}), (self.stored(), late_imports._waiting))
+
+    def test_an_upgrade_that_gave_up_says_nothing(self):
+        FakeJellyfin.listings = [[OTHER]]
+        self.download(upgrade=True)
+        self.look(NEW)
+        self.assertEqual([], self.said())
+
 
 class SonarrDownload(unittest.TestCase):
 
@@ -153,6 +269,18 @@ class SonarrDownload(unittest.TestCase):
             listing[:] = [vod, real]
             self.assertEqual(1, late_imports.look_once())
         self.assertEqual(["real"], adds, "the download folder's item, not the VOD one")
+
+
+class TheMessageOfAShow(unittest.TestCase):
+    def test_a_second_episode_joins_the_message(self):
+        db = mock.Mock()
+        store = {}
+        with mock.patch.object(mdb, "get_setting", lambda d, k, x="": store.get(k, x)), \
+                mock.patch.object(mdb, "set_setting", lambda d, k, v: store.__setitem__(k, v)):
+            late_imports.tell_when_there(db, "series", 7, "Show", "Show - S01E01 has completed and is ready to watch")
+            self.assertIn("S01E01", store["late_notice:series:7"])
+            late_imports.tell_when_there(db, "series", 7, "Show", "Show - S01E02 has completed and is ready to watch")
+        self.assertIn("New episodes of Show have", store["late_notice:series:7"])
 
 
 class TheWorker(unittest.TestCase):
