@@ -355,6 +355,8 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | POST | `/api/subtitles/{item_id}/another` | user | subtitles.py:another (`{"language"}`: "Subtitles wrong? Get another") |
 | GET | `/api/similar/{media_type}/{tmdb_id}` | user | similar.py:related (TMDB collection / recommendations / similar ids for the plugin's More Like This, kept 7 days, plus `tentacle_tags` and `library`: the Jellyfin ids of those in the library, from Discover's cached library map (`_get_jellyfin_tmdb_items`, refreshed in the background, never waited for) and Tentacle's rows; #292) |
 | GET | `/api/settings/raw` | admin | settings.py:get_settings_raw |
+| GET | `/api/settings/artwork-language` | admin | settings.py:get_artwork_language (household artwork language, choices, logo-check progress; #888) |
+| POST | `/api/settings/artwork-language` | admin | settings.py:set_artwork_language (`{"language": "fr"}`, "" = same as Jellyfin) |
 | GET | `/api/settings/schedule-info` | admin | settings.py:schedule_info |
 | POST | `/api/settings/service-options` | admin | settings.py:service_options |
 | GET | `/api/settings/stale-files` | admin | settings.py:check_stale_files |

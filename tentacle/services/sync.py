@@ -2425,6 +2425,8 @@ def sync_provider(
             _check_vod_root_before_sync(db, Series, vod_series_path, "shows")
             _check_disk_before_sync(vod_series_path)
 
+        from services.artwork_language import refresh as _artwork_language
+        _artwork_language(db)          # the pictures the .nfo files name are in it (#888)
         tmdb = TMDBService(bearer_token, data_dir, match_threshold)
         client = make_provider_client(provider)
         if isinstance(client, M3UClient):

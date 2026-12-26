@@ -255,6 +255,30 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
     return {"success": True}
 
 
+class ArtworkLanguage(BaseModel):
+    language: str = ""   # two letters, "" = the same as Jellyfin's server language
+
+
+@router.get("/artwork-language")
+def get_artwork_language(db: Session = Depends(get_db)):
+    """The household's artwork language (#888) and how far the logo check got."""
+    from services import artwork_check, artwork_language
+    status = artwork_language.status(db)
+    return {**status, "progress": artwork_check.summary(db, status["effective"])}
+
+
+@router.post("/artwork-language")
+def set_artwork_language(body: ArtworkLanguage, db: Session = Depends(get_db)):
+    from services import artwork_language
+    code = (body.language or "").strip().lower()
+    if code and code not in {c for c, _, _ in artwork_language.choices()}:
+        raise HTTPException(400, "That isn't one of the languages.")
+    set_setting(db, artwork_language.SETTING, code)
+    artwork_language.refresh(db)
+    _log.info(f"[Artwork] Artwork language: {code or 'same as Jellyfin'}")
+    return get_artwork_language(db)
+
+
 @router.get("/schedule-info")
 def schedule_info():
     """Sync schedule as a friendly time + the effective timezone + next run time.

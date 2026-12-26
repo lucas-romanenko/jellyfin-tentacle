@@ -488,6 +488,28 @@ read that row.
   (`write_video`, `rewrite_strm`) write through `_write_strm()` as well;
   `write_video` repairs a blank or cut-short YouTube `.strm`.
 
+## Artwork language (#888)
+
+One household language for artwork (Server → Settings → Advanced →
+Artwork language; "" = Jellyfin's server "Preferred metadata language",
+else English): `services/artwork_language.py`. Logo order: household
+language → the title's own language → no language, never another;
+backdrop: textless first; poster: household language first.
+
+- New `.nfo` files: the details request (`tmdb.py` `_details_params`)
+  appends `images` with `include_image_language=<lang>,null`; the picks go
+  into `poster_path` / `backdrop_path` / `logo_path`, and `nfo.py` writes
+  `<thumb aspect="clearlogo">` (Jellyfin 10.11 takes it over its own pick).
+  A cached details answer picked for another language is fetched again.
+- Logos Jellyfin already saved: `services/artwork_check.py`, every 15 min,
+  50 titles (Tentacle's movies/series only), newest first. Jellyfin keeps a
+  downloaded logo at TMDB's original size, so the size tells which TMDB logo
+  (and language) it is. Foreign → the best fitting one is downloaded
+  (`/Items/{id}/RemoteImages/Download`); none fits → removed; a size TMDB
+  doesn't have (an upload) → left. `artwork_checks` keeps one row per title
+  and language; rechecked weekly while new (60 days) or when Jellyfin brings
+  a removed logo back. Existing backdrops are not swapped.
+
 ## How changes reach the clients
 
 | Channel | Client | How |
