@@ -2267,11 +2267,13 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   never a title card; a folder unless its newest is a title card) and, for
   `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo. Own
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
-  (set/left/theirs; `pending` = sent, not read back yet: settled next pass
-  and still removed by Off; logo `none` = TMDB has none, `logo_lang` = the
+  (set/left/theirs; `pending` = sent but the answer was lost: the tag column
+  holds `sha:` + the hash of what was sent, and the next pass (or Off) claims
+  the picture there only when its bytes are that, else `theirs`; logo `none` = TMDB has none, `logo_lang` = the
   artwork language it was picked in, picked again when that changes, never
   while the language is only the fallback, `_art_language`). A failed TMDB
-  logo download is tried again (one that isn't a picture: 3 times). Off keeps
+  logo download is tried again (one that isn't a picture or is gone: 3
+  times); TMDB down stops the pass's logos, two Jellyfin errors its part. Off keeps
   a row whose background/logo a person removed or set (state `off`), so On
   never sets those again. Jellyfin lists backdrops
   in `BackdropImageTags`, not `ImageTags`, and POST Images/Backdrop with no
