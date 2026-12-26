@@ -12,8 +12,9 @@ because it is just a channel picture; Jellyfin needs nothing new.
 
 The same picture, with its own title, tells a viewer when the provider
 doesn't send a channel ("Not coming through") or when someone else holds the
-provider's connections ("Connection in use"), instead of a spinner and a
-playback error.
+provider's connections ("Connection in use"), or when recording protection
+keeps the connection for a recording ("Live TV paused for a recording",
+#915), instead of a spinner and a playback error.
 
 Only viewers get it. A recording of such a channel is still refused (503,
 Jellyfin retries a minute later) so a recording never saves the slate.
@@ -91,6 +92,49 @@ def connection_in_use(limit: int = 1) -> tuple:
     return ("Connection in use", first, "Try again when someone stops watching")
 
 
+def _clock(end: datetime, tz) -> str:
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    return end.astimezone(tz).strftime("%I:%M %p").lstrip("0")
+
+
+def _fit(text: str, room: int) -> str:
+    return text if len(text) <= room else text[:max(1, room - 1)].rstrip() + "\u2026"
+
+
+# What fits across the 1280-wide picture: the first line (40 px) and the second (34 px)
+_LINE1, _LINE2 = 48, 56
+
+
+def recording_protected(recordings: list, tz=None, now: Optional[datetime] = None) -> tuple:
+    """The slate when recording protection refused a viewer (#915): which
+    recording holds the connection, until about when, and what can still be
+    watched (a channel being recorded is shared at no cost). `recordings`:
+    (channel name, programme title or None, programme end or None) of each
+    recording running on that provider account. No time is promised when
+    an end is unknown or already past (a recording in its post-padding still
+    holds the connection)."""
+    tz = tz or datetime.now().astimezone().tzinfo
+    now = now or datetime.now(timezone.utc)
+    recs = [r for r in recordings if r and r[0]]
+    ends = [r[2] if r[2] is None or r[2].tzinfo else r[2].replace(tzinfo=timezone.utc) for r in recs]
+    ends = ends if ends and all(e is not None and e > now for e in ends) else []
+    title = "Live TV paused for a recording"
+    if not recs:
+        return (title, "A recording is using the provider connection",
+                "Other channels open again when it ends")
+    after = f"after {_clock(max(ends), tz)}" if ends else ("when it ends" if len(recs) == 1 else "when they end")
+    if len(recs) == 1:
+        channel, programme, _ = recs[0]
+        # The time is the point of the second line: the channel name gives way
+        channel = _fit(channel, min(18, _LINE2 - len(f"Watch  now, or anything else {after}")))
+        first = (f"Recording {_fit(programme, _LINE1 - len(channel) - 14)} on {channel}" if programme
+                 else f"{channel} is being recorded")
+        return (title, first, _fit(f"Watch {channel} now, or anything else {after}", _LINE2))
+    return (title, _fit(f"{len(recs)} recordings: " + ", ".join(r[0] for r in recs), _LINE1),
+            f"Watch those now, or anything else {after}")
+
+
 def unavailable(event, channel_name: str) -> tuple:
     """The slate's two lines when the provider served its placeholder."""
     if isinstance(event, dict) and event.get("title"):
@@ -124,7 +168,7 @@ async def _render(lines: tuple) -> Optional[bytes]:
             path = os.path.join(d, f"{i}.txt")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-            draws.append(f"drawtext=fontfile='{font}':textfile='{path}':fontsize={size}:fontcolor={color}"
+            draws.append(f"drawtext=fontfile='{font}':textfile='{path}':expansion=none:fontsize={size}:fontcolor={color}"
                          f":x=(w-text_w)/2:y=(h-text_h)/2+{dy}")
         args = [ffmpeg, "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", f"color=c=0x101418:s=1280x720:r=30:d={SECONDS}",

@@ -53,16 +53,24 @@
   var PAGE = 500;                 // favourites per request (paged to the end)
   var POLL_MS = 10000;            // no websocket: read again this often
   var CHANNEL_REFRESH_MS = 60000; // what's on now / progress bars
-  var FIELDS = 'PrimaryImageAspectRatio,ProductionYear,PremiereDate,Tags';
+  var FIELDS = 'PrimaryImageAspectRatio,ProductionYear,PremiereDate,Tags,SortName';
+  var SEE_ALL_OVER = 20;          // a row longer than this also opens as a page (#1123)
 
   var FAV = {
     active: false,
     container: null,
     rowsEl: null,
     userId: '',
-    data: { items: null, channels: null, recordingIds: null },
+    data: { items: null, channels: null, recordingIds: null, unplayedIds: null },
     load: { busy: false, again: false, timer: null, at: 0, gen: 0 },
     rowKeys: {},
+    view: null,        // the "See all" page: { row, q, sort, unwatched, seed }, null = the rows
+    pageEl: null,
+    pageKey: '',
+    rowsScroll: 0,     // where the rows were scrolled to when a page opened
+    scroll: 0,         // where the whole page was when it was left (details, another tab)
+    cameFromRows: false,
+    unplayedTimer: null,
     socket: null,
     channelTimer: null,
     tick: null,
@@ -98,15 +106,26 @@
     return /[?&]tab=1\b/.test(h);
   }
 
+  // A row opened as a page: #/home?tab=1&fav=movies → 'movies' ('' = the rows)
+  function favRoute(hash) {
+    var h = hash == null ? (location.hash || '') : hash;
+    var isHome = /^#\/home(\.html)?\?/.test(h);
+    if (!isHome || !/[?&]tab=1\b/.test(h)) return '';
+    var m = /[?&]fav=([a-z]+)/.exec(h);
+    var key = m ? m[1] : '';
+    return ROWS.some(function (r) { return r.key === key; }) ? key : '';
+  }
+
   // ── Activate / Deactivate ──────────────────────────────────────────
 
   function activate() {
     if (window.TentacleStandAside && window.TentacleStandAside()) return; // TV layout — native page renders
-    if (FAV.active) { scheduleLoad(0); return; }
+    if (FAV.active) { showView(); scheduleLoad(0); return; }
     FAV.active = true;
     document.body.classList.add('tentacle-favorites-active');
     ensureContainer();
     FAV.container.style.display = 'block';
+    FAV.container.scrollTop = FAV.scroll;
     learnUser();
     watchSocket();
     // Back on the page: what it showed last time at once, then fresh lists.
@@ -120,7 +139,10 @@
     if (!FAV.active) return;
     FAV.active = false;
     document.body.classList.remove('tentacle-favorites-active');
-    if (FAV.container) FAV.container.style.display = 'none';
+    if (FAV.container) {
+      FAV.scroll = FAV.container.scrollTop;
+      FAV.container.style.display = 'none';
+    }
     clearTimeout(FAV.channelTimer);
     FAV.channelTimer = null;
   }
@@ -132,11 +154,15 @@
     var el = document.createElement('div');
     el.id = 'tentacleFavoritesContainer';
     // No page title: the navbar's Favorites pill already says where you are.
-    el.innerHTML = '<div class="tfav-rows"><div class="tfav-loading"><div class="mh-spinner-sm"></div></div></div>';
+    el.innerHTML = '<div class="tfav-rows"><div class="tfav-loading"><div class="mh-spinner-sm"></div></div></div>' +
+                   '<div class="tfav-page" style="display:none"></div>';
     document.body.appendChild(el);
     el.addEventListener('click', onContainerClick);
+    el.addEventListener('input', onPageInput);
+    el.addEventListener('change', onPageInput);
     FAV.container = el;
     FAV.rowsEl = el.querySelector('.tfav-rows');
+    FAV.pageEl = el.querySelector('.tfav-page');
   }
 
   // ── Fetch ──────────────────────────────────────────────────────────
@@ -178,6 +204,7 @@
     });
 
     var channels = loadChannels(fresh);
+    if (FAV.view && FAV.view.unwatched) loadUnplayed();
 
     var recordings = apiGet('LiveTv/Recordings/Folders?userId=' + uid)
       .then(function (data) {
@@ -333,6 +360,7 @@
       prev = rowEl;
       if (FAV.rowKeys[p.def.key] === p.key) return;
       FAV.rowKeys[p.def.key] = p.key;
+      rowEl.querySelector('.mh-row-header').innerHTML = headerHtml(p.def, p.entries.length);
       var itemsEl = rowEl.querySelector('.mh-row-items');
       var left = itemsEl.scrollLeft;
       itemsEl.innerHTML = rowHtml(p, now);
@@ -349,6 +377,7 @@
     } else if (empty && any) {
       empty.remove();
     }
+    showView();
   }
 
   // What a card shows, to the minute for channels (programme and progress)
@@ -367,7 +396,7 @@
     row.className = 'mh-row tfav-row tfav-row-' + def.shape;
     row.setAttribute('data-row', def.key);
     row.innerHTML =
-      '<div class="mh-row-header"><h2 class="mh-row-title">' + esc(def.title) + '</h2></div>' +
+      '<div class="mh-row-header">' + headerHtml(def, 0) + '</div>' +
       '<div class="mh-row-scroll">' +
         '<div class="mh-row-arrow mh-row-arrow-left" data-scroll="-1">&#x2039;</div>' +
         '<div class="mh-row-items"></div>' +
@@ -378,6 +407,17 @@
       itemsEl.addEventListener('scroll', function () { updateArrows(row); }, { passive: true });
     }
     return row;
+  }
+
+  // The row's name and, past SEE_ALL_OVER titles, "See all N" (its own address,
+  // so Back works). Up to that the header is exactly what it always was.
+  function headerHtml(def, count) {
+    var html = '<h2 class="mh-row-title">' + esc(def.title) + '</h2>';
+    if (count > SEE_ALL_OVER) {
+      html += '<a class="tfav-see-all" href="' + escAttr('#/home?tab=1&fav=' + def.key) + '" data-see-all="' +
+              escAttr(def.key) + '">See all ' + count + '</a>';
+    }
+    return html;
   }
 
   // Arrows only where there is more to scroll to.
@@ -503,9 +543,204 @@
       '</div>';
   }
 
+  // ── A row as a page ("See all", #1123) ─────────────────────────────
+  //
+  // Drawn from the list the rows already hold: no request to open it, sort or
+  // search it. "Not watched yet" asks Jellyfin once for which favourites are
+  // unplayed (ids only), and again when something is watched while it's on.
+  // Nothing is saved: the sort and search are the moment's, so there is no
+  // setting for anyone to find.
+
+  var SORTS = {
+    lineup: 'Channel number', az: 'A to Z', newest: 'Newest first', rating: 'Best rated',
+    shortest: 'Shortest first', random: 'Surprise me',
+  };
+
+  function sortsFor(def) {
+    var keys = def.shape === 'channel' ? ['lineup', 'az']
+      : def.key === 'movies' ? ['az', 'newest', 'rating', 'shortest', 'random']
+      : ['az', 'newest', 'rating', 'random'];
+    return keys.map(function (k) { return [k, SORTS[k]]; });
+  }
+
+  function fold(str) {
+    var s = String(str || '');
+    try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* old engine */ }
+    return s.toLowerCase();
+  }
+
+  function sortName(it) { return fold(it.SortName || it.Name); }
+
+  function released(it) {
+    var t = it.PremiereDate ? Date.parse(it.PremiereDate) : NaN;
+    if (isNaN(t) && it.ProductionYear) t = Date.UTC(it.ProductionYear, 0, 1);
+    return isNaN(t) ? null : t;
+  }
+
+  // Seeded, so a live update doesn't reshuffle what someone is looking at.
+  function shuffled(list, seed) {
+    var a = list.slice(), x = (seed >>> 0) || 1;
+    var rnd = function () { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 4294967296; };
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(rnd() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  // Larger first (desc) or smaller first, titles without a value last, then A to Z.
+  function byValue(get, desc) {
+    return function (a, b) {
+      var va = get(a.item), vb = get(b.item);
+      if ((va == null) !== (vb == null)) return va == null ? 1 : -1;
+      if (va != null && va !== vb) return desc ? vb - va : va - vb;
+      return sortName(a.item) < sortName(b.item) ? -1 : sortName(a.item) > sortName(b.item) ? 1 : 0;
+    };
+  }
+
+  // What the page shows: entries of one row, searched, filtered, sorted.
+  function pageEntries(entries, def, opts) {
+    opts = opts || {};
+    var offered = sortsFor(def).map(function (s) { return s[0]; });
+    var sort = offered.indexOf(opts.sort) >= 0 ? opts.sort : offered[0];
+    var q = fold(opts.q).trim();
+    var list = entries.filter(function (e) {
+      if (opts.unwatched && e.kind !== 'channel' && !(opts.unplayedIds || {})[normId(e.item.Id)]) return false;
+      return !q || fold((e.item.Name || '') + ' ' + (e.item.SeriesName || '')).indexOf(q) >= 0;
+    });
+    if (sort === 'lineup') return list;
+    if (sort === 'random') return shuffled(list, opts.seed);
+    var cmp = sort === 'newest' ? byValue(released, true)
+      : sort === 'rating' ? byValue(function (it) { return it.CommunityRating == null ? null : it.CommunityRating; }, true)
+      : sort === 'shortest' ? byValue(function (it) { return it.RunTimeTicks || null; }, false)
+      : byValue(function () { return null; }, false);
+    return list.slice().sort(cmp);
+  }
+
+  function toolbarHtml(def, count) {
+    var opts = sortsFor(def).map(function (s) {
+      return '<option value="' + s[0] + '">' + esc(s[1]) + '</option>';
+    }).join('');
+    return '<div class="tfav-page-bar">' +
+        '<button class="tfav-page-back" data-fav-back="1" aria-label="Back to Favorites">&#x2039; Favorites</button>' +
+        '<h1 class="tfav-page-title">' + esc(def.title) + ' <span class="tfav-page-count">' + count + '</span></h1>' +
+        '<div class="tfav-page-tools">' +
+          '<input class="tfav-page-search" type="search" placeholder="Search ' + escAttr(def.title.toLowerCase()) +
+            '" aria-label="Search" autocomplete="off" data-fav-q="1">' +
+          '<select class="tfav-page-sort" aria-label="Sort" data-fav-sort="1">' + opts + '</select>' +
+          (def.shape === 'channel' ? '' :
+            '<label class="tfav-page-unwatched"><input type="checkbox" data-fav-unwatched="1"> Not watched yet</label>') +
+        '</div>' +
+      '</div>';
+  }
+
+  function gridHtml(entries, def, now) {
+    if (!entries.length) return '<div class="tfav-none">Nothing here matches.</div>';
+    return rowHtml({ def: def, entries: entries }, now);
+  }
+
+  function rowOf(key, now) {
+    var plans = planRows(FAV.data, now);
+    for (var i = 0; i < plans.length; i++) if (plans[i].def.key === key) return plans[i];
+    var def = ROWS.filter(function (r) { return r.key === key; })[0];
+    return { def: def, entries: [] };   // emptied meanwhile: the page stays, empty
+  }
+
+  // Rows or a page, as the address says.
+  function showView() {
+    if (!FAV.active || !FAV.container || !FAV.pageEl) return;
+    var key = favRoute();
+    if (key && FAV.data.items === null) return;   // drawn once the list is in
+    if (!key) {
+      if (!FAV.view) return;
+      FAV.view = null;
+      FAV.pageKey = '';
+      FAV.pageEl.style.display = 'none';
+      FAV.pageEl.innerHTML = '';
+      FAV.rowsEl.style.display = '';
+      FAV.container.scrollTop = FAV.rowsScroll;
+      return;
+    }
+    if (!FAV.view || FAV.view.row !== key) {
+      if (!FAV.view) FAV.rowsScroll = FAV.container.scrollTop;
+      var def = ROWS.filter(function (r) { return r.key === key; })[0];
+      FAV.view = { row: key, q: '', sort: sortsFor(def)[0][0], unwatched: false, seed: 1 };
+      FAV.pageKey = '';
+      FAV.pageEl.innerHTML = toolbarHtml(def, 0) + '<div class="tfav-grid tfav-grid-' + def.shape + '"></div>';
+      FAV.rowsEl.style.display = 'none';
+      FAV.pageEl.style.display = '';
+      FAV.container.scrollTop = 0;
+    }
+    renderPage();
+  }
+
+  function renderPage() {
+    if (!FAV.view || !FAV.pageEl) return;
+    var v = FAV.view, now = Date.now();
+    var row = rowOf(v.row, now);
+    var grid = FAV.pageEl.querySelector('.tfav-grid');
+    if (!grid) return;
+    if (v.unwatched && !FAV.data.unplayedIds) {
+      grid.innerHTML = '<div class="tfav-loading"><div class="mh-spinner-sm"></div></div>';
+      FAV.pageKey = '';
+      return;
+    }
+    var list = pageEntries(row.entries, row.def, {
+      q: v.q, sort: v.sort, seed: v.seed, unwatched: v.unwatched, unplayedIds: FAV.data.unplayedIds,
+    });
+    var key = [v.q, v.sort, v.seed, v.unwatched, row.entries.length].join('/') + '#' +
+              list.map(function (e) { return entryKey(e, now); }).join('|');
+    if (key === FAV.pageKey) return;
+    FAV.pageKey = key;
+    var count = FAV.pageEl.querySelector('.tfav-page-count');
+    if (count) count.textContent = list.length === row.entries.length ? String(list.length) : list.length + ' of ' + row.entries.length;
+    grid.innerHTML = gridHtml(list, row.def, now);
+  }
+
+  // Which favourites aren't watched yet: ids only, no pictures.
+  function loadUnplayed() {
+    var uid = learnUser();
+    if (!uid || !api()) return Promise.resolve();
+    return fetchAllPages('Users/' + uid + '/Items?Filters=IsFavorite,IsUnplayed&Recursive=true' +
+                         '&ExcludeItemTypes=TvChannel,Program&EnableImages=false&EnableUserData=false')
+      .then(function (list) {
+        var ids = {};
+        list.forEach(function (i) { ids[normId(i.Id)] = true; });
+        FAV.data.unplayedIds = ids;
+        renderPage();
+      })
+      .catch(function (e) { console.warn('[Tentacle Favorites] watched state unavailable', e); });
+  }
+
+  function onPageInput(e) {
+    var t = e.target;
+    if (!FAV.view || !t || !t.getAttribute) return;
+    if (t.getAttribute('data-fav-q')) {
+      FAV.view.q = t.value || '';
+    } else if (t.getAttribute('data-fav-sort') && e.type === 'change') {
+      FAV.view.sort = t.value;
+      if (t.value === 'random') FAV.view.seed = Math.floor(Math.random() * 4294967295) + 1;
+    } else if (t.getAttribute('data-fav-unwatched') && e.type === 'change') {
+      FAV.view.unwatched = !!t.checked;
+      if (FAV.view.unwatched) loadUnplayed();
+    } else {
+      return;
+    }
+    renderPage();
+  }
+
   // ── Interactions ───────────────────────────────────────────────────
 
   function onContainerClick(e) {
+    if (e.target.closest('[data-see-all]')) { FAV.cameFromRows = true; return; }   // the link navigates
+    if (e.target.closest('[data-fav-back]')) {
+      // Back to the rows: the browser's own Back when we came from them
+      // (their scroll comes with it), else straight to Favorites.
+      if (FAV.cameFromRows && window.history && history.length > 1) history.back();
+      else location.hash = '#/home?tab=1';
+      FAV.cameFromRows = false;
+      return;
+    }
     var arrow = e.target.closest('[data-scroll]');
     if (arrow) {
       var items = arrow.parentElement.querySelector('.mh-row-items');
@@ -619,6 +854,11 @@
       if (!d || (FAV.userId && normId(d.UserId) !== normId(FAV.userId))) return;
       var favChange = (d.UserDataList || []).some(function (u) { return typeof u.IsFavorite === 'boolean'; });
       if (favChange) scheduleLoad(150);
+      var played = (d.UserDataList || []).some(function (u) { return typeof u.Played === 'boolean'; });
+      if (played && FAV.view && FAV.view.unwatched) {
+        clearTimeout(FAV.unplayedTimer);
+        FAV.unplayedTimer = setTimeout(loadUnplayed, 300);
+      }
     } else if (msg.MessageType === 'LibraryChanged') {
       // a channel renamed, a YouTube channel followed, an item gone
       scheduleLoad(1500);
@@ -664,7 +904,9 @@
     hide: function () { deactivate(); },
     // For the unit tests (tests/test_favorites_rows.py)
     internals: { FAV: FAV, ROWS: ROWS, classify: classify, planRows: planRows, rowHtml: rowHtml, onMessage: onMessage,
-                 fetchAllPages: fetchAllPages, unfavorite: unfavorite, scheduleLoad: scheduleLoad },
+                 fetchAllPages: fetchAllPages, unfavorite: unfavorite, scheduleLoad: scheduleLoad,
+                 headerHtml: headerHtml, favRoute: favRoute, sortsFor: sortsFor, pageEntries: pageEntries,
+                 toolbarHtml: toolbarHtml, gridHtml: gridHtml, loadUnplayed: loadUnplayed },
   };
 
   // Initial check (deep link / refresh straight onto the favorites route)

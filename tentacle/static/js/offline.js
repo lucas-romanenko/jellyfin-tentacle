@@ -384,6 +384,7 @@ function _offProgressWords(rec, live, got) {
 }
 
 function _offServerWords(rec) {
+  if (rec.server_waiting) return 'Waiting: the connection to your provider is in use';
   const pct = Math.min(99, Math.floor((rec.server_fraction || 0) * 100));
   return pct > 0 ? `Getting ready on the server · ${pct}%` : 'Getting ready on the server';
 }
@@ -523,7 +524,7 @@ async function offlineSave(itemId, btn, season) {
 function _offServerState(got) {
   if (got.state === 'ready') return { state: 'waiting', size: got.size || 0, server_fraction: 1, error: '' };
   if (got.state === 'failed') return { state: 'failed', fatal: false, error: got.error || 'The server couldn’t get it ready.' };
-  return { state: 'preparing', server_fraction: got.fraction || 0, size: got.estimate || 0, error: '' };
+  return { state: 'preparing', server_fraction: got.fraction || 0, server_waiting: !!got.waiting, size: got.estimate || 0, error: '' };
 }
 
 // While something is being got ready on the server: ask how far it got.
@@ -559,9 +560,10 @@ async function _offPoll() {
       const change = _offServerState(a);
       if (change.state === 'preparing') {
         rec.server_fraction = change.server_fraction;
+        rec.server_waiting = change.server_waiting;
         rec.size = change.size || rec.size;
         _offShowProgress(rec.id);
-        await _offUpdate(rec.id, { server_fraction: change.server_fraction, size: rec.size });
+        await _offUpdate(rec.id, { server_fraction: change.server_fraction, server_waiting: change.server_waiting, size: rec.size });
         continue;
       }
       await _offUpdate(rec.id, change);

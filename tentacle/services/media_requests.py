@@ -456,7 +456,8 @@ def _more_of_existing(db: Session, out: RequestOutcome, sonarr, tmdb_id: Optiona
             return False
         # The other person's request may have added it a moment ago: before
         # Sonarr has set it up, its own monitoring would undo this one.
-        episodes, _ = sonarr._await_series_setup(series["id"], None)
+        # Set up and without episodes: announced, nothing dated yet.
+        episodes, _ = sonarr._await_series_setup(series["id"], None, none_yet=True)
         if episodes is None:
             raise RuntimeError("Sonarr has not finished setting it up")
         files = {f.get("id"): f.get("path") for f in sonarr.get_episode_files(series["id"])}
@@ -485,7 +486,7 @@ def _more_of_existing(db: Session, out: RequestOutcome, sonarr, tmdb_id: Optiona
         out.report.record(ADDED)
         out.added.append(key)
     out.in_library = bool(wanted) and not missing and not follow
-    if user_id is not None and (new or follow or missing):
+    if user_id is not None and (new or follow or missing or not episodes):
         # Something is still to come, so they are told when it's there (#959).
         askers = {uid for (uid,) in db.query(DownloadRequest.user_id).filter(
             DownloadRequest.tmdb_id == key, DownloadRequest.media_type == "series")}

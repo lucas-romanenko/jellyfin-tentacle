@@ -204,7 +204,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | DELETE | `/api/live/reserve/{channel_id}` | admin or internal | livetv.py:live_unreserve |
 | POST | `/api/live/setup` | admin | my_livetv.py:live_setup_now |
 | GET | `/api/live/status` | admin | livetv.py:live_status |
-| GET | `/api/live/logo/{name}` | none | livetv.py:channel_logo_copy (Tentacle's copy of a channel logo that went dead, services/channel_logos.py; only hash-named files of the logo cache) |
+| GET | `/api/live/logo/{name}` | none | livetv.py:channel_logo_copy (Tentacle's framed copy of a channel logo, also of one that went dead, services/channel_logos.py; only hash-named files of the logo cache) |
 | GET | `/api/live/stream/{channel_id}` | none | livetv.py:stream_proxy |
 | GET | `/api/live/streams` | admin or internal | livetv.py:live_streams |
 | GET | `/api/live/multiview` | signed in | multiview.py:multiview_state (can this person start a multi-view now on `?deviceId=`: `can_start`, `max_tiles` from free connections with recordings starting within 30 min set aside, `message` when not; their running `session` on that device) |
@@ -355,6 +355,8 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | POST | `/api/subtitles/{item_id}/another` | user | subtitles.py:another (`{"language"}`: "Subtitles wrong? Get another") |
 | GET | `/api/similar/{media_type}/{tmdb_id}` | user | similar.py:related (TMDB collection / recommendations / similar ids for the plugin's More Like This, kept 7 days, plus `tentacle_tags` and `library`: the Jellyfin ids of those in the library, from Discover's cached library map (`_get_jellyfin_tmdb_items`, refreshed in the background, never waited for) and Tentacle's rows; #292) |
 | GET | `/api/settings/raw` | admin | settings.py:get_settings_raw |
+| GET | `/api/settings/artwork-language` | admin | settings.py:get_artwork_language (household artwork language, choices, logo-check progress; #888) |
+| POST | `/api/settings/artwork-language` | admin | settings.py:set_artwork_language (`{"language": "fr"}`, "" = same as Jellyfin) |
 | GET | `/api/settings/schedule-info` | admin | settings.py:schedule_info |
 | POST | `/api/settings/service-options` | admin | settings.py:service_options |
 | GET | `/api/settings/stale-files` | admin | settings.py:check_stale_files |

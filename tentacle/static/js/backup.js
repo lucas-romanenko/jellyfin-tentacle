@@ -22,6 +22,7 @@ const bk = {
   preview: null,
   seq: 0,
   busy: false,
+  stale: false,      // choices changed, their preview not here yet
 };
 
 const BK_UNITS = {
@@ -197,6 +198,11 @@ function _bkBody(forRestore) {
 
 async function bkPreview() {
   const seq = ++bk.seq;
+  // Restore waits for what these choices would do: the question about what
+  // Replace removes comes from the preview.
+  bk.stale = true;
+  const go = document.getElementById('bk-go');
+  if (go) go.disabled = true;
   try {
     const p = await api('/api/backup/preview', { method: 'POST', body: _bkBody(false) });
     if (seq !== bk.seq) return;
@@ -210,6 +216,7 @@ async function bkPreview() {
     if (seq !== bk.seq) return;
     bk.preview = { error: e.message };
   }
+  bk.stale = false;
   _bkRenderRestore();
 }
 
@@ -300,7 +307,7 @@ function _bkRenderRestore() {
     ${people}
     ${leftOut}
     <div class="bk-actions" style="margin-top:14px">
-      <button class="btn ${replacing.length ? 'btn-danger' : 'btn-primary'}" id="bk-go" onclick="bkRestore()" ${work && !bk.busy ? '' : 'disabled'}>${bk.busy ? 'Restoring…' : 'Restore'}</button>
+      <button class="btn ${replacing.length ? 'btn-danger' : 'btn-primary'}" id="bk-go" onclick="bkRestore()" ${work && !bk.busy && !bk.stale ? '' : 'disabled'}>${bk.busy ? 'Restoring…' : 'Restore'}</button>
       <button class="btn btn-secondary" onclick="bkCancel()">Cancel</button>
       <span class="fam-hint" style="margin:0">${work ? 'Your setup as it is now is saved first, so a restore can be undone.' : 'Nothing to restore with these choices.'}</span>
     </div>
@@ -332,7 +339,7 @@ function bkTickPerson(name, on) {
 
 async function bkRestore() {
   const p = bk.preview;
-  if (!p || bk.busy) return;
+  if (!p || bk.busy || bk.stale) return;
   const removing = Object.entries(p.parts).filter(([id, r]) => bk.parts[id]?.on && bk.parts[id]?.replace && r.removed)
     .map(([id, r]) => `${_bkN(r.removed, id)} (${_bkLabel(id)})`);
   if (removing.length && !confirm(`Replace removes ${removing.join(', ')} that the file doesn’t have. Restore?`)) return;

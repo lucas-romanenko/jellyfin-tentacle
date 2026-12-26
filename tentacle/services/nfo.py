@@ -125,6 +125,11 @@ def write_movie_nfo(
             backdrop_url = f"https://image.tmdb.org/t/p/w1280{metadata['backdrop_path']}"
             lines.append(f'  <fanart><thumb>{backdrop_url}</thumb></fanart>')
 
+        if metadata.get("logo_path"):
+            # The logo in the household's language (#888); Jellyfin takes it
+            # over its own pick, which falls back to any language.
+            lines.append(f'  <thumb aspect="clearlogo">https://image.tmdb.org/t/p/original{metadata["logo_path"]}</thumb>')
+
         lines.append('</movie>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')
@@ -197,6 +202,11 @@ def write_series_nfo(
         if metadata.get("backdrop_path"):
             backdrop_url = f"https://image.tmdb.org/t/p/w1280{metadata['backdrop_path']}"
             lines.append(f'  <fanart><thumb>{backdrop_url}</thumb></fanart>')
+
+        if metadata.get("logo_path"):
+            # The logo in the household's language (#888); Jellyfin takes it
+            # over its own pick, which falls back to any language.
+            lines.append(f'  <thumb aspect="clearlogo">https://image.tmdb.org/t/p/original{metadata["logo_path"]}</thumb>')
 
         lines.append('</tvshow>')
 

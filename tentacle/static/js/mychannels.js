@@ -244,7 +244,7 @@ function mychPick(type) {
 
 function _mychLogo(c) {
   return c.logo_url
-    ? `<img class="mych-logo" src="${escHtml(c.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.className='mych-logo none';this.removeAttribute('src')">`
+    ? `<img class="mych-logo" src="${escHtml(logoSrc(c.logo_url))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.className='mych-logo none';this.removeAttribute('src')">`
     : '<span class="mych-logo none"></span>';
 }
 

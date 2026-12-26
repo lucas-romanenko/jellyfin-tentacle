@@ -115,12 +115,17 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   hollow preview), keyed by channel id + start minute, re-read on
   `Timer*`/`SeriesTimer*` socket messages, Tentacle's `recordings` push
   and every minute.
-- **Recordings / Schedule** (`tentacle-recordings.js`): `#/livetv?tab=3`
+- **Recordings: Recorded | Scheduled** (`tentacle-recordings.js`): `#/livetv?tab=3`
   and `tab=4` (the guide's two buttons) are Tentacle pages styled like the
-  guide: Schedule = `TentacleDiscover/Recordings/upcoming` (+ rules as
-  chips; Jellyfin's `LiveTv/Timers` alone when Tentacle can't answer),
-  preview matches folded; Recordings = `LiveTv/Recordings` as cards (tap =
-  details page to play). Read-only: teams and rules are set in Tentacle.
+  guide, with the TV app's names and order (#1149): Scheduled =
+  `TentacleDiscover/Recordings/upcoming` (+ rules as chips; Jellyfin's
+  `LiveTv/Timers` alone when Tentacle can't answer), preview matches folded;
+  Recorded = `LiveTv/Recordings` in the TV app's rows (`groupRecordings`, the
+  same rules as the TV's `RecordingsLayout.kt`, both checked against
+  `tests/fixtures/recordings_layout_cases.json`): Recording now, Recently
+  recorded, Shows (one card per title, opening its recordings in place),
+  Movies, Sports, Other, Needs attention; a tick on a watched card, a bar
+  on a started one. Read-only: teams and rules are set in Tentacle.
 - **RecordingRetime** (`Services/RecordingRetime.cs`, `Api/RecordingRetimeController.cs`, #869):
   Tentacle's `recording_check` asks per finished recording. Only `.ts` files
   in `IRecordingsManager.GetRecordingFolders()`, never one with
@@ -196,6 +201,14 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   redrawn only when their cards changed (scroll kept). No socket: every 10 s.
   Measured (Jellyfin 10.11.8, a real install): first row 0.2-0.3 s after the tab opens, 0.9 s
   on a full reload; a star changed in Tentacle shows in 1.3 s in two tabs.
+  **See all (#1123):** a row of more than 20 (`SEE_ALL_OVER`) gets a link to
+  `#/home?tab=1&fav=<row key>`; `favRoute()` reads it and `showView()` hides
+  the rows (kept in the DOM, scroll saved) for a grid drawn from the same
+  list (`pageEntries`: search folded for case and accents, sorts per row from
+  `sortsFor`, a seeded shuffle so live updates don't reshuffle). "Not watched
+  yet" is one ids-only read (`Filters=IsFavorite,IsUnplayed`,
+  `EnableImages=false`), read again 300 ms after a UserDataChanged with
+  `Played` while it's ticked. Nothing is stored; no setting.
 - **Libraries list**: a fixed element on `<body>` (the pill's
   backdrop-filter breaks `position: fixed` inside it), so it must be given a
   top/left on every width, phones included, or it opens far below the

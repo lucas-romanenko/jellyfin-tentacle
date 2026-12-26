@@ -230,8 +230,11 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   when over. A check that fails itself leaves its alerts alone.
   `family_messages()` gives one plain line per area for everyone (no app
   names, addresses or codes): `/api/family/status`, the dashboard banner,
-  the plugin's Live TV page and the TV app; `ADMIN_AREAS` (storage) give
-  the family none.
+  the plugin's Live TV page and the TV app; `ADMIN_AREAS` (storage,
+  recordings) give the family none. Area `recordings` (#1041) is raised by
+  the recording scan, not by `check()`: `recording_rules/unbooked.py`, keys
+  `recgame:<rule>:<start>`; `clear_alert(tell=False)` ends one without a
+  "Fixed" message.
 - TV app: `GET /tv` redirects to the newest release APK (GitHub API, cached
   6 h); People shows each person's Tentacle TV app version from Jellyfin's
   `/Devices` (`AppName` "Tentacle Android TV", debug builds left out).
@@ -509,6 +512,34 @@ movies/series, then Sonarr/Radarr text-lookup titles TMDB lacks (TheTVDB).
   cached Jellyfin and *arr id maps; a stale map is used while it refreshes in
   the background (`_search_jellyfin_ids`, `_search_arr_ids`), only a first
   fetch ever is waited for (up to the same 2 s).
+
+## Release checks and Not found yet (`services/arr_insight.py`, #907)
+
+- A release check = Radarr/Sonarr's interactive search (every indexer) for a
+  Searching title, summed up as none / rejected / usable / delayed. The full
+  answer (releases, for Pick) lives in memory (`_checks`, 12 h); what it
+  found is kept in `ReleaseCheck` (one row per `title_key`): the last answer
+  and card line, `checks`, `same` (answers in a row equal to this one, same
+  episode for a show), `empty_since`, `last_seen`.
+- Automatic checks (`run_auto_checks`, every 10 min, 2 per run) back off on a
+  repeated none/rejected: 12 h × 2^(same-1), at most weekly
+  (`next_check_in`). It survives restarts. A none/rejected title whose check
+  turns usable gets `ask_arr_search` (Radarr/Sonarr grab from their own
+  search, never from a check), so "keep waiting" downloads it by itself.
+- `not_found(row)`: state none for `NOT_FOUND_AFTER` (3 days, no setting)
+  and at least 2 checks. `/api/activity` puts it on the searching item as
+  `not_found: {since, checks, days, line}`; the item stays in `searching` so
+  clients from before it list it there. The web dashboard and Jellyfin
+  Discover draw a "Not found yet" section (the TV app from its own release
+  with #907). Per person: only cancelling their own request (the existing
+  remove path; a title someone else asked for too stays, with its history;
+  removing it from Radarr/Sonarr drops the row). Nothing to set.
+- Automatic checks go through the whole searching list (`_searching_all`),
+  not Activity's first page, and mark each listed row `present_at`. A row
+  unchecked for 14 days, or out of the list for a day (downloaded, deleted
+  elsewhere), is stale: a new request of the title starts afresh. Rows older
+  than 30 days are deleted. `forget()` (Search again, a pick) hides the kept
+  card line until the next check; the counts and back-off stay.
 
 ## Folders Radarr/Sonarr don't know about (`services/untracked.py`, #871)
 
@@ -855,11 +886,26 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   `.strm` title removed (`media_files`) takes the subtitles beside it that
   have a `subtitle_files` row, unless a download shares the stem; anyone
   else's stay (test_wrong_match).
-- **A language the file lacks**: Jellyfin's remote subtitle search
-  (`/Items/{id}/RemoteSearch/Subtitles/{lang}`, the Open Subtitles plugin,
-  which needs a login even to search) and `/Providers/Subtitles/Subtitles/{id}`
-  for the file. Best first: SRT, not tried (`subtitle_tried`), not forced,
-  hash match, most downloaded; one that runs past the film's end is skipped.
+- **A language the file lacks**: only for the person watching, with subtitles
+  on, in their languages (`subtitles.wanted_languages`: mode always, or
+  foreign when the default sound track isn't one of theirs), recorded on the
+  job (`wanted`; `fetched` = asked already, so a replay doesn't ask again).
+  The season ahead, new downloads and Get-ready reads never fetch: a home
+  gets 5 downloads a day. Tentacle asks OpenSubtitles.com itself
+  (`services/opensubtitles.py`: its own app key `APP_KEY`, one per app as the
+  site's terms ask; an admin's optional account `opensubtitles_username` /
+  `opensubtitles_password` under Server > Settings > Services gives that
+  account's allowance). Search by IMDb/TMDB id (an episode by its show's id +
+  season/episode; params sorted, lower case), `POST /download {file_id}` ->
+  a link to the plain file. 406 (the day used up) rests the site until
+  `reset_time_utc`; meanwhile, and in a build with no app key, Jellyfin's
+  remote subtitle search (`/Items/{id}/RemoteSearch/Subtitles/{lang}`, its
+  Open Subtitles plugin, signed in) is used as before. The fetched text
+  says where it came from ("English from OpenSubtitles.com"): the site's
+  attribution, also on the Subtitles & skipping page. Best first: SRT, not
+  tried (`subtitle_tried`), not forced, not machine-translated, hash match,
+  most downloaded; one that runs past the film's end is skipped; at most 3
+  downloads per source.
   Lined up (`subtitle_sync.fit`): every shift within 90 s at 7 frame-rate
   ratios, scored by how much of the subtitle lands on speech (bit counts on
   ints), applied only when it beats the timing as it came by 8 points AND
@@ -1418,6 +1464,15 @@ User docs: `docs/features/live-tv.md`.
   and copied into `DATA_DIR/channel_logos` (`LiveLogo` rows); a dead one
   with a copy is served from `GET /api/live/logo/<file>`. A changed pick
   schedules the Live TV sync, whose `stale_logos` swaps Jellyfin's image.
+  #1043: a working logo under `SMALL_SIDE` (200 px, longest side of its
+  copy) gives way to a working library logo of `BIG_SIDE` (300 px) or
+  more; every copy is framed (`frame()`: empty border trimmed, centred on
+  a square with 10 % room per side, transparent or the logo's own solid
+  background; photos and SVGs kept as they came; copies named before
+  framing are framed in place by `reframe()`, no fetch), and with a
+  Tentacle address the guide gets the copy's URL. The dashboard loads
+  copies from its own origin (`logoSrc()` in app.js), since Tentacle's
+  address is the one Jellyfin reaches.
 - **Fast start** (jellyfin-notes.md "How long a live channel takes to
   start"): the lineup tuner never has Jellyfin's "Read at native frame
   rate" (not carried from an old tuner; switched off once on a tuner that
@@ -1443,8 +1498,19 @@ User docs: `docs/features/live-tv.md`.
   provider connections are in use") when the ceiling refuses a viewer, or
   the provider refuses while another stream of that provider runs here
   (most likely the account's own limit). Headers `X-Tentacle-Reason:
-  provider not delivering` / `connection in use`. Recordings keep the
-  refusal.
+  provider not delivering` / `connection in use`. **Live TV paused for a
+  recording** (#915, `livetv_slate.recording_protected`) when recording
+  protection refuses a viewer: "Recording <programme> on <channel> / Watch
+  <channel> now, or anything else after <end>" (the programme name is the
+  timer's `Name`, kept in `_recording_cache["titles"]`; the end is when the
+  connection is let go, EndDate + PostPaddingSeconds, in
+  `_recording_cache["until"]`, left out when unknown or past; several
+  recordings are listed by channel), header `recording protection`. Shown
+  only when a Jellyfin answer issued after the open began still says the
+  channel is not recording (else the empty 503), so a recording never
+  saves the picture.
+  Recordings keep the refusal (empty 503). Lines fit the 1280-wide picture
+  at 48 / 56 characters.
 - Stream format: Xtream channels (and M3U channels whose link is an Xtream panel's) open as continuous MPEG-TS (`.ts`) by
   default, HLS only when the account's `allowed_output_formats` lacks ts or
   the channel's ts open is refused outright (then remembered per channel
@@ -1817,6 +1883,16 @@ schedule or score service: games are found in the guide Tentacle serves.
 - `guide.py`: listings per lineup entry (pool key), mapped exactly like
   `hdhr_xmltv` (epg ids, folded networks' guides, `event_programmes()` for
   event channels; not stored anywhere).
+- `unbooked.py` (#1041): after each scan that could read Jellyfin's timers, a
+  game in a recording team rule's schedule starting within 24 h, with the
+  guide of most of the rule's channels (`_reach`: the median; event slots left
+  out, a played game's slot reads as tomorrow's) reaching more than GAME_LATE
+  past its start and no non-preview booking row of the rule within GAME_NEAR
+  (one nearer to another game is that game's: double-headers), raises an admin
+  alert (area `recordings`, once per game, also when the guide goes away and
+  comes back). A booking appearing clears it
+  ("It's booked now.", no Pushover); the game starting, the rule going to
+  preview, off or away clears it quietly. Home/away choice respected.
 - `plan.py` (pure): per rule, matched listings (plus the listing after a
   matching pregame show, plus same-time listings from an opponent's arena for
   a game an event slot names), grouped into events (team/series: starts within
@@ -1883,9 +1959,28 @@ schedule or score service: games are found in the guide Tentacle serves.
   channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
   "Ended", `recorded: false`; null for rows not ended). A kept "Not
   recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
-  rows. Not caught: a guide that never writes `Live:`, no description, a
-  renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
-  needs the title parsed as a game).
+  rows. Not caught by it: a guide that never writes `Live:`, no description.
+  Keyword matchup (`plan._keyword_matchup`, Skip replays on, #917): a title
+  that reads as a game (`match.game_key`: after a competition `:`/`|`,
+  `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;
+  one separator, sides of 5 words at most, no `_NOT_TEAM` word such as
+  highlights/edition/practice or an event word such as masters/open/cup;
+  the competition ignored, so "EuroCup: A - B"
+  = "European Cup: A - B"), only when the titles differ (the same title is
+  the same-programme rule's), with the same two teams and
+  the same description, one no other game in the rule's listings uses
+  (the teams alone would merge a series, a doubleheader or a Test's days),
+  as an earlier event of the plan that was a `Live` listing on the same
+  channel (a channel that writes `Live` writes it on its next live game
+  too; or the later listing is `previously_shown`) (it becomes that event's replay: the second
+  chance in `fit`) or such a recording that surely recorded (to reruns), 90 min
+  to 4 days before. Not a `Live` listing, `match.SERIES_WORDS` (playoffs,
+  finals, series, in either title), the return game (`same_game`: the
+  other team at home), a listing booked already (45 min), or an event slot
+  making a regular listing a replay. Events that were the renamed
+  listing's own replays are re-pointed to the game's first showing, so
+  `fit` still offers them as second chances. Not merged: the same game at
+  the same time on two channels under two names (two events, as before).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =
@@ -1981,7 +2076,11 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   league card (`cards.py`); show/film → TMDB backdrop through
   `TMDBService` at `tmdb_match_threshold`, `strict=True` (TMDB down = next
   source); the EPG programme's `icon_url` when about 16:9 (`is_safe_url`, no
-  redirects, 8 MB cap); a frame (`frames.py`); a title card. Posters: the
+  redirects, 8 MB cap); a frame (`frames.py`), never for a game without a
+  card (`what.could_show_score`: sport category or genre + two sides or a
+  competition word in the title; #1148: `no_frame` → title card, in
+  `refresh_frame` too, and `upgrade_games` swaps older frames, a few per
+  pass); a title card. Posters: the
   cards have poster layouts (`matchup_poster`, `league_poster`,
   `title_poster`), TMDB's `poster_path` (w780, `to_2x3`); a picture with no
   poster (guide, frame, TMDB without one) goes on a poster with the title

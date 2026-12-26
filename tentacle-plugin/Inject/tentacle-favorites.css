@@ -180,3 +180,125 @@ body.tentacle-favorites-active #indexPage {
 @media (min-width: 2560px) {
     .tfav-card-square { width: 190px; }
 }
+
+/* ==================== A row as a page ("See all", #1123) ==================== */
+
+.tfav-see-all {
+    margin-left: 14px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #a99ff9;
+    text-decoration: none;
+    white-space: nowrap;
+}
+.tfav-see-all:hover,
+.tfav-see-all:focus-visible {
+    color: #fff;
+    text-decoration: underline;
+}
+
+.tfav-page-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    margin-bottom: 18px;
+}
+
+.tfav-page-back {
+    background: none;
+    border: 0;
+    padding: 6px 0;
+    color: rgba(255, 255, 255, 0.7);
+    font: inherit;
+    font-size: 15px;
+    cursor: pointer;
+}
+.tfav-page-back:hover { color: #fff; }
+
+.tfav-page-title {
+    margin: 0;
+    font-size: 1.6em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.92);
+}
+.tfav-page-count {
+    font-weight: 400;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 0.75em;
+    margin-left: 4px;
+}
+
+.tfav-page-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin-left: auto;
+}
+
+.tfav-page-search,
+.tfav-page-sort {
+    height: 38px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #fff;
+    font: inherit;
+    font-size: 15px;
+    padding: 0 12px;
+    outline: none;
+}
+.tfav-page-search { width: 240px; }
+.tfav-page-sort option { background: #1d1a30; color: #fff; }
+.tfav-page-search:focus,
+.tfav-page-sort:focus { border-color: #7c6cf6; }
+
+.tfav-page-unwatched {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 15px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.tfav-page-unwatched input {
+    width: 18px;
+    height: 18px;
+    accent-color: #7c6cf6;
+    margin: 0;
+}
+
+/* The row's cards in a grid that fills the width */
+.tfav-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 18px 12px;
+}
+.tfav-grid-wide,
+.tfav-grid-channel {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.tfav-grid .mh-card {
+    width: auto;
+    min-width: 0;
+}
+
+.tfav-none {
+    padding: 60px 20px;
+    width: 100%;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.45);
+    font-size: 15px;
+}
+
+@media (max-width: 767px) {
+    .tfav-page-tools { margin-left: 0; width: 100%; }
+    .tfav-page-search { flex: 1 1 100%; width: auto; }
+    .tfav-page-sort { flex: 1 1 auto; }
+    .tfav-grid { gap: 14px 10px; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
+    .tfav-grid-wide,
+    .tfav-grid-channel { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+}

@@ -52,12 +52,20 @@ TITLE_POLL_SECONDS = 3
 
 def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) -> Optional[dict]:
     """Wait for a download to reach Jellyfin: found when it is there, not at
-    the end of a fixed wait. None after `seconds`."""
+    the end of a fixed wait. None after `seconds`; listed by then but not read
+    yet, Jellyfin is asked to read it, for the next look."""
     for _ in range(max(1, round(seconds / TITLE_POLL_SECONDS))):
         time.sleep(TITLE_POLL_SECONDS)
         found = jf.search_by_tmdb_id(tmdb_id, media_type, quick=True, **wanted)
         if found:
             return found
+    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
+    if title and name:
+        try:
+            if jf.read_new_item(media_type, title, name):
+                logger.info(f"[Jellyfin] '{title}' is listed but not read yet: asked Jellyfin to read it now")
+        except requests.RequestException as e:
+            logger.debug(f"[Jellyfin] '{title}' could not be asked for: {e}")
     return None
 
 
@@ -647,6 +655,24 @@ class JellyfinService:
         except requests.RequestException as e:
             logger.debug(f"[Jellyfin] search for '{title}' failed: {e}")
         return None
+
+    def read_new_item(self, media_type: str, title: str, name: str) -> bool:
+        """Have Jellyfin read a download it lists but hasn't read yet. Its scan
+        adds the items of a folder's new files at once, but reads each one (the
+        TMDB id a download is found by) when its turn comes: minutes later on a
+        large library. Asked for by itself, an item is read in seconds. Only
+        the item of this very file or folder, and only without a TMDB id. True
+        when Jellyfin was asked."""
+        # Not read yet, it goes by its folder's name: "Awake - The Life", not "Awake: The Life"
+        for term in dict.fromkeys((title, re.sub(r"\s*\(\d{4}\).*$|\.\w{2,4}$", "", name))):
+            data = self._get("/Items", params={
+                "Recursive": "true", "IncludeItemTypes": media_type, "SearchTerm": term,
+                "Fields": "ProviderIds,Path", "Limit": 200})
+            for item in (data or {}).get("Items") or []:
+                if not (item.get("ProviderIds") or {}).get("Tmdb") and \
+                        re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() == name.casefold():
+                    return self.refresh_item_metadata(item["Id"])
+        return False
 
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
@@ -2542,6 +2568,9 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
                 desired = list(row.tags or [])
                 add_only = by_title or per_id.get(row.tmdb_id, 0) > 1
                 listed = list(jf_item.get("Tags") or [])
+                if not add_only:
+                    from services.stale_download_tags import keep_on_push
+                    desired = keep_on_push(jf, jf_item, media_type, listed, desired)
                 wanted = (listed + [t for t in desired if t not in listed]) if add_only \
                     else merge_owned_tags(listed, desired, owned)
                 if sorted(wanted) == sorted(listed):
@@ -2568,6 +2597,12 @@ def sync_owned_tags(db, jf, log_prefix: str = "Pipeline", only: dict = None) -> 
         except Exception as e:
             counts["errors"] += 1
             logger.warning(f"[{log_prefix}] Checking for stale download tags failed: {e}")
+        # The other direction: a real file is downloaded, listed by Radarr/Sonarr or not (#1042)
+        try:
+            counts["written"] += stale_download_tags.add(db, jf)
+        except Exception as e:
+            counts["errors"] += 1
+            logger.warning(f"[{log_prefix}] Tagging files Radarr/Sonarr don't list failed: {e}")
     return counts
 
 

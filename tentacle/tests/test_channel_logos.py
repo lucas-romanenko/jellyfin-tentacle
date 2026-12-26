@@ -182,7 +182,7 @@ class Checks(LogoCase):
             self.db.commit()
             self.run_pass({url: ("dead", None, "HTTP 404")})
             if _ == 0:
-                self.assertIsNone(c.auto_logo_url, "one failure is not dead yet")
+                self.assertEqual("provider", c.auto_logo_source, "one failure is not dead yet")
         self.assertEqual("dead", self.db.get(mdb.LiveLogo, url).state)
         self.assertEqual(("cache", f"http://tentacle.lan:8888/api/live/logo/{file}"), (c.auto_logo_source, c.auto_logo_url))
         path, kind = CL.cached_file(file)
@@ -217,6 +217,158 @@ class Checks(LogoCase):
     def test_the_copy_route_only_serves_copies(self):
         self.assertIsNone(CL.cached_file("../t.db"))
         self.assertIsNone(CL.cached_file("0123456789abcdef0123.png"))
+
+
+def _pic(side, fill=(0, 0, 0, 0), box=None, ink=(200, 30, 30, 255), size=None) -> bytes:
+    """A PNG `side` square (or `size`), background `fill`, with a block of
+    `ink` over `box` (left, top, right, bottom); the whole picture when None."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", size or (side, side), fill)
+    ImageDraw.Draw(img).rectangle(box or (0, 0, img.width - 1, img.height - 1), fill=ink)
+    buf = BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _open(data):
+    from io import BytesIO
+    from PIL import Image
+    img = Image.open(BytesIO(data))
+    img.load()
+    return img.convert("RGBA")
+
+
+class SizeCounts(LogoCase):
+    """#1043: a provider's small resized copy gives way to a big library logo."""
+    SMALL = "http://192.0.2.10/logos/crave-96.png"
+    LIB = "https://img.example/crave1.png"
+
+    def test_a_small_provider_logo_gives_way_to_a_big_library_logo(self):
+        c = self.ch("CA EN: CRAVE1 HD", self.SMALL, gid="crave1.ca")
+        done = self.run_pass({self.SMALL: ("ok", _pic(96), "png"), self.LIB: ("ok", _pic(400), "png")})
+        self.assertEqual(("library", self.LIB), (c.auto_logo_source, c.auto_logo_url))
+        self.assertEqual({"library": 1}, done["sources"])
+        self.assertEqual([self.SMALL, self.LIB], self.fetched)
+
+    def test_a_small_library_logo_or_none_keeps_the_providers(self):
+        c = self.ch("CA EN: CRAVE1 HD", self.SMALL, gid="crave1.ca")
+        self.run_pass({self.SMALL: ("ok", _pic(96), "png"), self.LIB: ("ok", _pic(150), "png")})
+        self.assertIsNone(c.auto_logo_url)
+        d = self.ch("TV: NOWHERE ELSE", "http://192.0.2.10/logos/n.png")
+        self.run_pass({"http://192.0.2.10/logos/n.png": ("ok", _pic(96), "png")})
+        self.assertIsNone(d.auto_logo_url)
+        self.assertEqual("http://192.0.2.10/logos/n.png", d.guide_logo)
+
+    def test_a_big_provider_logo_is_kept_and_the_library_never_fetched(self):
+        c = self.ch("CA EN: CRAVE1 HD", self.SMALL, gid="crave1.ca")
+        self.run_pass({self.SMALL: ("ok", _pic(256), "png")})
+        self.assertIsNone(c.auto_logo_url)
+        self.assertEqual([self.SMALL], self.fetched)
+
+    def test_a_dead_library_logo_keeps_the_small_one(self):
+        c = self.ch("CA EN: CRAVE1 HD", self.SMALL, gid="crave1.ca")
+        self.run_pass({self.SMALL: ("ok", _pic(96), "png"), self.LIB: ("bad", None, "not a picture")})
+        self.assertIsNone(c.auto_logo_url)
+
+    def test_the_admins_logo_still_comes_first(self):
+        c = self.ch("CA EN: CRAVE1 HD", self.SMALL, gid="crave1.ca")
+        c.custom_logo_url = "https://mine.example/crave.png"
+        self.db.commit()
+        self.run_pass({self.SMALL: ("ok", _pic(96), "png"), self.LIB: ("ok", _pic(400), "png")})
+        self.assertEqual("https://mine.example/crave.png", c.guide_logo)
+
+
+class OneMargin(LogoCase):
+    """#1043: every copy is trimmed and framed with the same room around it."""
+
+    def test_a_logo_to_the_edge_gets_room_on_a_transparent_square(self):
+        data, fmt = CL.frame(_pic(0, size=(200, 100), box=(0, 20, 199, 79)), "png")
+        img = _open(data)
+        self.assertEqual("png", fmt)
+        self.assertEqual(img.width, img.height)
+        self.assertEqual((25, 95, 225, 155), img.getchannel("A").getbbox())   # 200 / 0.8 = 250
+        self.assertEqual(0, img.getpixel((0, 0))[3])
+
+    def test_an_empty_border_is_trimmed_first(self):
+        data, _ = CL.frame(_pic(300, box=(100, 120, 179, 159)), "png")   # an 80 x 40 logo
+        img = _open(data)
+        self.assertEqual((100, 100), img.size)
+        self.assertEqual((10, 30, 90, 70), img.getchannel("A").getbbox())
+
+    def test_a_solid_background_keeps_its_colour_in_the_margin(self):
+        white = (255, 255, 255, 255)
+        data, _ = CL.frame(_pic(120, fill=white, box=(40, 40, 79, 79)), "png")
+        img = _open(data)
+        self.assertEqual((50, 50), img.size)
+        self.assertEqual(white, img.getpixel((0, 0)))
+        self.assertEqual((200, 30, 30, 255), img.getpixel((25, 25)))
+
+    def test_a_photo_or_an_svg_is_kept_as_it_came(self):
+        from io import BytesIO
+        from PIL import Image
+        img = Image.new("RGB", (60, 60), (0, 0, 0))
+        img.putpixel((59, 59), (255, 255, 255))
+        buf = BytesIO()
+        img.save(buf, "PNG")
+        self.assertEqual((buf.getvalue(), "png"), CL.frame(buf.getvalue(), "png"))
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+        self.assertEqual((svg, "svg"), CL.frame(svg, "svg"))
+        self.assertEqual((b"junk", "jpg"), CL.frame(b"junk", "jpg"))
+
+    def test_the_guide_gets_tentacles_framed_copy(self):
+        url = "http://192.0.2.10/logos/tbs.png"
+        c = self.ch("US: TBS HD", url)
+        mdb.set_setting(self.db, "youtube_base_url", "http://tentacle.lan:8888")
+        self.run_pass({url: ("ok", _pic(0, size=(96, 48), box=(0, 10, 95, 37)), "png")})
+        file = self.db.get(mdb.LiveLogo, url).file
+        self.assertEqual(("provider", f"http://tentacle.lan:8888/api/live/logo/{file}"),
+                         (c.auto_logo_source, c.auto_logo_url))
+        path, kind = CL.cached_file(file)
+        self.assertEqual("image/png", kind)
+        self.assertEqual((120, 120), Image_size(path))
+
+    def test_a_copy_kept_before_framing_is_framed_without_a_fetch(self):
+        import hashlib
+        url = "http://192.0.2.10/logos/old.png"
+        c = self.ch("US: OLD ONE", url)
+        old = hashlib.sha1(url.encode()).hexdigest()[:20] + ".png"
+        with open(os.path.join(CL.cache_dir(), old), "wb") as f:
+            f.write(_pic(64, box=(0, 16, 63, 47)))
+        self.db.add(mdb.LiveLogo(url=url, state="ok", fails=0, file=old, checked_at=datetime.utcnow()))
+        mdb.set_setting(self.db, "youtube_base_url", "http://tentacle.lan:8888")
+        self.db.commit()
+        done = self.run_pass()
+        self.assertEqual([], self.fetched)
+        self.assertEqual(1, done["framed"])
+        row = self.db.get(mdb.LiveLogo, url)
+        self.assertNotEqual(old, row.file)
+        self.assertFalse(os.path.exists(os.path.join(CL.cache_dir(), old)))
+        self.assertEqual((80, 80), Image_size(os.path.join(CL.cache_dir(), row.file)))
+        self.assertTrue(c.auto_logo_url.endswith(row.file))
+        self.assertEqual(0, self.run_pass()["framed"], "framed once")
+
+
+class DashboardLogoSrc(unittest.TestCase):
+    """The dashboard loads Tentacle's copy from its own origin: the copy's
+    address is the one Jellyfin reaches Tentacle by."""
+
+    def test_a_copy_loads_from_the_pages_origin_anything_else_is_kept(self):
+        from dashboard_js import HAVE_NODE, functions, node
+        if not HAVE_NODE:
+            self.skipTest("node not installed")
+        urls = ["http://192.168.1.5:8888/api/live/logo/0123456789abcdef0123.png",
+                "https://img.example/crave1.png", "http://x/api/live/logo/../t.db", None]
+        out = node(functions("app.js", ["logoSrc"]) + "console.log(JSON.stringify(%s.map(logoSrc)))"
+                   % __import__("json").dumps(urls))
+        self.assertEqual(["/api/live/logo/0123456789abcdef0123.png", "https://img.example/crave1.png",
+                          "http://x/api/live/logo/../t.db", ""], out)
+
+
+def Image_size(path):
+    from PIL import Image
+    with Image.open(path) as img:
+        return img.size
 
 
 class Library(unittest.TestCase):

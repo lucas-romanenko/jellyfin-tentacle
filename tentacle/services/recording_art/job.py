@@ -17,7 +17,11 @@ For each recording in the library that holds Jellyfin's recordings folder:
        (the VOD threshold, the year when the title has one)
     c. the guide's own picture for the programme, when it is 16:9
     d. the best of a few frames from the recording (frames.py), never while
-       Jellyfin records or is about to
+       Jellyfin records or is about to, and never for a game no card is
+       drawn for (the guide says sport and the title names two sides or a
+       competition: what.could_show_score): a frame could show the score
+       (#1148), so it gets the title card; a frame Tentacle set for one
+       before is replaced by the title card, a few per pass
     e. a title card;
   a picture with no poster of its own (a frame, the guide's) is put on a
   poster with the title (cards.poster_from_wide);
@@ -531,6 +535,14 @@ def _poster_of_wide(wide: bytes, subject: W.Subject, ctx: dict) -> Optional[byte
     return C.poster_from_wide(wide, subject.title or ctx["name"], ctx["start"] or ctx["created"], ctx["channel"])
 
 
+NO_FRAME = "a game: the title card, as a frame could show the score"
+
+
+def no_frame(subject: W.Subject, ctx: dict) -> bool:
+    """A game no card is drawn for: never a frame of it (#1148)."""
+    return W.could_show_score(subject, ctx["name"], ctx["sub_title"], ctx["category"], ctx["genres"])
+
+
 def make_picture(jf, item_id: str, ctx: dict, subject: W.Subject, tmdb=None, busy: bool = False,
                  grabber=None, live_at: Optional[datetime] = None) -> tuple:
     """(16:9 JPEG, 2:3 JPEG, source, what it shows): the first source that
@@ -544,6 +556,9 @@ def make_picture(jf, item_id: str, ctx: dict, subject: W.Subject, tmdb=None, bus
     wide = _guide_picture(ctx["icon_url"])
     if wide:
         return wide, _poster_of_wide(wide, subject, ctx), "guide", "the guide's picture"
+    if no_frame(subject, ctx):
+        wide, poster = _title_cards(subject, ctx)
+        return wide, poster, "title", NO_FRAME
     if live_at is not None and "written" in ctx:
         wide, notes = _live_frame(jf, item_id, ctx, live_at, grabber)
     else:
@@ -711,6 +726,10 @@ def refresh_frame(db: Session, jf, item: dict, row: RecordingArtwork, now: datet
     card Tentacle set: a frame from what it has written by now, both
     shapes, while both pictures are still Tentacle's. True when set."""
     iid = _id(item.get("Id"))
+    plain = context(db, item)
+    if no_frame(subject_of(plain), plain):
+        row.updated_at = now
+        return _title_instead(jf, item, row, plain, now)
     ctx = live_context(db, jf, item, now, probe)
     subject = subject_of(ctx)
     wide, notes = _live_frame(jf, iid, ctx, now, grabber)
@@ -728,6 +747,27 @@ def refresh_frame(db: Session, jf, item: dict, row: RecordingArtwork, now: datet
     row.primary_shape = POSTER if poster else None
     _keep(row, wide, poster)
     logger.info(f"[Recording art] “{item.get('Name')}” (recording): frame")
+    return True
+
+
+def _title_instead(jf, item: dict, row: RecordingArtwork, ctx: dict, now: datetime) -> bool:
+    """A game whose picture Tentacle set is a frame (taken before #1148, or
+    before the guide said it is a game): the title card instead, while
+    both pictures are still Tentacle's. Never reads the recording. True
+    when set."""
+    if row.source != "frame":
+        return False
+    iid = _id(item.get("Id"))
+    fresh = _item(jf, iid)
+    if fresh is None or not _still_ours(row, fresh):
+        return False
+    wide, poster = _title_cards(subject_of(ctx), ctx)
+    row.primary_tag, row.thumb_tag = _set(jf, iid, wide, poster)
+    row.source, row.detail = "title", NO_FRAME
+    row.primary_shape = POSTER if poster else None
+    if row.while_recording == 1:
+        _keep(row, wide, poster)
+    logger.info(f"[Recording art] “{item.get('Name')}”: a game, the title card instead of a frame")
     return True
 
 
@@ -894,6 +934,29 @@ def upgrade_posters(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: 
             n += 1
         except Exception as e:
             logger.warning(f"[Recording art] poster for “{item.get('Name')}”: {e}")
+        db.commit()
+    return n
+
+
+def upgrade_games(db: Session, jf, items: dict, rows: dict, limit: int = POSTERS_PER_PASS) -> int:
+    """Finished recordings of games whose picture is a frame Tentacle set
+    (before #1148): the title card instead, a few per pass, while both
+    pictures are still Tentacle's. Returns how many."""
+    n = 0
+    for iid, row in rows.items():
+        if n >= limit:
+            break
+        item = items.get(iid)
+        if row.kind != "recording" or row.state != "set" or row.source != "frame" or row.while_recording == 1 \
+                or item is None or not _still_ours(row, item):
+            continue
+        try:
+            ctx = context(db, item)
+            if no_frame(subject_of(ctx), ctx) and _title_instead(jf, item, row, ctx, datetime.utcnow()):
+                row.updated_at = datetime.utcnow()
+                n += 1
+        except Exception as e:
+            logger.warning(f"[Recording art] title card for “{item.get('Name')}”: {e}")
         db.commit()
     return n
 
@@ -1090,7 +1153,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
     now = now or datetime.utcnow()
     jf = jf if jf is not None else jellyfin_for(db)
     budget = [L.FETCHES_PER_PASS] if fetch_team_logos else None
-    out = {"set": 0, "theirs": 0, "left": 0, "posters": 0, "logos": 0, "teams": 0, "folders": 0, "removed": 0, "waiting": 0,
+    out = {"set": 0, "theirs": 0, "left": 0, "posters": 0, "games": 0, "logos": 0, "teams": 0, "folders": 0, "removed": 0, "waiting": 0,
            "failed": 0, "finished": 0}
     if jf is None:
         _last.update(blocked="Jellyfin isn't connected")
@@ -1174,6 +1237,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
                 logger.warning(f"[Recording art] “{item.get('Name')}”: no picture: {e}")
             db.commit()
         out["posters"] = upgrade_posters(db, jf, items, rows, tmdb=tmdb)
+        out["games"] = upgrade_games(db, jf, items, rows)
         out["logos"] = upgrade_logos(db, jf, items, rows, budget)
         out["teams"] = upgrade_teams(db, jf, items, rows, now, budget)
         roots = set().union(*(lib.get("roots") or set() for lib in libs))

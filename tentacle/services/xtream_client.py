@@ -35,7 +35,7 @@ from typing import Optional
 
 import requests
 
-from services.exceptions import ProviderRefusedError
+from services.exceptions import ProviderDataError, ProviderRefusedError
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,36 @@ def retry_after_seconds(e) -> Optional[int]:
         return max(0, int((when - datetime.now(when.tzinfo)).total_seconds()))
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def _listing(answer) -> list:
+    """The rows of a panel's list answer (live categories, live channels).
+
+    A panel now and then answers one of many list requests with the account's
+    details ({"user_info": ..., "server_info": ...}), as if no action was
+    asked. Read as a list, its keys went in between the channels and the
+    whole channel sync failed on them, after every other group had answered.
+    An error for this one request instead. {} is an empty list, as before; null
+    is an error, as before (an empty group would mark its channels as gone)."""
+    if answer == {}:
+        return []
+    if isinstance(answer, list):
+        return [row for row in answer if isinstance(row, dict)]
+    user_info = answer.get("user_info") if isinstance(answer, dict) else None
+    if isinstance(user_info, dict) and not user_info.get("auth", 1):
+        raise ProviderDataError("the provider refused the login: check the account and its expiry")
+    raise ProviderDataError("the provider did not answer with a list")
+
+
+def _live_rows(answer) -> list:
+    """Live channels that can be opened. One without a numeric id failed the
+    whole channel sync (services.sync._usable_entries does this for films)."""
+    rows = _listing(answer)
+    usable = [row for row in rows if str(row.get("stream_id", "")).strip().isdecimal()]
+    if len(usable) < len(rows):
+        logger.warning(f"[LiveTV] {len(rows) - len(usable)} of {len(rows)} channels skipped: "
+                       f"the provider gave them no usable stream_id")
+    return usable
 
 
 class RequestGuard:
@@ -236,7 +266,7 @@ class XtreamClient:
     # ── live TV ──────────────────────────────────────────────────────────
 
     def get_live_categories(self) -> list[dict]:
-        return self._get_json(self._api_url("get_live_categories"))
+        return _listing(self._get_json(self._api_url("get_live_categories")))
 
     def get_live_streams(self, category_id: Optional[str] = None) -> list[dict]:
         """
@@ -246,10 +276,10 @@ class XtreamClient:
         extra = {"category_id": category_id} if category_id else {}
         # Bulk fetch (no category_id) can return 40K+ items — needs long timeout
         timeout = 600 if not category_id else 120
-        return self._get_json(
+        return _live_rows(self._get_json(
             self._api_url("get_live_streams", **extra),
             timeout=timeout,
-        )
+        ))
 
     def get_all_live_streams_by_category(
         self,

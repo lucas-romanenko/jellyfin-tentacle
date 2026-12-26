@@ -22,7 +22,11 @@ The code wins where they differ. Internals: [server.md](server.md).
      (#266). One with neither `</movie>` nor `</tvshow>` (a metadata-URL
      NFO, a release `.nfo`) is left alone and not counted as written, else
      every scan triggered a full library scan (#628). The scans run one at
-     a time per app (`_scan_lock`, #268). The tag push lists Jellyfin
+     a time per app (`_scan_lock`, #268). A full tag push ends with the
+     file deciding the "Downloaded ..." tag (`services/stale_download_tags`):
+     an item with only `.strm` files loses it (#1038); an item with a TMDB id
+     and a real file in a library holding a tracked download gets it, with
+     no row (#1042), and the push never takes it off a real file. The tag push lists Jellyfin
      *before* the scan asks Jellyfin for a library scan: during a full
      library scan the 10,000-row listing doesn't answer within 15 s and
      nothing was pushed (#819). That scan never cancels one Jellyfin is
@@ -487,6 +491,28 @@ read that row.
   moving a copy (`wrong_match.rematch_movie`) and the YouTube library
   (`write_video`, `rewrite_strm`) write through `_write_strm()` as well;
   `write_video` repairs a blank or cut-short YouTube `.strm`.
+
+## Artwork language (#888)
+
+One household language for artwork (Server → Settings → Advanced →
+Artwork language; "" = Jellyfin's server "Preferred metadata language",
+else English): `services/artwork_language.py`. Logo order: household
+language → the title's own language → no language, never another;
+backdrop: textless first; poster: household language first.
+
+- New `.nfo` files: the details request (`tmdb.py` `_details_params`)
+  appends `images` with `include_image_language=<lang>,null`; the picks go
+  into `poster_path` / `backdrop_path` / `logo_path`, and `nfo.py` writes
+  `<thumb aspect="clearlogo">` (Jellyfin 10.11 takes it over its own pick).
+  A cached details answer picked for another language is fetched again.
+- Logos Jellyfin already saved: `services/artwork_check.py`, every 15 min,
+  200 titles (Tentacle's movies/series only), newest first. Jellyfin keeps a
+  downloaded logo at TMDB's original size, so the size tells which TMDB logo
+  (and language) it is. Foreign → the best fitting one is downloaded
+  (`/Items/{id}/RemoteImages/Download`); none fits → removed; a size TMDB
+  doesn't have (an upload) → left. `artwork_checks` keeps one row per title
+  and language; rechecked weekly while new (60 days) or when Jellyfin brings
+  a removed logo back. Existing backdrops are not swapped.
 
 ## How changes reach the clients
 

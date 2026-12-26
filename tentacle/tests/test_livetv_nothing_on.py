@@ -103,6 +103,10 @@ class Picture(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data and data[:1] == b"G" and len(data) % 188 == 0)
             self.assertIs(data, await S.picture(("ESPN+: Houston vs. #24 Baylor", "starts Friday at 8:00 PM")))
 
+    async def test_a_percent_sign_in_a_guide_title_still_renders(self):
+        with patch.object(S, "SECONDS", 2):
+            self.assertTrue(await S.picture(("Live TV paused for a recording", "Recording 100% Hockey %{pts} on TSN 4", "x")))
+
 
 class _Db(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -294,6 +298,133 @@ class ProviderDoesNotDeliver(_Db):
             await self.body(response)
         self.assertEqual([S.connection_in_use(1)], self.pictures)
         self.assertEqual(1, self.slots.refused, "still counted as a refusal")
+
+
+class RecordingProtection(_Db):
+    """#915: with recording protection on, a viewer refused while a
+    recording runs was answered with an empty 503 -- every client showed a
+    generic failure and two people concluded "some channels don't work".
+    Now the viewer gets the picture: which recording holds the connection,
+    until about when, and that the recorded channel can still be watched."""
+
+    def setUp(self):
+        super().setUp()
+        import models.database as mdb
+        from models.database import set_setting
+        self.db.add(mdb.LiveChannel(id=9, provider_id=1, enabled=True, stream_url=PANEL, name="PBS Kids"))
+        set_setting(self.db, "livetv_protect_recordings", "1")
+        self.db.commit()
+        p = patch.object(livetv, "_recording_answer_is_current", lambda since=None: True)
+        p.start()
+        self.addCleanup(p.stop)
+        livetv._recording_cache["titles"] = {"208": "NHL Hockey"}
+        self.addCleanup(livetv._recording_cache.pop, "titles", None)
+        # When the recording lets go (EndDate + post-padding), naive UTC as Jellyfin's
+        livetv._recording_cache["until"] = {"208": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)}
+        self.addCleanup(livetv._recording_cache.pop, "until", None)
+
+    async def recording_on_8(self):
+        self.recording = {8}
+        rec = await self.slots.acquire_lease(0, 0, "recording", "channel:8", stream_key="208", provider_id=1)
+        self.addCleanup(self.slots.release_lease, rec)
+        return rec
+
+    async def test_a_viewer_is_told_which_recording_holds_the_connection(self):
+        await self.recording_on_8()
+
+        async def no_open(*a, **kw):
+            raise AssertionError("no provider connection is opened")
+        with patch.object(livetv, "_stream_proxy_inner", no_open):
+            response = await livetv.stream_proxy(9, db=self.db)
+            self.assertEqual("recording protection", response.headers["X-Tentacle-Reason"])
+            self.assertEqual(SLATE * 3, await self.body(response))
+        title, first, second = self.pictures[0]
+        self.assertEqual("Live TV paused for a recording", title)
+        self.assertEqual("Recording NHL Hockey on Sportsnet PPV", first)
+        self.assertTrue(second.startswith("Watch Sportsnet PPV now, or anything else after "), second)
+        self.assertEqual(1, self.slots.protected_refusals, "still counted as a protection refusal")
+        self.assertEqual(1, self.slots.active, "only the recording holds a connection")
+
+    async def test_on_an_older_answer_the_empty_refusal_stands(self):
+        """It may be a recording that opened just now: it must never save the picture."""
+        # Nothing runs when channel 9 opens, so its kind comes from the cached
+        # answer; a recording on 8 opens on the account during that lookup.
+        async def recording_ids(db, **kw):
+            await self.recording_on_8()
+            return {8}
+        with patch.object(livetv, "_recording_channel_ids", recording_ids), \
+                patch.object(livetv, "_recording_answer_is_current", lambda since=None: since is None):
+            with self.assertRaises(livetv._TunerRefusal):
+                await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual([], self.pictures)
+        self.assertEqual(1, self.slots.protected_refusals)
+
+    async def test_a_channel_the_newest_answer_says_is_recording_gets_no_picture(self):
+        """An answer that came in while the lease was asked for may say this
+        open is a recording after all."""
+        await self.recording_on_8()
+        key = livetv.guide_number(self.db.get(livetv.LiveChannel, 9), livetv._offsets(self.db))
+        livetv._recording_cache["sids"] = {key}
+        self.addCleanup(livetv._recording_cache.__setitem__, "sids", set())
+        with self.assertRaises(livetv._TunerRefusal):
+            await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual([], self.pictures)
+
+    async def test_without_ffmpeg_the_empty_refusal_stands(self):
+        await self.recording_on_8()
+
+        async def none(lines):
+            return None
+        with patch.object(S, "picture", none):
+            with self.assertRaises(livetv._TunerRefusal) as cm:
+                await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual(livetv.PROTECTED_REFUSAL_DETAIL, cm.exception.detail)
+
+
+class ProtectionLines(unittest.TestCase):
+    END = datetime(2026, 12, 27, 3, 15)     # 10:15 PM in Toronto (EST)
+    EST = timezone(timedelta(hours=-5))
+    NOW = datetime(2026, 12, 27, 2, 0, tzinfo=timezone.utc)
+
+    def lines(self, recs, now=None):
+        return S.recording_protected(recs, self.EST, now or self.NOW)
+
+    def test_one_recording(self):
+        self.assertEqual(("Live TV paused for a recording", "Recording NHL Hockey on TSN 4",
+                          "Watch TSN 4 now, or anything else after 10:15 PM"),
+                         self.lines([("TSN 4", "NHL Hockey", self.END)]))
+
+    def test_no_title_or_end(self):
+        self.assertEqual(("Live TV paused for a recording", "TSN 4 is being recorded",
+                          "Watch TSN 4 now, or anything else when it ends"),
+                         self.lines([("TSN 4", None, None)]))
+
+    def test_two_recordings_take_the_later_end(self):
+        lines = self.lines([("TSN 4", "A", self.END - timedelta(minutes=30)), ("CBC", "B", self.END)])
+        self.assertEqual("2 recordings: TSN 4, CBC", lines[1])
+        self.assertEqual("Watch those now, or anything else after 10:15 PM", lines[2])
+
+    def test_unknown_recording(self):
+        self.assertEqual(3, len(self.lines([])))
+
+    def test_no_time_once_the_programme_has_ended(self):
+        """In its post-padding a recording still holds the connection."""
+        lines = self.lines([("TSN 4", "NHL Hockey", self.END)], now=self.END.replace(tzinfo=timezone.utc) + timedelta(minutes=5))
+        self.assertEqual("Watch TSN 4 now, or anything else when it ends", lines[2])
+
+    def test_no_time_when_one_end_is_unknown(self):
+        lines = self.lines([("TSN 4", "A", self.END), ("CBC", "B", None)])
+        self.assertEqual("Watch those now, or anything else when they end", lines[2])
+
+    def test_a_long_channel_name_gives_way_to_the_time(self):
+        lines = self.lines([("Sky Sports Main Event", "Premier League: Arsenal v Chelsea", self.END)])
+        self.assertTrue(lines[2].endswith("after 10:15 PM"), lines)
+        self.assertLessEqual(len(lines[2]), S._LINE2, lines)
+
+    def test_long_names_fit_the_picture(self):
+        lines = self.lines([("C" * 60, "T" * 120, self.END)])
+        self.assertLessEqual(len(lines[1]), S._LINE1, lines)
+        self.assertLessEqual(len(lines[2]), S._LINE2, lines)
 
 
 class ProviderLines(unittest.TestCase):

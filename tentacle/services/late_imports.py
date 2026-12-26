@@ -206,10 +206,13 @@ def _finish(db, jf, listing, media_type: str, tmdb_id: int) -> bool:
         db.commit()
     full = jf.get_item_by_id(item["Id"]) or item
     added = add_item_to_matching_playlists(db, item["Id"], tags, media_type, jf_item=full)
+    if added.get("no_episodes"):
+        jf.refresh_item_metadata(item["Id"])    # reads its episodes, before the scan gets there
+        return False
     logger.info(f"[Late imports] '{row.title}' is in Jellyfin now: tagged, "
                 f"added to {added.get('added_to', 0)} playlist(s)")
     _tell(db, media_type, tmdb_id)
-    return True
+    return not added.get("again")
 
 
 def _item_of(listing: list, row, media_type: str):

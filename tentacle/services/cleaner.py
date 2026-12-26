@@ -57,6 +57,9 @@ SCENE_MARKER_RE = re.compile(
 _SUPERSCRIPTS = '⁰¹²³⁴⁵⁶⁷⁸⁹'
 
 
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+
+
 def _is_known_tag(word: str) -> bool:
     """A service, quality or release tag ("NF", "4K", "HEVC", "x265")."""
     if word.upper() in STRIP_PREFIXES or SCENE_MARKER_RE.fullmatch(word):
@@ -107,7 +110,8 @@ def clean_title(raw_name: str) -> Tuple[Optional[str], Optional[str]]:
     if not raw_name:
         return None, None
 
-    raw = name = raw_name.strip()
+    # Invisible characters (zero-width space, joiners, BOM) out first (#888)
+    raw = name = raw_name.translate(_INVISIBLE).strip()
 
     # Step 1: Remove bracketed prefixes [NF] or (AMZ)
     # A bracketed word that is no known tag and has a letter in it may be the

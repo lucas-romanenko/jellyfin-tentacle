@@ -812,8 +812,9 @@ def setup_scheduler(db):
     logger.info("Problem alerts for admins scheduled: every 10 min")
 
     # Release checks: why titles in Activity → Searching haven't downloaded.
-    # A couple per run, only for titles searching 45+ min, each at most every 12 h
-    # (an interactive search queries every indexer).
+    # A couple per run, only for titles searching 45+ min, each again after 12 h,
+    # longer while the answer stays the same (arr_insight.next_check_in: an
+    # interactive search queries every indexer).
     from services.arr_insight import run_auto_checks
     scheduler.add_job(
         run_auto_checks,
@@ -1013,6 +1014,12 @@ def setup_scheduler(db):
     scheduler.add_job(_logos.run_scheduled, IntervalTrigger(minutes=_logos.PASS_MINUTES,
                                                             start_date=datetime.now() + timedelta(seconds=420)),
                       id="channel_logos", replace_existing=True, max_instances=1, coalesce=True)
+    # Logos in the household's artwork language for titles Jellyfin already
+    # has (services/artwork_check.py, #888), a few titles per pass.
+    from services import artwork_check as _artwork
+    scheduler.add_job(_artwork.run_scheduled, IntervalTrigger(minutes=_artwork.PASS_MINUTES,
+                                                              start_date=datetime.now() + timedelta(seconds=540)),
+                      id="artwork_check", replace_existing=True, max_instances=1, coalesce=True)
     # The welcome's "You now have access to N movies, N TV shows and N live TV
     # channels" for everyone it is still due for, kept counted (services/welcome.py).
     # Backup & restore (services/backup.py, #870): the setup (categories,
@@ -1065,6 +1072,15 @@ async def lifespan(app: FastAPI):
             logger.info(f"Cleaned up {len(stuck_runs)} stuck sync run(s) from previous restart")
 
         setup_scheduler(db)
+
+        # The household's artwork language (#888): an admin's pick at once,
+        # Jellyfin's server language as soon as Jellyfin answers (a thread:
+        # start-up never waits on Jellyfin)
+        try:
+            from services import artwork_language as _artwork_language
+            _artwork_language.start(db)
+        except Exception as e:
+            logger.warning(f"Artwork language not read: {e}")
 
         # One-time migration: move global smartlists to per-user directories
         from models.database import get_setting, TentacleUser as _TU

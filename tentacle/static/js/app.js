@@ -785,6 +785,7 @@ function showSettingsSection(name) {
   if (state.currentPage === 'settings') setRoute('settings', name);
   if (name === 'signin' && typeof famLoadServer === 'function') famLoadServer();
   if (name === 'about') loadAbout();
+  if (name === 'advanced') loadArtworkLanguage();
   if (name === 'backup' && typeof bkLoad === 'function') bkLoad();
 }
 
@@ -874,6 +875,13 @@ function escHtml(str) {
   return String(str)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// A channel logo for an <img>: Tentacle's own framed copy (#1043) is given
+// at the address Jellyfin reaches Tentacle by, which this page may not:
+// load it from this page's own address instead.
+function logoSrc(url) {
+  return String(url || '').replace(/^https?:\/\/[^/]+(\/api\/live\/logo\/[0-9a-f]{20}\.(?:png|jpg|gif|webp|svg))$/, '$1');
 }
 
 // ── API Helper ────────────────────────────────────────────────────────────
@@ -1680,7 +1688,7 @@ const SETTINGS_TEXT_FIELDS = [
   'sonarr_url', 'sonarr_api_key',
   'jellyfin_url', 'jellyfin_api_key', 'jellyfin_public_url', 'tentacle_public_url',
   'recently_added_days', 'tmdb_match_threshold',
-  'trakt_client_id', 'logodev_api_key',
+  'trakt_client_id', 'logodev_api_key', 'opensubtitles_username', 'opensubtitles_password',
   'pushover_app_token', 'pushover_user_key',
   'hybrid_series_layout',
   // Music
@@ -1705,6 +1713,35 @@ const SERVICE_PICKERS = {
 const SETTINGS_PICKER_FIELDS = [
   ...Object.values(SERVICE_PICKERS).flatMap(p => Object.values(p)), 'jellyfin_music_library_id',
 ];
+
+// Artwork language (#888): one choice for the household, saved on pick.
+function _artworkLanguageShow(r) {
+  const el = document.getElementById('artwork_language');
+  if (!el) return;
+  const jf = (r.choices.find(c => c.code === r.jellyfin_language) || {}).name || r.jellyfin_language;
+  el.innerHTML = `<option value="">Same as Jellyfin (${escHtml(jf)})</option>` +
+    r.choices.map(c => `<option value="${escHtml(c.code)}">${escHtml(c.name)}${c.own !== c.name ? ' · ' + escHtml(c.own) : ''}</option>`).join('');
+  el.value = r.language || '';
+  const p = r.progress || {};
+  const prog = document.getElementById('artwork-language-progress');
+  if (prog) prog.textContent = p.titles
+    ? `Logos checked: ${Math.min(p.checked, p.titles).toLocaleString()} of ${p.titles.toLocaleString()} titles` +
+      (p.set ? ` · ${p.set.toLocaleString()} changed to a better one` : '') +
+      (p.removed ? ` · ${p.removed.toLocaleString()} in another language taken off` : '')
+    : '';
+}
+
+async function loadArtworkLanguage() {
+  try { _artworkLanguageShow(await api('/api/settings/artwork-language')); } catch (e) { /* the hint stays */ }
+}
+
+async function saveArtworkLanguage() {
+  const el = document.getElementById('artwork_language');
+  try {
+    _artworkLanguageShow(await api('/api/settings/artwork-language', { method: 'POST', body: JSON.stringify({ language: el.value }) }));
+    toast('Artwork language saved. Logos change over the next hours.', 'success');
+  } catch (e) { toast(e.message, 'error'); loadArtworkLanguage(); }
+}
 
 async function loadSettings() {
   // What each field holds before the read answers: a field typed into (or
@@ -2134,6 +2171,10 @@ async function testConnection(type) {
   const configs = {
     tmdb: { bearer_token: document.getElementById('tmdb_bearer_token')?.value.trim() },
     mdblist: { api_key: document.getElementById('mdblist_api_key')?.value.trim() },
+    opensubtitles: {
+      username: document.getElementById('opensubtitles_username')?.value.trim(),
+      password: document.getElementById('opensubtitles_password')?.value
+    },
     radarr: {
       url: document.getElementById('radarr_url')?.value.trim(),
       api_key: document.getElementById('radarr_api_key')?.value.trim()

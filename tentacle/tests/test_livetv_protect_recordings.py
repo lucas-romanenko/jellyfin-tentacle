@@ -312,13 +312,18 @@ class TunerOpens(unittest.IsolatedAsyncioTestCase):
     async def test_a_viewer_of_another_channel_is_refused_without_touching_the_provider(self):
         rec = await self.livetv._stream_slots.acquire_lease(6, 0.01, "recording", f"channel:{self.rec_ch.id}",
                                                             stream_key="100")
-        opened = []
+        opened, pictures = [], []
+
+        async def picture(lines):
+            pictures.append(lines)
+            return b"G" + b"\x00" * 187
+        from services import livetv_slate
         p1, p2, p3 = self._patches(opened)
-        with p1, p2, p3:
-            with self.assertRaises(HTTPException) as cm:
-                await self.livetv.stream_proxy(self.other.id, self.db)
-        self.assertEqual(503, cm.exception.status_code)
-        self.assertIn("recording protection", cm.exception.detail)
+        with p1, p2, p3, mock.patch.object(livetv_slate, "picture", picture):
+            response = await self.livetv.stream_proxy(self.other.id, self.db)
+        # #915: the viewer is told why on the player, not with an empty 503
+        self.assertEqual("recording protection", response.headers["X-Tentacle-Reason"])
+        self.assertEqual("Game is being recorded", pictures[0][1])
         self.assertEqual([], opened)
         self.assertEqual([rec.id], list(self.livetv._stream_slots.leases))
         self.assertEqual(1, self.livetv._stream_slots.protected_refusals)

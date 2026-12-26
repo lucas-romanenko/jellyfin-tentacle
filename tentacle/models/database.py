@@ -644,9 +644,17 @@ class SubtitleJob(Base):
     # household wants a language it didn't cover (`languages`).
     state = Column(String, nullable=False, default="queued", index=True)
     # Lower first: 0 someone is watching it and asked, 1 someone is watching
-    # it, 2 the rest of their season, 3 a title just added.
+    # it, 2 the rest of their season, 3 a title just added. Only what someone
+    # watches (`wanted`) is fetched from the subtitle site; the rest is read
+    # out of the file only.
     priority = Column(Integer, nullable=False, default=3)
     languages = Column(String, nullable=True)          # what it covered, "eng,fre"
+    # Languages someone watching it wants from the subtitle site (they play it
+    # with subtitles on and the file lacks them), and the ones already asked
+    # for there: only these are ever fetched, never the whole household's
+    # languages for every title (the site allows 5 downloads a day).
+    wanted = Column(String, nullable=True)             # "eng,fre"
+    fetched = Column(String, nullable=True)            # "eng"
     method = Column(String, nullable=True)             # file (local read) | stream (background read) | none
     bytes_read = Column(Integer, nullable=True)
     attempts = Column(Integer, default=0)
@@ -671,6 +679,50 @@ class SubtitleFile(Base):
     source_ref = Column(String, nullable=True)
     shifted_ms = Column(Integer, nullable=True)        # how far it was moved to line up with the sound
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ArtworkCheck(Base):
+    """A title whose logo in Jellyfin was checked against the household's
+    artwork language (services/artwork_check.py, #888)."""
+    __tablename__ = "artwork_checks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_type = Column(String, nullable=False)        # movie | series
+    tmdb_id = Column(Integer, nullable=False)
+    language = Column(String, nullable=False)          # the household language it was checked for ("en")
+    # The language of the logo it has now: "en", "de", "" (a logo without
+    # text), None (none fits: no logo), "other" (one Tentacle can't place,
+    # such as one an admin uploaded: left as it is).
+    logo_language = Column(String, nullable=True)
+    action = Column(String, nullable=True)             # kept | set | removed | left
+    checked_at = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_artwork_check"),)
+
+
+class ReleaseCheck(Base):
+    """What the release checks of a searching title have found so far
+    (services/arr_insight.py, #907), kept across restarts: how often its
+    automatic check runs (each answer the same as the last waits longer) and
+    when Activity calls it "Not found yet" (nobody has uploaded it for days).
+    key: arr_insight.title_key(). state: none | rejected | usable | delayed."""
+    __tablename__ = "release_checks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    key = Column(String, nullable=False, unique=True)
+    media_type = Column(String, nullable=False)        # movie | series
+    tmdb_id = Column(Integer, default=0)
+    tvdb_id = Column(Integer, default=0)
+    state = Column(String, nullable=True)              # the last check's answer
+    short = Column(String, nullable=True)              # its card line
+    summary = Column(String, nullable=True)
+    scope = Column(String, nullable=True)              # the episode a show's check was for ("S02E03")
+    checks = Column(Integer, default=0)                # every check of this title
+    same = Column(Integer, default=0)                  # checks in a row with this answer (and scope)
+    first_checked = Column(DateTime, nullable=True)
+    last_checked = Column(DateTime, nullable=True)
+    empty_since = Column(DateTime, nullable=True)      # first check of the current run of "none"
+    last_seen = Column(DateTime, nullable=True)        # the last check that found any release
+    # The last time the title was in Radarr/Sonarr's searching list. A title
+    # away from it for a day was found or dropped: a new request starts afresh.
+    present_at = Column(DateTime, nullable=True)
 
 
 class OfflineSave(Base):

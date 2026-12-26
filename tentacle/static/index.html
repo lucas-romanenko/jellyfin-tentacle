@@ -2101,6 +2101,8 @@ button.live-ch-epg-badge { border: none; font-family: inherit; cursor: pointer; 
 .activity-progress-label { font-size: 11px; color: var(--text3); white-space: nowrap; }
 .activity-countdown { font-size: 12px; font-weight: 500; color: rgb(117, 111, 226); }
 .activity-countdown.activity-searching { color: #FF9800; }
+.activity-countdown.activity-not-found { color: var(--text2); }
+.activity-section-note { color: var(--text2); font-size: 13px; margin: -6px 0 12px; }
 .activity-empty { text-align: center; padding: 40px; color: var(--text3); font-size: 13px; }
 .fm-intro { font-size: 13px; color: var(--text2); line-height: 1.5; margin: 0 0 12px; }
 .fm-search { display: flex; gap: 8px; margin-bottom: 12px; }
@@ -2976,6 +2978,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <label><input type="radio" name="wch-mode" value="always" onchange="wchSave({subtitle_mode: this.value})"> <span><b>Always</b></span></label>
               <label><input type="radio" name="wch-mode" value="foreign" onchange="wchSave({subtitle_mode: this.value})"> <span><b>Only when the sound isn&rsquo;t in my language</b></span></label>
             </div>
+            <p class="fam-hint">A title without them gets them when you play it. Subtitles provided by OpenSubtitles.com.</p>
           </div>
           <div class="card wch-card">
             <div class="mych-step-title">Skipping</div>
@@ -4043,6 +4046,19 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <div class="form-hint">Optional. Enables streaming service logos on playlist artwork. Get a key at logo.dev</div>
               </div>
 
+              <hr class="divider">
+              <div class="section-title">Subtitles</div>
+              <p class="form-hint" style="margin:-6px 0 14px">Subtitles a title doesn&rsquo;t have are fetched from OpenSubtitles.com with nothing to set up, only for the person watching and only in their languages. That is about 5 a day for your home; sign in to a free OpenSubtitles.com account for more.</p>
+              <div class="form-group">
+                <label class="form-label" for="opensubtitles_username">OpenSubtitles.com account <span style="color:var(--text3);font-size:12px">(optional)</span></label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input class="form-input" id="opensubtitles_username" type="text" autocomplete="off" placeholder="Username" style="flex:1;min-width:140px">
+                  <input class="form-input" id="opensubtitles_password" type="password" autocomplete="new-password" placeholder="Password" style="flex:1;min-width:140px">
+                  <button class="btn btn-secondary" onclick="testConnection('opensubtitles')">Test</button>
+                </div>
+                <div class="form-hint">Free at opensubtitles.com. With an account, your home gets that account&rsquo;s daily subtitles instead.</div>
+              </div>
+
               <!-- Music services: shown only while the Music module is on -->
               <div id="music-connections" style="display:none">
                 <hr class="divider">
@@ -4223,6 +4239,15 @@ body.offline-mode .sidebar-footer button { display: none !important; }
             <div class="settings-section card" id="section-advanced">
               <h3>Advanced</h3>
               <p class="section-desc">Most installs never change these.</p>
+
+              <div class="form-group">
+                <label class="form-label" for="artwork_language">Artwork language</label>
+                <select class="form-input" id="artwork_language" style="max-width:320px" onchange="saveArtworkLanguage()">
+                  <option value="">Same as Jellyfin</option>
+                </select>
+                <div class="form-hint">Logos, posters and backdrops are picked in this language for everyone. A title made in another language can show its own; never a third one. Saved as soon as you pick.</div>
+                <div class="form-hint" id="artwork-language-progress"></div>
+              </div>
 
               <div class="form-group">
                 <label class="form-label" for="recently_added_days">&ldquo;Recently added&rdquo; means the last (days)</label>
@@ -5257,11 +5282,11 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="/static/js/app.js?v=51"></script>
+<script src="/static/js/app.js?v=52"></script>
 <script src="/static/js/sources.js?v=47"></script>
-<script src="/static/js/pages.js?v=57"></script>
+<script src="/static/js/pages.js?v=58"></script>
 <script src="/static/js/music.js?v=46"></script>
-<script src="/static/js/mychannels.js?v=50"></script>
+<script src="/static/js/mychannels.js?v=51"></script>
 <script src="/static/js/newgroups.js?v=45"></script>
 <script src="/static/js/family.js?v=50"></script>
 <script src="/static/js/welcome.js?v=50"></script>
@@ -5270,7 +5295,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 <script src="/static/js/recordings.js?v=7"></script>
 <script src="/static/js/untracked.js?v=2"></script>
 <script src="/static/js/backup.js?v=1"></script>
-<script src="/static/js/offline.js?v=7"></script>
+<script src="/static/js/offline.js?v=8"></script>
 <script src="/static/js/watching.js?v=1"></script>
 <script>
   // ── Mobile off-canvas sidebar ──
