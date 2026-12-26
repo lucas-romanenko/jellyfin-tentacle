@@ -1436,6 +1436,15 @@ User docs: `docs/features/live-tv.md`.
   and copied into `DATA_DIR/channel_logos` (`LiveLogo` rows); a dead one
   with a copy is served from `GET /api/live/logo/<file>`. A changed pick
   schedules the Live TV sync, whose `stale_logos` swaps Jellyfin's image.
+  #1043: a working logo under `SMALL_SIDE` (200 px, longest side of its
+  copy) gives way to a working library logo of `BIG_SIDE` (300 px) or
+  more; every copy is framed (`frame()`: empty border trimmed, centred on
+  a square with 10 % room per side, transparent or the logo's own solid
+  background; photos and SVGs kept as they came; copies named before
+  framing are framed in place by `reframe()`, no fetch), and with a
+  Tentacle address the guide gets the copy's URL. The dashboard loads
+  copies from its own origin (`logoSrc()` in app.js), since Tentacle's
+  address is the one Jellyfin reaches.
 - **Fast start** (jellyfin-notes.md "How long a live channel takes to
   start"): the lineup tuner never has Jellyfin's "Read at native frame
   rate" (not carried from an old tuner; switched off once on a tuner that

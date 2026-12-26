@@ -6001,7 +6001,7 @@ async def stream_head(channel_id: int, db: Session = Depends(get_db)):
 @router.get("/api/live/logo/{name}")
 def channel_logo_copy(name: str):
     """Tentacle's copy of a channel logo (services/channel_logos.py, #137):
-    what the guide gets for a provider logo that went dead. Open like the
+    what the guide gets for a logo, framed (#1043), also once it went dead. Open like the
     tuner's own addresses (Jellyfin fetches it without a sign-in); the name
     is the copy's hash, nothing else is reachable."""
     from services import channel_logos

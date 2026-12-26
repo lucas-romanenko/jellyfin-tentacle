@@ -204,7 +204,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | DELETE | `/api/live/reserve/{channel_id}` | admin or internal | livetv.py:live_unreserve |
 | POST | `/api/live/setup` | admin | my_livetv.py:live_setup_now |
 | GET | `/api/live/status` | admin | livetv.py:live_status |
-| GET | `/api/live/logo/{name}` | none | livetv.py:channel_logo_copy (Tentacle's copy of a channel logo that went dead, services/channel_logos.py; only hash-named files of the logo cache) |
+| GET | `/api/live/logo/{name}` | none | livetv.py:channel_logo_copy (Tentacle's framed copy of a channel logo, also of one that went dead, services/channel_logos.py; only hash-named files of the logo cache) |
 | GET | `/api/live/stream/{channel_id}` | none | livetv.py:stream_proxy |
 | GET | `/api/live/streams` | admin or internal | livetv.py:live_streams |
 | GET | `/api/live/multiview` | signed in | multiview.py:multiview_state (can this person start a multi-view now on `?deviceId=`: `can_start`, `max_tiles` from free connections with recordings starting within 30 min set aside, `message` when not; their running `session` on that device) |

@@ -16,7 +16,7 @@ from dashboard_js import HAVE_NODE, Page, functions, missing_text, render
 
 NAMES = ["O'Brien & \"Sons\" <3", "Tom &#39; Jerry &amp; co", "Ocean’s “Eleven”",
          "Šėšta `tick` ${x} </div>", "a\\\\b\\"]
-ESC = functions("pages.js", ["escapeAttr", "escapeJS"]) + functions("app.js", ["escHtml", "dashTimeAgo"])
+ESC = functions("pages.js", ["escapeAttr", "escapeJS"]) + functions("app.js", ["escHtml", "dashTimeAgo", "logoSrc"])
 
 
 @unittest.skipUnless(HAVE_NODE, "node is not installed")

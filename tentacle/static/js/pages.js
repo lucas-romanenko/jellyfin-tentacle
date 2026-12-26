@@ -6583,7 +6583,7 @@ function renderLiveChannels(channels, total) {
 
   el.innerHTML = channels.map((ch, i) => `
     <div class="live-ch-row" data-ch-idx="${i}">
-      ${ch.logo_url ? `<img alt="" class="live-ch-logo" src="${escapeAttr(ch.logo_url)}" loading="lazy" onerror="this.style.display='none'">` : `<div class="live-ch-logo"></div>`}
+      ${ch.logo_url ? `<img alt="" class="live-ch-logo" src="${escapeAttr(logoSrc(ch.logo_url))}" loading="lazy" onerror="this.style.display='none'">` : `<div class="live-ch-logo"></div>`}
       <span class="live-ch-name">${escapeAttr(ch.name)}${ch.custom_name ? ` <span style="color:var(--text3);font-size:11px">(${escapeAttr(ch.provider_name)})</span>` : ''}</span>
       <span class="live-ch-group">${escapeAttr(ch.group_title || '')}</span>
       <button type="button" class="live-ch-epg-badge ${ch.has_epg_data ? 'has-epg' : 'no-epg'}" title="${escapeAttr(_liveGuideTitle(ch))}" onclick="setLiveChannelGuideId(${i})">${ch.has_epg_data ? (ch.epg_match === 'name' ? 'Guide (by name)' : ch.epg_match === 'override' ? 'Guide (set)' : 'In guide') : 'Not in guide'}</button>
