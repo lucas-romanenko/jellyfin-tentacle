@@ -443,6 +443,65 @@ class TestAutoChecks(_Db):
         self.assertEqual([1, 4], checked, "not the new one, not the checked one, at most two")
 
 
+class TestSameAnswerWaitsLonger(_Db):
+    """A title nobody has was searched on every indexer twice a day for weeks:
+    147 automatic checks in 38 days on a live install, 50 of them for one film
+    with the same answer each time."""
+
+    def setUp(self):
+        super().setUp()
+        self.now, self.found, self.ids, self.searches = 1_800_000_000.0, [], {"movieId": 7}, []
+        p = mock.patch.object(arr_insight, "time", mock.Mock(time=lambda: self.now))
+        p.start()
+        self.addCleanup(p.stop)
+
+        def _get(url, key, path, timeout=15, **params):
+            self.searches.append(self.now)
+            return self.found
+        for name, fake in (("_get", _get), ("_target", lambda *a, **k: (
+                "Radarr", "http://r", "k", {"movieId": 7}, "Heat", {"title": "Heat"}, dict(self.ids)))):
+            p = mock.patch.object(arr_insight, name, side_effect=fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def live(self, days):
+        """Every 15 minutes: an automatic check where the last one ran out."""
+        end = self.now + days * 86400
+        while self.now < end:
+            if arr_insight.cached_line("movie", 949) is None:
+                arr_insight.check(self.db, "movie", 949)
+            self.now += 900
+
+    def gaps(self):
+        return [round((b - a) / 3600) for a, b in zip(self.searches, self.searches[1:])]
+
+    def test_nothing_found_again_doubles_the_wait_up_to_a_week(self):
+        self.live(30)
+        self.assertEqual([12, 24, 48, 96, 168, 168, 168], self.gaps())
+
+    def test_another_answer_or_another_episode_starts_again(self):
+        self.live(4)
+        self.found = [rel("x", "HDTV-720p", 720, ["HDTV-720p is not wanted in profile"])]
+        self.live(5)
+        self.ids = {"movieId": 8}
+        self.live(5)
+        self.assertEqual([12, 24, 48, 96, 12, 24], self.gaps()[:6])
+        self.assertEqual("rejected", arr_insight.cached_line("movie", 949)["state"])
+
+    def test_a_usable_release_is_looked_at_as_often_as_before(self):
+        self.found = [rel("x", "WEBDL-1080p", 1080, [])]
+        self.live(3)
+        self.assertEqual([12] * 5, self.gaps())
+
+    def test_someone_who_asks_gets_a_fresh_answer(self):
+        self.live(10)
+        n = len(self.searches)
+        arr_insight.check(self.db, "movie", 949)
+        self.assertEqual(n + 1, len(self.searches), "the last one is older than 12 hours")
+        arr_insight.check(self.db, "movie", 949, max_age=0)
+        self.assertEqual(n + 2, len(self.searches))
+
+
 class TestActivityEndpoints(_Db):
     def setUp(self):
         super().setUp()

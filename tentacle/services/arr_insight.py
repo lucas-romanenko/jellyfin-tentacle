@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 SEARCH_TIMEOUT = 180          # an interactive search waits on every indexer
 CHECK_TTL = 12 * 3600         # a check is good for this long in Activity
+CHECK_TTL_MAX = 7 * 86400     # ... longer each time nothing usable turned up again (_good_for)
 GRAB_FRESH = 25 * 60          # Radarr/Sonarr keep search results ~30 min for grabs
 AUTO_CHECK_AFTER = 45 * 60    # give the automatic search a chance first
 AUTO_CHECKS_PER_RUN = 2
@@ -276,16 +277,29 @@ def _search(db: Session, k: str, media_type: str, tmdb_id: int, tvdb_id: int, st
                 checked_at=datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
                 took_seconds=round(time.time() - started, 1))
     with _checks_lock:
-        _checks[k] = {"at": time.time(), "data": data, "ids": ids}
+        before = _checks.get(k)
+        same = before is not None and before["data"]["state"] == data["state"] and before["ids"] == ids
+        _checks[k] = {"at": time.time(), "data": data, "ids": ids, "same": before.get("same", 0) + 1 if same else 0}
     logger.info(f"[Insight] Checked '{rec.get('title')}' {scope}: {data['summary']}")
     return data
+
+
+def _good_for(hit: dict) -> int:
+    """How long a check stands before the automatic one asks every indexer
+    again. A title nobody has (or only unusable releases) gave the same answer
+    twice a day for weeks, so the wait doubles each time: 12 h, 1 day, 2, 4,
+    then weekly. Radarr/Sonarr pick up new uploads by themselves meanwhile, and
+    "Check again" always asks."""
+    if hit["data"]["state"] not in ("none", "rejected"):
+        return CHECK_TTL
+    return min(CHECK_TTL * 2 ** min(hit.get("same", 0), 10), CHECK_TTL_MAX)
 
 
 def cached_line(media_type: str, tmdb_id: int = 0, tvdb_id: int = 0) -> Optional[dict]:
     """The short result of the last check, for the Searching card."""
     with _checks_lock:
         hit = _checks.get(title_key(media_type, tmdb_id, tvdb_id))
-    if not hit or time.time() - hit["at"] >= CHECK_TTL:
+    if not hit or time.time() - hit["at"] >= _good_for(hit):
         return None
     d = hit["data"]
     return {"state": d["state"], "short": d["short"], "summary": d["summary"], "checked_at": d["checked_at"]}
