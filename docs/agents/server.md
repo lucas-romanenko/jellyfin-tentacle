@@ -2267,7 +2267,10 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   never a title card; a folder unless its newest is a title card) and, for
   `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo. Own
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
-  (set/left/theirs, logo `none` = TMDB has none). Jellyfin lists backdrops
+  (set/left/theirs; `pending` = sent, not read back yet: settled next pass
+  and still removed by Off; logo `none` = TMDB has none, `logo_lang` = the
+  artwork language it was picked in, picked again when that changes). A
+  failed TMDB logo download is tried again. Jellyfin lists backdrops
   in `BackdropImageTags`, not `ImageTags`, and POST Images/Backdrop with no
   index **appends** (ImageSaver: index = count): Tentacle only uploads when
   the item has no backdrop (a replace deletes its own by index first, and

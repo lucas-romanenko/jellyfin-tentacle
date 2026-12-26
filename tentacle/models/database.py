@@ -1566,13 +1566,15 @@ class RecordingArtwork(Base):
     path = Column(String, nullable=True)               # while it records: its file, to find the finished item
     # #905: the details page's background (Backdrop: the 16:9 picture) and, on a
     # TMDB match, the title's logo, each with its own state: set (ours), left (a
-    # person changed or removed it), theirs (one was there already), empty (none
-    # yet); logo_state "none": TMDB has no logo for it (not asked again)
+    # person changed or removed it), theirs (one was there already), pending
+    # (sent, not read back yet: ours), empty (none yet); logo_state "none": TMDB
+    # has no logo for it (asked again when the artwork language changes)
     backdrop_tag = Column(String, nullable=True)
     backdrop_from = Column(String, nullable=True)      # the thumb_tag the Backdrop was made from
     backdrop_state = Column(String, nullable=True)
     logo_tag = Column(String, nullable=True)
     logo_state = Column(String, nullable=True)
+    logo_lang = Column(String, nullable=True)          # the artwork language it was picked in (#888)
     attempts = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)

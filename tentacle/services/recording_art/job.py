@@ -584,14 +584,14 @@ def make_picture(jf, item_id: str, ctx: dict, subject: W.Subject, tmdb=None, bus
 
 
 def redraw(jf, item_id: str, ctx: dict, subject: W.Subject, source: Optional[str], tmdb=None) -> tuple:
-    """(poster, 16:9 or None) for a recording whose pictures an older layout
+    """(poster, 16:9 or None, the source it now is) for a recording whose pictures an older layout
     drew: both drawn again for a card (a game whose card can't be made
     again gets the title card), else the poster only (`make_poster`)."""
     if source in CARD_SOURCES:
         cards = _cards(subject, ctx) if source != "title" else None
         wide, poster = cards[:2] if cards else _title_cards(subject, ctx)
-        return poster, wide
-    return make_poster(jf, item_id, ctx, subject, source, tmdb=tmdb), None
+        return poster, wide, (source if cards else "title")
+    return make_poster(jf, item_id, ctx, subject, source, tmdb=tmdb), None, source
 
 
 def make_poster(jf, item_id: str, ctx: dict, subject: W.Subject, source: Optional[str], tmdb=None) -> Optional[bytes]:
@@ -859,7 +859,8 @@ def follow_finished(db: Session, jf, rows: list, videos: dict, now: datetime) ->
             continue
         primary, thumb = _set(jf, nid, wide, poster)
         row.item_id, row.name = nid, (new.get("Name") or row.name or "")[:200]
-        row.backdrop_tag = row.backdrop_from = row.backdrop_state = row.logo_tag = row.logo_state = None
+        row.backdrop_tag = row.backdrop_from = row.backdrop_state = None
+        row.logo_tag = row.logo_state = row.logo_lang = None
         row.primary_tag, row.thumb_tag, row.attempts = primary, thumb, 0
         row.while_recording, row.updated_at = after, now
         _forget(row)
@@ -931,7 +932,7 @@ def upgrade_posters(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: 
         try:
             ctx = context(db, item)
             subject = subject_of(ctx)
-            poster, wide = redraw(jf, iid, ctx, subject, row.source, tmdb=tmdb)
+            poster, wide, source = redraw(jf, iid, ctx, subject, row.source, tmdb=tmdb)
             if not poster:
                 continue
             fresh = _item(jf, iid)
@@ -943,6 +944,8 @@ def upgrade_posters(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: 
             primary, thumb = _tags(_item(jf, iid) or {})
             row.primary_tag, row.thumb_tag = primary, thumb
             row.primary_shape, row.updated_at = POSTER, datetime.utcnow()
+            if source == "title" and row.source != "title":
+                row.source, row.detail = "title", "the card couldn't be drawn again: the title card"
             if row.source == "matchup" and wide:
                 row.team_logos = 1 if team_logos(subject) else None
                 row.detail = subject.describe()[:250]
@@ -1167,12 +1170,24 @@ def _clear_backdrop(row: RecordingArtwork, state: Optional[str] = None) -> None:
     row.backdrop_state = state
 
 
+def _settle_backdrop(row: RecordingArtwork, tags: list) -> None:
+    """A Backdrop uploaded whose tag wasn't read back (the read failed):
+    it went into an item with none, so it is the first one, if any."""
+    if tags:
+        row.backdrop_tag, row.backdrop_state = tags[0], "set"
+    else:
+        _clear_backdrop(row)     # the upload didn't land: set again
+
+
 def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
-    """The Backdrop of one item whose pictures are Tentacle's. Returns writes."""
+    """The Backdrop of one item whose pictures are Tentacle's. Returns writes.
+    Jellyfin appends a Backdrop uploaded without an index, so one is only
+    ever uploaded into an item with none (a replace removes Tentacle's own
+    first, and only when it is the item's one Backdrop)."""
     if row.backdrop_state in ("left", "theirs"):
         return 0
     want = wants_backdrop(row, rows)
-    if not row.backdrop_tag and not want:
+    if not row.backdrop_tag and not want and row.backdrop_state != "pending":
         return 0
     if row.backdrop_tag and want and row.backdrop_from == row.thumb_tag and row.backdrop_tag in _backdrops(item):
         return 0    # up to date (the listing says so; anything else is asked by id)
@@ -1181,6 +1196,9 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
     if fresh is None:
         return 0
     tags = _backdrops(fresh)
+    if row.backdrop_state == "pending":
+        _settle_backdrop(row, tags)
+        return 0     # the next pass goes on from what it is now
     if row.backdrop_tag:
         if row.backdrop_tag not in tags:
             _clear_backdrop(row, "left")    # a person removed or changed it: theirs from now on
@@ -1190,21 +1208,31 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
             _clear_backdrop(row)
             logger.info(f"[Recording art] “{item.get('Name')}”: its background removed (now a title card)")
             return 1
-        if row.backdrop_from == row.thumb_tag or len(tags) != 1:
-            return 0    # up to date, or someone added one of their own: ours stays as it is
+        if row.backdrop_from == row.thumb_tag:
+            return 0
+        if len(tags) != 1:
+            row.backdrop_from = row.thumb_tag    # someone added one of their own: ours stays as it is
+            return 0
+        data = jf.image(iid, "Thumb")          # before the old one goes: a failed read changes nothing
         jf.remove(iid, "Backdrop", 0)
+        _clear_backdrop(row)
         writes = 2
     else:
         if tags:
             row.backdrop_state = "theirs"
             return 0
+        data = jf.image(iid, "Thumb")
         writes = 1
-    jf.upload(iid, "Backdrop", jf.image(iid, "Thumb"))
-    after = _backdrops(_item(jf, iid))
-    row.backdrop_tag = after[0] if len(after) == 1 else None
-    row.backdrop_from = row.thumb_tag
-    row.backdrop_state = "set" if row.backdrop_tag else None
-    logger.info(f"[Recording art] “{item.get('Name')}”: background set")
+    # ours from the moment it is sent: a failed upload or read is settled next pass
+    row.backdrop_state, row.backdrop_from = "pending", row.thumb_tag
+    jf.upload(iid, "Backdrop", data)
+    after = _item(jf, iid)
+    if after is None:
+        return writes    # not read back: settled next pass
+    _settle_backdrop(row, _backdrops(after))
+    if row.backdrop_state == "set":
+        row.backdrop_from = row.thumb_tag
+        logger.info(f"[Recording art] “{item.get('Name')}”: background set")
     return writes
 
 
@@ -1224,50 +1252,78 @@ def _logo_png(data: Optional[bytes]) -> Optional[bytes]:
         return None
 
 
+def _art_language() -> str:
+    from services.artwork_language import current
+    return current() or ""
+
+
 def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb) -> int:
-    """The Logo of a recording whose pictures came from a TMDB match. Returns writes."""
-    if row.kind != "recording" or row.logo_state in ("left", "theirs", "none"):
+    """The Logo of a recording whose pictures came from a TMDB match, in the
+    household's artwork language (#888; picked again when it changes).
+    Returns writes."""
+    if row.kind != "recording" or row.logo_state in ("left", "theirs"):
         return 0
+    lang = _art_language()
     want = row.source == "tmdb"
-    if not row.logo_tag and not want:
-        return 0
-    if row.logo_tag and want and _logo(item) == row.logo_tag:
-        return 0
     iid = row.item_id
-    if not row.logo_tag:
-        if _logo(item):
-            row.logo_state = "theirs"
-            return 0
-        if tmdb is None:
-            return 0
-        subject = subject_of(context(db, item))
-        found = _tmdb_match(subject, tmdb)
-        if not found:
-            return 0    # TMDB down (it matched before): the next pass
-        if not found.get("logo_path"):
-            row.logo_state = "none"
-            return 0
-        png = _logo_png(_tmdb_image(subject, found["logo_path"], LOGO_SIZE))
-        if not png:
-            row.logo_state = "none"
-            return 0
-    fresh = _item(jf, iid)
-    if fresh is None:
+    if row.logo_state == "pending":
+        fresh = _item(jf, iid)
+        if fresh is not None:
+            row.logo_tag = _logo(fresh)
+            row.logo_state = "set" if row.logo_tag else None
         return 0
+    if row.logo_state == "none":
+        if row.logo_lang == lang or not want:
+            return 0
+        row.logo_state = None      # another artwork language: TMDB is asked again
     if row.logo_tag:
+        current = _logo(item)
+        if current == row.logo_tag and want and row.logo_lang == lang:
+            return 0
+        fresh = _item(jf, iid)
+        if fresh is None:
+            return 0
         if _logo(fresh) != row.logo_tag:
             row.logo_tag, row.logo_state = None, "left"
             return 0
-        if want:
+        if want and row.logo_lang == lang:
             return 0
-        jf.remove(iid, "Logo")
-        row.logo_tag = row.logo_state = None
+        jf.remove(iid, "Logo")     # no longer a TMDB match, or another language: picked again
+        row.logo_tag = row.logo_state = row.logo_lang = None
         return 1
+    if not want:
+        return 0
+    if _logo(item):
+        row.logo_state = "theirs"
+        return 0
+    if tmdb is None:
+        return 0
+    subject = subject_of(context(db, item))
+    found = _tmdb_match(subject, tmdb)
+    if not found:
+        return 0    # TMDB down (it matched before): the next pass
+    if not found.get("logo_path"):
+        row.logo_state, row.logo_lang = "none", lang
+        return 0
+    data = _tmdb_image(subject, found["logo_path"], LOGO_SIZE)
+    if data is None:
+        return 0    # not read (TMDB busy, a timeout): the next pass
+    png = _logo_png(data)
+    if not png:
+        row.logo_state, row.logo_lang = "none", lang
+        return 0
+    fresh = _item(jf, iid)
+    if fresh is None:
+        return 0
     if _logo(fresh):
         row.logo_state = "theirs"
         return 0
+    row.logo_state, row.logo_lang = "pending", lang
     jf.upload(iid, "Logo", png, content_type="image/png")
-    row.logo_tag = _logo(_item(jf, iid))
+    after = _item(jf, iid)
+    if after is None:
+        return 1     # not read back: settled next pass
+    row.logo_tag = _logo(after)
     row.logo_state = "set" if row.logo_tag else None
     logger.info(f"[Recording art] “{item.get('Name')}”: TMDB's logo set")
     return 1
@@ -1298,15 +1354,21 @@ def remove_all(db: Session, jf) -> int:
     picture Tentacle set); what people set stays. Returns pictures removed."""
     n = 0
     rows = db.query(RecordingArtwork).filter(RecordingArtwork.state.in_(("set", "left"))).all()
-    for row in [r for r in rows if r.primary_tag or r.thumb_tag or r.backdrop_tag or r.logo_tag]:
+    for row in [r for r in rows if r.primary_tag or r.thumb_tag or r.backdrop_tag or r.logo_tag
+                or "pending" in (r.backdrop_state, r.logo_state)]:
         item = _item(jf, row.item_id)
+        if item is not None and row.backdrop_state == "pending":
+            _settle_backdrop(row, _backdrops(item))     # sent, never read back: ours
+        if item is not None and row.logo_state == "pending":
+            row.logo_tag = _logo(item)
         if item is not None and row.backdrop_tag in _backdrops(item):
             jf.remove(row.item_id, "Backdrop", _backdrops(item).index(row.backdrop_tag))
             n += 1
         if item is not None and row.logo_tag and _logo(item) == row.logo_tag:
             jf.remove(row.item_id, "Logo")
             n += 1
-        row.backdrop_tag = row.backdrop_from = row.backdrop_state = row.logo_tag = row.logo_state = None
+        row.backdrop_tag = row.backdrop_from = row.backdrop_state = None
+        row.logo_tag = row.logo_state = row.logo_lang = None
         if item is not None and row.state == "set" and not _still_ours(row, item):
             row.state = "left"     # a person changed or removed one of the two: theirs from now on
             row.detail = "changed or removed in Jellyfin: left as it is"

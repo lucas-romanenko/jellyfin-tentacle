@@ -351,6 +351,7 @@ class FakeJellyfin:
         self.listing_tags = {}    # id -> tags only the library listing shows (Jellyfin's stale cache after a replace)
         self.extra_writes = []    # Backdrop and Logo uploads/removes (#905)
         self.types = {}           # (id, kind) -> Content-Type of the upload
+        self.backdrops = {}       # id -> [(tag, bytes, owner)]: an item may have several
 
     def add(self, iid, name, created, minutes=60, parent=LIB, folder=False, overview="", container="ts",
             size=10_000_000):
@@ -396,11 +397,14 @@ class FakeJellyfin:
     def _view(self, iid):
         # Jellyfin lists backdrops apart, in BackdropImageTags (#905); the Logo in ImageTags
         extra = {"Logo": self.images[(iid, "Logo")][0]} if (iid, "Logo") in self.images else {}
-        backdrop = [self.images[(iid, "Backdrop")][0]] if (iid, "Backdrop") in self.images else []
+        backdrop = [b[0] for b in self.backdrops.get(iid, [])]
         return dict(self.items[iid], ImageTags=dict(self.tags(iid), **extra), BackdropImageTags=backdrop)
 
     def put(self, iid, kind, owner, data=b"x"):
         self.n += 1
+        if kind == "Backdrop":    # Jellyfin appends a backdrop sent without an index (ImageSaver)
+            self.backdrops.setdefault(iid, []).append((f"tag{self.n}", data, owner))
+            return
         self.images[(iid, kind)] = (f"tag{self.n}", data, owner)
 
     def get(self, path, **p):
@@ -440,9 +444,16 @@ class FakeJellyfin:
 
     def remove(self, iid, kind, index=None):
         self._log(kind).append(("remove", iid, kind))
+        if kind == "Backdrop":
+            kept = self.backdrops.get(iid, [])
+            if (index or 0) < len(kept):
+                kept.pop(index or 0)
+            return
         self.images.pop((iid, kind), None)
 
     def image(self, iid, kind="Primary"):
+        if kind == "Backdrop":
+            return self.backdrops[iid][0][1]
         return self.images[(iid, kind)][1]
 
     def read(self, iid, start, length):
@@ -1798,7 +1809,8 @@ class BackdropAndLogo(Base):
         return out, [c.args[0] for c in get.call_args_list]
 
     def backdrop(self, iid):
-        return self.jf.images.get((iid, "Backdrop"))
+        kept = self.jf.backdrops.get(iid) or []
+        return kept[0] if kept else None
 
     def test_a_game_gets_its_card_as_the_background_in_the_same_pass(self):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)
@@ -1806,7 +1818,7 @@ class BackdropAndLogo(Base):
         row = self.row("r1")
         self.assertEqual(("matchup", "set"), (row.source, row.backdrop_state))
         self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
-        self.assertEqual(self.jf.images[("r1", "Backdrop")][0], row.backdrop_tag)
+        self.assertEqual(self.backdrop("r1")[0], row.backdrop_tag)
         self.assertEqual([("upload", "r1", "Backdrop")], self.jf.extra_writes)   # no logo for a game
         self.jf.extra_writes.clear()
         self.run_pass()
@@ -1875,6 +1887,7 @@ class BackdropAndLogo(Base):
         self.jf.add("r2", "Penguins at Maple Leafs", NOW - timedelta(hours=5))
         self.run_pass()
         self.jf.remove("r1", "Backdrop")
+        self.jf.remove("r2", "Backdrop")                  # a person chose another one
         self.jf.put("r2", "Backdrop", "person")
         self.jf.extra_writes.clear()
         self.run_pass()
@@ -1927,7 +1940,7 @@ class BackdropAndLogo(Base):
         self.jf.add("r1", "Jeopardy!", NOW - timedelta(days=2), parent="f1")
         self.run_pass()
         self.assertEqual("set", self.row("f1").state)
-        self.assertNotIn(("f1", "Backdrop"), self.jf.images)
+        self.assertIsNone(self.backdrop("f1"))
 
     def test_a_few_per_pass(self):
         for i in range(J.POSTERS_PER_PASS + 2):
@@ -1951,6 +1964,7 @@ class BackdropAndLogo(Base):
         self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
         self.jf.add("r2", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
         self.tmdb_pass()
+        self.jf.remove("r2", "Backdrop")
         self.jf.put("r2", "Backdrop", "person")          # someone chose r2's background
         self.jf.extra_writes.clear()
         set_setting(self.db, J.SETTING, "false")
@@ -1963,3 +1977,101 @@ class BackdropAndLogo(Base):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
         self.run_pass()
         self.assertEqual([], self.jf.extra_writes)
+
+    def test_a_second_background_someone_added_is_kept_and_ours_not_replaced(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.jf.put("r1", "Backdrop", "person")           # Jellyfin appends it: ours stays first
+        self.row("r1").primary_shape = "poster"           # the card is drawn again
+        self.db.commit()
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual([], self.jf.extra_writes)
+        self.assertEqual(["tentacle", "person"], [b[2] for b in self.jf.backdrops["r1"]])
+        self.assertEqual(self.row("r1").thumb_tag, self.row("r1").backdrop_from)   # settled: not asked again
+        from models.database import set_setting
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertEqual(["person"], [b[2] for b in self.jf.backdrops["r1"]])     # only ours removed
+
+    def test_a_failed_read_while_replacing_keeps_the_old_background(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.row("r1").primary_shape = "poster"
+        self.db.commit()
+        real = self.jf.image
+
+        def image(iid, kind="Primary"):
+            if kind == "Thumb" and self.jf.extra_writes == []:
+                raise J.requests.Timeout("slow")
+            return real(iid, kind)
+        self.jf.extra_writes.clear()
+        with mock.patch.object(self.jf, "image", side_effect=image):
+            self.run_pass()
+        self.assertEqual([], self.jf.extra_writes)        # nothing removed
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").backdrop_state)
+        self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
+
+    def test_a_failed_read_after_the_upload_is_still_ours(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        real = self.jf._view
+        calls = {"n": 0}
+
+        def view(iid):
+            if self.jf.extra_writes and calls["n"] == 0:
+                calls["n"] += 1
+                raise J.requests.ConnectionError("dropped")
+            return real(iid)
+        with mock.patch.object(self.jf, "_view", side_effect=view):
+            self.tmdb_pass()
+        self.assertEqual("pending", self.row("r1").backdrop_state)
+        self.tmdb_pass()
+        self.tmdb_pass()
+        row = self.row("r1")
+        self.assertEqual(("set", "set"), (row.backdrop_state, row.logo_state))
+        from models.database import set_setting
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertIsNone(self.backdrop("r1"))
+        self.assertNotIn(("r1", "Logo"), self.jf.images)
+
+    def test_a_logo_not_downloaded_is_tried_again(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        get = self.tmdb_get()
+
+        def flaky(url, timeout=None):
+            if "/w500/" in url:
+                raise J.requests.Timeout("TMDB busy")
+            return get(url, timeout)
+        with mock.patch.object(J.requests, "get", side_effect=flaky):
+            self.run_pass(tmdb=self.tmdb(self.FOUND))
+        self.assertIsNone(self.row("r1").logo_state)
+        self.tmdb_pass()
+        self.assertEqual("set", self.row("r1").logo_state)
+
+    def test_the_logo_follows_the_artwork_language(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value="de"):
+            self.tmdb_pass(dict(self.FOUND, logo_path=None))
+            self.tmdb_pass()
+            self.assertEqual("none", self.row("r1").logo_state)   # not asked again in German
+        with mock.patch.object(J, "_art_language", return_value="en"):
+            self.tmdb_pass()
+            self.assertEqual(("set", "en"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+        with mock.patch.object(J, "_art_language", return_value="fr"):
+            self.jf.extra_writes.clear()
+            self.tmdb_pass()       # Tentacle's English logo goes ...
+            self.tmdb_pass()       # ... and the French pick comes
+        self.assertEqual([("remove", "r1", "Logo"), ("upload", "r1", "Logo")], self.jf.extra_writes)
+        self.assertEqual("fr", self.row("r1").logo_lang)
+
+    def test_a_card_that_cant_be_drawn_again_is_a_title_card_and_loses_its_background(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.row("r1").primary_shape = "poster"
+        self.db.commit()
+        with mock.patch.object(J, "_cards", return_value=None):
+            self.run_pass()
+        self.assertEqual("title", self.row("r1").source)
+        self.assertIsNone(self.backdrop("r1"))
