@@ -877,6 +877,13 @@ function escHtml(str) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// A channel logo for an <img>: Tentacle's own framed copy (#1043) is given
+// at the address Jellyfin reaches Tentacle by, which this page may not:
+// load it from this page's own address instead.
+function logoSrc(url) {
+  return String(url || '').replace(/^https?:\/\/[^/]+(\/api\/live\/logo\/[0-9a-f]{20}\.(?:png|jpg|gif|webp|svg))$/, '$1');
+}
+
 // ── API Helper ────────────────────────────────────────────────────────────
 async function api(url, options = {}) {
   const defaults = { headers: { 'Content-Type': 'application/json' } };

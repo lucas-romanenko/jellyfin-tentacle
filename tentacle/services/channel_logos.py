@@ -21,6 +21,17 @@ For every enabled channel, a pass picks the first of these that works:
      name in the channel's country;
   5. the provider's logo after all (a group picture is better than none).
 
+Size counts (#1043): providers send small resized copies (most 96 x 96), so a
+logo that works but whose longest side is under SMALL_SIDE gives way to a
+library logo of BIG_SIDE or more that works. Nothing better: it stays.
+
+One margin for all (#1043): the copy Tentacle keeps is framed (frame()): the
+empty border trimmed, the logo centred on a square with MARGIN room on each
+side, on a transparent background, or the logo's own background colour when
+it has a solid one. A logo with neither (a photo) is kept as it came. When
+Tentacle has an address (tentacle_address), the guide gets that copy, not the
+provider's address.
+
 A group picture is a logo address that three or more channels with
 different names share, where no word is in most of those names: "FOX 10
 Phoenix", "FOX 11 Tucson" ... share FOX's logo rightly; "ABC News",
@@ -69,6 +80,11 @@ FAILS_FOR_DEAD = 2
 MAX_BYTES = 1024 * 1024        # a logo bigger than this is no logo
 MIN_SIDE = 16                  # a picture smaller than this is a placeholder
 TIMEOUT = 10
+
+SMALL_SIDE = 200               # a logo whose longest side is under this ...
+BIG_SIDE = 300                 # ... gives way to a library logo this big (#1043)
+MARGIN = 0.10                  # room on each side of a framed copy
+COPY_VERSION = "f1"            # in a copy's name: copies made before framing get framed
 
 GROUP_MIN_NAMES = 3            # a group picture: this many different names ...
 GROUP_BRAND_SHARE = 0.6        # ... and no word in this share of them
@@ -302,6 +318,120 @@ def _too_small(data: bytes, fmt: str) -> bool:
         return True   # says it is a picture, but nothing can draw it
 
 
+def _corner_colour(img):
+    """The colour all four corners share (within a few levels), or None."""
+    w, h = img.size
+    corners = [img.getpixel(p) for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]
+    first = corners[0]
+    if all(max(abs(a - b) for a, b in zip(first, c)) <= 8 for c in corners[1:]):
+        return first
+    return None
+
+
+def frame(data: bytes, fmt: str) -> tuple:
+    """(data, fmt) of a logo framed for the guide: empty border trimmed, centred
+    on a square with MARGIN room on each side. Transparent around the logo
+    when its corners are; its own colour when the corners share one solid
+    colour; a picture with neither, an SVG, or anything Pillow can't read is
+    returned as it came."""
+    if fmt == "svg":
+        return data, fmt
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageChops
+        with Image.open(BytesIO(data)) as src:
+            img = src.convert("RGBA")
+        bg = _corner_colour(img)
+        if bg is None:
+            return data, fmt
+        if bg[3] < 16:                       # transparent corners: trim on alpha
+            box = img.getchannel("A").point(lambda a: 255 if a >= 16 else 0).getbbox()
+            fill = (0, 0, 0, 0)
+        else:                                # a solid background: trim that colour
+            plain = Image.new("RGBA", img.size, bg)
+            diff = ImageChops.difference(img, plain).convert("L").point(lambda v: 255 if v > 24 else 0)
+            box = diff.getbbox()
+            fill = bg
+        if not box:
+            return data, fmt                 # nothing but background
+        logo = img.crop(box)
+        side = max(1, round(max(logo.size) / (1 - 2 * MARGIN)))
+        out = Image.new("RGBA", (side, side), fill)
+        out.paste(logo, ((side - logo.width) // 2, (side - logo.height) // 2), logo)
+        buf = BytesIO()
+        out.save(buf, "PNG", optimize=True)
+        return buf.getvalue(), "png"
+    except Exception:
+        return data, fmt
+
+
+def copy_name(base: str, fmt: str) -> str:
+    """The logo cache's file name for a logo address's framed copy."""
+    return hashlib.sha1(f"{COPY_VERSION}:{base}".encode()).hexdigest()[:20] + "." + fmt
+
+
+_sides = {}
+
+
+def long_side(file: Optional[str]) -> Optional[int]:
+    """The longest side of a copy in the logo cache (an SVG counts as big),
+    or None when there is no readable copy. Reads the header only, once per
+    copy."""
+    found = cached_file(file or "")
+    if not found:
+        return None
+    path = found[0]
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return None
+    if key not in _sides:
+        if path.endswith(".svg"):
+            _sides[key] = 10 ** 4
+        else:
+            try:
+                from PIL import Image
+                with Image.open(path) as img:
+                    _sides[key] = max(img.size)
+            except Exception:
+                _sides[key] = None
+    return _sides[key]
+
+
+def _store(row: LiveLogo, data: bytes, fmt: str) -> None:
+    """Frame `data` and keep it as the row's copy (replacing an older one)."""
+    data, fmt = frame(data, fmt)
+    name = copy_name(row.url, fmt)
+    os.makedirs(cache_dir(), exist_ok=True)
+    tmp = os.path.join(cache_dir(), name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(cache_dir(), name))
+    if row.file and row.file != name:
+        try:
+            os.remove(os.path.join(cache_dir(), row.file))
+        except OSError:
+            pass
+    row.file = name
+
+
+def reframe(row: LiveLogo) -> bool:
+    """A copy kept before framing (#1043) framed from the file itself, no
+    fetch. True when the row's copy changed."""
+    if not row or not row.file or not FILE_RE.match(row.file):
+        return False
+    fmt = row.file.rsplit(".", 1)[1]
+    if row.file in (copy_name(row.url, fmt), copy_name(row.url, "png")):
+        return False
+    try:
+        with open(os.path.join(cache_dir(), row.file), "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    _store(row, data, fmt)
+    return True
+
+
 def fetch_logo(url: str) -> tuple:
     """("ok", data, fmt) / ("bad", None, detail) / ("dead", None, detail)."""
     try:
@@ -331,18 +461,8 @@ def check(db, url: str, row: Optional[LiveLogo] = None) -> LiveLogo:
     state, data, detail = fetch_logo(url)
     row.checked_at = datetime.utcnow()
     if state == "ok":
-        name = hashlib.sha1(base.encode()).hexdigest()[:20] + "." + detail
-        os.makedirs(cache_dir(), exist_ok=True)
-        tmp = os.path.join(cache_dir(), name + ".tmp")
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, os.path.join(cache_dir(), name))
-        if row.file and row.file != name:
-            try:
-                os.remove(os.path.join(cache_dir(), row.file))
-            except OSError:
-                pass
-        row.state, row.fails, row.file, row.detail = "ok", 0, name, None
+        _store(row, data, detail)
+        row.state, row.fails, row.detail = "ok", 0, None
     elif state == "bad":
         row.state, row.fails, row.detail = "bad", 0, detail
     else:
@@ -389,15 +509,40 @@ def candidates(ch: LiveChannel, groups: set, by_key: dict, icons: dict, lib: dic
     return uniq
 
 
+def _small(row: Optional[LiveLogo]) -> bool:
+    side = long_side(row.file) if row is not None and row.state == "ok" else None
+    return side is not None and side < SMALL_SIDE
+
+
+def _big_library(cands: list, states: dict, after: int):
+    """The first library candidate after index `after` that works and is
+    BIG_SIDE or more, as (source, url, row), or None."""
+    for source, url in cands[after + 1:]:
+        row = states.get(logo_base(url))
+        if source == "library" and row is not None and row.state == "ok" \
+                and (long_side(row.file) or 0) >= BIG_SIDE:
+            return source, url, row
+    return None
+
+
 def choose(cands: list, states: dict, copy_url) -> tuple:
     """(source, url) the channel shows: the first candidate that works, or
     isn't checked yet (until a check says otherwise; one failure is not dead
-    yet); a dead one with a copy gives its copy. (None, None) when nothing
-    is left."""
-    for source, url in cands:
+    yet), unless it is small and a big library logo works (#1043); a dead one
+    with a copy gives its copy. A working one is given as Tentacle's framed
+    copy when Tentacle has an address. (None, None) when nothing is left."""
+    def give(source, url, row):
+        copy = copy_url(row.file) if copy_url and row is not None and row.state == "ok" \
+            and row.file and cached_file(row.file) else None
+        return source, copy or url
+    for i, (source, url) in enumerate(cands):
         row = states.get(logo_base(url))
         if row is None or row.state in (None, "ok"):
-            return source, url
+            if source != "library" and _small(row):
+                big = _big_library(cands, states, i)
+                if big:
+                    return give(*big)
+            return give(source, url, row)
         if row.state == "dead" and row.file and copy_url and copy_url(row.file):
             return "cache", copy_url(row.file)
     return None, None
@@ -432,12 +577,16 @@ def run_pass(db, fetch: bool = True, budget: int = CHECKS_PER_PASS) -> dict:
     def copy_url(file):
         return f"{address}/api/live/logo/{file}" if address else None
 
-    done = {"channels": len(enabled), "checked": 0, "changed": 0, "group_pictures": len(groups),
+    done = {"channels": len(enabled), "checked": 0, "changed": 0, "framed": 0, "group_pictures": len(groups),
             "sources": Counter()}
     for ch in sorted(enabled, key=lambda c: c.id):
         cands = candidates(ch, groups, by_key, icons, lib, home)
         # Check the candidates in order until one works, within the budget.
-        for _, url in cands:
+        # A small working one goes on to check the library's (#1043).
+        found = None
+        for source, url in cands:
+            if found is not None and source != "library":
+                continue
             row = states.get(logo_base(url))
             if _due(row, now) and done["checked"] < budget:
                 if fetch:
@@ -446,8 +595,13 @@ def run_pass(db, fetch: bool = True, budget: int = CHECKS_PER_PASS) -> dict:
                     row = check(db, url, row)
                     states[row.url] = row
                 done["checked"] += 1
+            elif row is not None and row.file and reframe(row):
+                db.merge(row)
+                done["framed"] += 1
             if row is not None and row.state == "ok":
-                break
+                if found is not None or source == "library" or not _small(row):
+                    break
+                found = row
         source, url = choose(cands, states, copy_url)
         if source == "provider" and url == ch.logo_url:
             source = url = None   # the provider's own: nothing to store
@@ -486,3 +640,4 @@ def cached_file(name: str) -> Optional[tuple]:
     if not os.path.isfile(path):
         return None
     return path, CONTENT_TYPES[name.rsplit(".", 1)[1]]
+

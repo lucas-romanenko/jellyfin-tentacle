@@ -14,7 +14,7 @@ from dashboard_js import HAVE_NODE, JS, functions, missing, missing_text, node, 
 
 VALUES = ["O'Brien & \"Sons\" <3", "Tom &#39; Jerry &amp; co", "Ocean’s “Eleven”",
           "Šėšta `tick` ${x} </div>", "a\\\\b\\"]
-ESC = functions("app.js", ["escHtml"])
+ESC = functions("app.js", ["escHtml", "logoSrc"])
 
 ROW_FNS = ["_mychByKey", "_mychChoosable", "_mychFavs", "_mychLogo", "_mychStar",
            "_mychMatches", "_mychAgo", "_mychWhenEvent", "_mychWorks", "_mychGuide", "_mychMeta",
