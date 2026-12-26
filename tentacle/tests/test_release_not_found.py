@@ -51,6 +51,8 @@ class _Base(unittest.TestCase):
         arr_insight._checks.clear()
         arr_insight._auto_failed.clear()
         self.addCleanup(arr_insight._checks.clear)
+        arr_insight._hidden.clear()       # forget() from other modules' tests
+        self.addCleanup(arr_insight._hidden.clear)
         self.releases = []
         self.searches = 0
 
