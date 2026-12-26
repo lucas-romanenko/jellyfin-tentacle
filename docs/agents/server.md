@@ -1965,7 +1965,10 @@ schedule or score service: games are found in the guide Tentacle serves.
   window `ended`. A timer someone else set on the same channel and start
   makes the row `covered` (never touched). Rules gone, off or back in preview
   cancel their own `booked` timers that haven't started. A guide that lost a
-  listing never cancels a booking. A booking holds its whole game (any of
+  listing never cancels a booking. One that shortens a booked game's slot
+  moves the timer's end (Jellyfin), so `_keep_end` lengthens Tentacle's own
+  timer's after-padding by the difference before it starts (journal
+  `padding`; back when the slot is; a padding someone changed is left). A booking holds its whole game (any of
   its listings within the team window), also after its own listing ended.
   Event-channel slots (a time, no date) are booked only within
   `EVENT_SLOT_AHEAD_HOURS` (6) of their start, and never when the same
