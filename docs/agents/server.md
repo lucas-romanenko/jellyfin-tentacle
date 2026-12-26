@@ -1833,9 +1833,12 @@ schedule or score service: games are found in the guide Tentacle serves.
   event channels; not stored anywhere).
 - `unbooked.py` (#1041): after each scan that could read Jellyfin's timers, a
   game in a recording team rule's schedule starting within 24 h, with the
-  guide (the rule's channels) reaching more than GAME_LATE past its start and
-  no non-preview booking row of the rule within GAME_NEAR, raises an admin
-  alert (area `recordings`, once per game). A booking appearing clears it
+  guide of most of the rule's channels (`_reach`: the median; event slots left
+  out, a played game's slot reads as tomorrow's) reaching more than GAME_LATE
+  past its start and no non-preview booking row of the rule within GAME_NEAR
+  (one nearer to another game is that game's: double-headers), raises an admin
+  alert (area `recordings`, once per game, also when the guide goes away and
+  comes back). A booking appearing clears it
   ("It's booked now.", no Pushover); the game starting, the rule going to
   preview, off or away clears it quietly. Home/away choice respected.
 - `plan.py` (pure): per rule, matched listings (plus the listing after a
