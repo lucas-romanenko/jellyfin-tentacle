@@ -1,0 +1,78 @@
+{
+  "about": [
+    "How the Recordings screen sorts recordings into its rows (#203 on the TV, #1149 on the web).",
+    "One list for both clients: the TV app's RecordingsLayout.kt (groupRecordings) and the web's",
+    "tentacle-recordings.js (groupRecordings) must give the same answer for every case.",
+    "Times are local (the server's time zone, as in the file names Jellyfin writes).",
+    "An item's 'aired' becomes its file name ('<Name> YYYY_MM_DD_HH_MM_00.ts') and DateCreated = aired less 5 minutes;",
+    "'path' given instead is used as it is (no time in it: DateCreated comes from 'created').",
+    "'minutes' null = no length; default 120. 'inProgress' = Jellyfin says it is recording now.",
+    "Expected rows list recording names newest first; 'shows' lists [title, [names]]."
+  ],
+  "cases": [
+    {
+      "name": "every recording lands in exactly one group, newest first",
+      "now": "2026-10-24T09:00:00",
+      "items": [
+        {"name": "Canadiens at Blackhawks", "aired": "2026-10-23T20:00:00", "genres": ["Sports"]},
+        {"name": "Live: NHL Hockey", "aired": "2026-10-23T19:00:00", "genres": ["Sports"], "played": true},
+        {"name": "Evening Show", "aired": "2026-10-23T09:00:00"},
+        {"name": "Evening Show", "id": "show2", "aired": "2026-10-22T09:00:00", "played": true},
+        {"name": "evening show ", "aired": "2026-10-15T09:00:00"},
+        {"name": "Some Film", "path": "/r/Some Film (2019)/Some Film (2019).ts", "created": "2026-10-10T12:00:00"},
+        {"name": "Election Night", "aired": "2026-10-21T09:00:00"},
+        {"name": "Pilot", "aired": "2026-10-20T09:00:00", "type": "Episode", "seriesName": "New Drama"},
+        {"name": "Game 7", "aired": "2026-10-23T09:00:00", "genres": ["Sports"], "minutes": 0}
+      ],
+      "expect": {
+        "recordingNow": [],
+        "recentlyRecorded": ["Canadiens at Blackhawks", "Evening Show", "Election Night", "Pilot"],
+        "shows": [["Evening Show", ["Evening Show", "Evening Show", "evening show "]], ["New Drama", ["Pilot"]]],
+        "movies": ["Some Film"],
+        "sports": ["Canadiens at Blackhawks", "Live: NHL Hockey"],
+        "other": ["Election Night"],
+        "needsAttention": ["Game 7"]
+      }
+    },
+    {
+      "name": "Recently recorded: the last 7 days, unwatched, not failed; Recording now on top",
+      "now": "2026-10-24T09:00:00",
+      "items": [
+        {"name": "Older Game", "aired": "2026-10-16T09:00:00", "genres": ["Sports"]},
+        {"name": "Old Game", "aired": "2026-10-22T09:00:00", "genres": ["Sports"], "played": true},
+        {"name": "Canadiens at Senators", "aired": "2026-10-23T09:00:00", "genres": ["Sports"]},
+        {"name": "Maple Leafs at Bruins", "aired": "2026-10-24T08:30:00", "genres": ["Sports"], "minutes": 0, "inProgress": true},
+        {"name": "Short", "aired": "2026-10-23T09:00:00", "minutes": 0}
+      ],
+      "expect": {
+        "recordingNow": ["Maple Leafs at Bruins"],
+        "recentlyRecorded": ["Canadiens at Senators"],
+        "shows": [],
+        "movies": [],
+        "sports": ["Maple Leafs at Bruins", "Canadiens at Senators", "Old Game", "Older Game"],
+        "other": [],
+        "needsAttention": ["Short"]
+      }
+    },
+    {
+      "name": "genres in any case, Jellyfin's own flags, and no length is not too short",
+      "now": "2026-10-24T09:00:00",
+      "items": [
+        {"name": "Bills at Patriots", "aired": "2026-10-20T13:00:00", "genres": ["sports"]},
+        {"name": "Cup Final", "aired": "2026-10-19T20:00:00", "isSports": true},
+        {"name": "A Movie Night", "aired": "2026-10-18T20:00:00", "isMovie": true},
+        {"name": "Talk Show", "aired": "2026-10-17T22:00:00", "isSeries": true},
+        {"name": "Mystery", "aired": "2026-10-16T22:00:00", "minutes": null}
+      ],
+      "expect": {
+        "recordingNow": [],
+        "recentlyRecorded": ["Bills at Patriots", "Cup Final", "A Movie Night", "Talk Show"],
+        "shows": [["Talk Show", ["Talk Show"]]],
+        "movies": ["A Movie Night"],
+        "sports": ["Bills at Patriots", "Cup Final"],
+        "other": ["Mystery"],
+        "needsAttention": []
+      }
+    }
+  ]
+}

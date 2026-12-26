@@ -115,12 +115,17 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   hollow preview), keyed by channel id + start minute, re-read on
   `Timer*`/`SeriesTimer*` socket messages, Tentacle's `recordings` push
   and every minute.
-- **Recordings / Schedule** (`tentacle-recordings.js`): `#/livetv?tab=3`
+- **Recordings: Recorded | Scheduled** (`tentacle-recordings.js`): `#/livetv?tab=3`
   and `tab=4` (the guide's two buttons) are Tentacle pages styled like the
-  guide: Schedule = `TentacleDiscover/Recordings/upcoming` (+ rules as
-  chips; Jellyfin's `LiveTv/Timers` alone when Tentacle can't answer),
-  preview matches folded; Recordings = `LiveTv/Recordings` as cards (tap =
-  details page to play). Read-only: teams and rules are set in Tentacle.
+  guide, with the TV app's names and order (#1149): Scheduled =
+  `TentacleDiscover/Recordings/upcoming` (+ rules as chips; Jellyfin's
+  `LiveTv/Timers` alone when Tentacle can't answer), preview matches folded;
+  Recorded = `LiveTv/Recordings` in the TV app's rows (`groupRecordings`, the
+  same rules as the TV's `RecordingsLayout.kt`, both checked against
+  `tests/fixtures/recordings_layout_cases.json`): Recording now, Recently
+  recorded, Shows (one card per title, opening its recordings in place),
+  Movies, Sports, Other, Needs attention; a tick on a watched card, a bar
+  on a started one. Read-only: teams and rules are set in Tentacle.
 - **RecordingRetime** (`Services/RecordingRetime.cs`, `Api/RecordingRetimeController.cs`, #869):
   Tentacle's `recording_check` asks per finished recording. Only `.ts` files
   in `IRecordingsManager.GetRecordingFolders()`, never one with

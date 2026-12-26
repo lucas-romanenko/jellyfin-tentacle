@@ -41,7 +41,10 @@ class CardDates(unittest.TestCase):
     def render(self, items):
         out = node(ESC_DOM + r"""
           var window = { ApiClient: { getUrl: function (p) { return '/' + p; } } };
-        """ + "".join(_function(f) for f in ("esc", "api", "fmtTime", "dayOf", "whenOf", "renderRecordings") if "  function " + f + "(" in SRC) + r"""
+          var R = { show: null }, RECENT_DAYS = 7, MINUTE_TICKS = 600000000, ICON_BACK = '', ICON_TICK = '';
+        """ + "".join(_function(f) for f in ("esc", "api", "fmtTime", "dayOf", "fileStart", "whenOf", "tooShort", "isSports",
+                                             "isEpisode", "isMovie", "showTitle", "groupRecordings", "watchedMark", "imageOf",
+                                             "card", "showCard", "renderRecordings") if "  function " + f + "(" in SRC) + r"""
           console.log(JSON.stringify(renderRecordings({ Items: %s })));
         """ % items)
         page = Page(out)
@@ -56,8 +59,8 @@ class CardDates(unittest.TestCase):
         metas = [t for t in texts if 'TSN 2' in t]
         self.assertEqual(2, len(metas))
         self.assertFalse(any('Jan 1' in m or 'Jan 01' in m for m in metas), metas)
-        # newest first
-        self.assertEqual(['Recorded', 'Canadiens at Blackhawks', metas[0], 'Live: NHL Hockey', metas[1]], texts)
+        # newest first (one-off titles, not sport: Other, #1149)
+        self.assertEqual(['Other', 'Canadiens at Blackhawks', metas[0], 'Live: NHL Hockey', metas[1]], texts)
 
     def test_a_finished_recording_shows_when_it_aired_not_when_it_ended(self):
         """Jellyfin 10.11.8: DateCreated is the file's last write. A 7 pm game that
