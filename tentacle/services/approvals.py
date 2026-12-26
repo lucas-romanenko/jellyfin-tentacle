@@ -88,12 +88,14 @@ def _details(db: Session, kind: str, tmdb_id: Optional[int]) -> dict:
         return {}
 
 
-def _held_response(db: Session, count: int) -> dict:
+def _held_response(db: Session, count: int, left_out: int = 0) -> dict:
     who = approver_name(db)
-    return {
-        "added": 0, "already_exists": 0, "failed": 0, "pending": count,
-        "detail": f"Sent to {who} to approve. You'll see it in Activity.",
-    }
+    detail = f"Sent to {who} to approve. You'll see it in Activity."
+    if left_out:
+        full = f"You have {MAX_PENDING_PER_USER} requests waiting for {who}, the most there can be."
+        detail = (f"{count} sent to {who} to approve, {left_out} not sent. {full}" if count
+                  else f"Not sent. {full} Ask again when some are answered.")
+    return {"added": 0, "already_exists": 0, "failed": left_out, "pending": count, "detail": detail}
 
 
 def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
@@ -108,7 +110,7 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
     ids += [("tvdb", int(t)) for t in (tvdb_ids or []) if _int(t)]
     if kind == "album":
         ids = [("mbid", payload.get("mbid"))]
-    new = []
+    new, left_out = [], 0
     for id_kind, value in ids:
         q = db.query(MediaRequest).filter(MediaRequest.user_id == user.id, MediaRequest.kind == kind,
                                           MediaRequest.status == "pending")
@@ -121,7 +123,8 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
         if q.first():
             continue
         if waiting + len(new) >= MAX_PENDING_PER_USER:
-            break
+            left_out += 1
+            continue
         one = dict(payload)
         if id_kind == "tmdb":
             one["tmdb_ids"], one["tvdb_ids"] = [value], []
@@ -145,7 +148,7 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
         _tell_admins_new(db, user, row)
     if new:
         _live(user.id)
-    return _held_response(db, max(1, len(ids)))
+    return _held_response(db, max(1, len(ids)) - left_out, left_out)
 
 
 def _int(v) -> bool:
