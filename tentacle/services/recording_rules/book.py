@@ -232,6 +232,7 @@ def scan(db: Session, jf=None, now: Optional[datetime] = None, airings: Optional
                 logger.exception(f"[Recordings] rule {p.rule.id} ({p.rule.name}): {e}")
         if jf is not None and timers_known:
             _give_way(db, plans, jf, now, summary)
+            _keep_end(db, jf, timers, now, summary)
         db.commit()
         if jf is not None and timers_known:
             try:    # a team rule's game nothing records: the admins are told (#1041)
@@ -477,6 +478,46 @@ def _give_way(db: Session, plans: list, jf, now: datetime, summary: dict) -> Non
                 held.updated_at = now
                 summary["waiting"] += 1
                 summary["changed"] = True
+
+
+def _keep_end(db: Session, jf, timers: list, now: datetime, summary: dict) -> None:
+    """A booked recording never ends earlier than it did when it was booked.
+    Jellyfin moves a timer's end with the guide and keeps its padding, so a
+    guide that shortens a game's slot after the booking cuts the game's end
+    (seen 24 Oct: two basketball games' 2.5 h slots became 30 and 60 minutes on
+    the day, both recordings stopped in the last quarter). The after-padding of
+    Tentacle's own timer gets the missing time, before the recording starts
+    (Jellyfin takes no change later), and goes back when the guide does. A
+    padding someone changed in Jellyfin is left as it is."""
+    by_id = {t.get("Id"): t for t in timers if t.get("Status") == "New"}
+    for row in db.query(RecordingBooking).filter(RecordingBooking.state == "booked").all():
+        t = by_id.get(row.jellyfin_timer_id) if row.jellyfin_timer_id else None
+        end = _parse(t.get("EndDate")) if t else None
+        if end is None or row.start - timedelta(seconds=row.pre_padding_seconds or 0) <= now:
+            continue
+        has, rule_s = int(t.get("PostPaddingSeconds") or 0), row.post_padding_seconds or 0
+        missing = row.stop - end
+        want = rule_s + (int(missing.total_seconds()) if missing > TOLERANCE else 0)
+        if want == has or (has != rule_s and has != _last_padding(db, row)):
+            continue
+        try:
+            jf.post(f"/LiveTv/Timers/{row.jellyfin_timer_id}",
+                    dict(t, PostPaddingSeconds=want, IsPostPaddingRequired=True))
+        except requests.RequestException as e:
+            journal(db, row, "jellyfin", "refused", str(e)[:200], _status(e))
+            continue
+        journal(db, row, "scan", "padding", f"{want} s after the end: the guide ends it at {_iso(end)}, "
+                                            f"booked to {_iso(row.stop)}")
+        summary["changed"] = True
+
+
+def _last_padding(db: Session, row: RecordingBooking) -> Optional[int]:
+    """The after-padding Tentacle last gave this booking's timer (_keep_end)."""
+    ev = (db.query(RecordingBookingEvent).filter(RecordingBookingEvent.booking_id == row.id,
+                                                 RecordingBookingEvent.action == "padding")
+          .order_by(RecordingBookingEvent.id.desc()).first())
+    head = (ev.detail or "").split(" ", 1)[0] if ev is not None else ""
+    return int(head) if head.isdigit() else None
 
 
 def _is_set(db: Session, w: P.Window) -> bool:

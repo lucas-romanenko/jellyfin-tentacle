@@ -50,13 +50,31 @@ class RawRecording(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(log.count(PANEL) - 1, 30, "too many tries against a refused login")
 
 
-class RawViewer(unittest.IsolatedAsyncioTestCase):
-    async def test_a_viewer_still_stops_at_once_on_403(self):
-        script = {PANEL: [_redirect(), _resp(403, PANEL), _redirect()],
-                  TOKENIZED: [_live([A], then=_dropped()), _live([B])]}
-        body, log, slept = await _play(script, failure_budget=120, is_recording=lambda: False)
+    async def test_a_recording_rides_out_a_short_404_or_410(self):
+        """A panel blip answers 404 for seconds; the HLS worker waits it out
+        on a recording (_gone_grace), the raw re-dial ended on the first one."""
+        for status in (404, 410):
+            script = {PANEL: [_redirect(), _resp(status, PANEL), _resp(status, PANEL), _redirect(), _resp(404, PANEL)],
+                      TOKENIZED: [_live([A], then=_dropped()), _live([B])]}
+            body, log, slept = await _play(script, failure_budget=120, is_recording=lambda: True)
+            self.assertEqual(A + B, body, f"{status}: the recording ended on the first one")
+
+    async def test_a_recording_whose_channel_is_gone_for_good_still_ends_after_a_bounded_wait(self):
+        script = {PANEL: [_redirect(), _resp(404, PANEL)], TOKENIZED: [_live([A], then=_dropped())]}
+        body, log, slept = await _play(script, failure_budget=0, is_recording=lambda: True)
         self.assertEqual(A, body)
-        self.assertEqual(1, len(slept))
+        self.assertGreaterEqual(sum(slept), 120)
+        self.assertLessEqual(sum(slept), 300 + CAP)
+
+
+class RawViewer(unittest.IsolatedAsyncioTestCase):
+    async def test_a_viewer_still_stops_at_once_on_403_or_404(self):
+        for status in (403, 404):
+            script = {PANEL: [_redirect(), _resp(status, PANEL), _redirect()],
+                      TOKENIZED: [_live([A], then=_dropped()), _live([B])]}
+            body, log, slept = await _play(script, failure_budget=120, is_recording=lambda: False)
+            self.assertEqual(A, body)
+            self.assertEqual(1, len(slept))
 
 
 def _ip_block(panel, start_seq, n, status=403):
