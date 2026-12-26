@@ -162,6 +162,42 @@ class TestSettle(_Base):
         soon.assert_called_once()   # "ready to watch" sets it
         self.assertEqual(self.pf.settle(self.db)["set"], 1)
 
+    def test_cancelled_while_someone_elses_copy_is_coming_drops_it(self):
+        from models.database import DownloadRequest
+        self.request(self.adult, "movie", 10)
+        self.request(self.kid, "movie", 10)
+        self.arr["movie"] = {10}               # Radarr keeps it for the kid
+        self.pf.want(self.db, self.adult.id, "movie", [10])
+        self.db.query(DownloadRequest).filter(DownloadRequest.user_id == self.adult.id).delete()
+        self.db.commit()
+        self.assertEqual(self.pf.settle(self.db)["dropped"], 1)
+        self.maps["movie"][10] = "x1"          # the kid's copy arrives
+        self.pf.settle(self.db)
+        self.assertEqual(self.favs(), [])
+
+    def test_a_wish_too_old_is_let_go(self):
+        from datetime import datetime, timedelta
+        from models.database import PendingFavourite
+        self.request(self.kid, "movie", 10)
+        self.maps["movie"][10] = "x1"          # there, but the kid may never open it
+        self.pf.want(self.db, self.kid.id, "movie", [10])
+        row = self.db.query(PendingFavourite).one()
+        row.created_at = datetime.utcnow() - timedelta(days=self.pf.MAX_AGE_DAYS + 1)
+        self.db.commit()
+        self.assertEqual(self.pf.settle(self.db)["dropped"], 1)
+
+    def test_a_call_during_a_pass_gets_its_own_pass(self):
+        calls = []
+
+        def once(db):
+            calls.append(1)
+            if len(calls) == 1:
+                self.pf.settle(db)             # lands while the first pass holds the lock
+            return {"set": 0, "dropped": 0, "waiting": 0}
+        with mock.patch.object(self.pf, "_settle_once", once):
+            self.pf.settle(self.db)
+        self.assertEqual(len(calls), 2)
+
     def test_want_twice_keeps_one_row(self):
         self.pf.want(self.db, self.adult.id, "movie", [10])
         self.pf.want(self.db, self.adult.id, "movie", [10, "x", 0])
@@ -174,6 +210,14 @@ class TestSettle(_Base):
 
 
 class TestAddRoute(_Base):
+    def test_a_request_that_was_not_sent_keeps_no_wish(self):
+        import routers.lists as lists
+        body = lists.AddMissingBody(tmdb_ids=[10], favourite=True)
+        for resp in ({"added": 0, "failed": 1, "detail": "Not sent"}, {"pending": 0, "failed": 1}):
+            out = lists._favourite_too(self.db, self.adult, "movie", body, resp)
+            self.assertNotIn("favourite", out)
+        self.assertEqual(self.rows(), [])
+
     def test_box_ticked_keeps_the_wish_and_says_so(self):
         import routers.lists as lists
         body = lists.AddMissingBody(tmdb_ids=[10], favourite=True)

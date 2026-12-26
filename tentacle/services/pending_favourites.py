@@ -7,17 +7,21 @@ first time the title is there, whichever way it arrives:
 
   - a download: Radarr/Sonarr's webhook got it ready (download_readiness.end)
   - a provider stream: the VOD sync wrote its .strm and Jellyfin found it
+    (the next backstop pass, at most EVERY_MINUTES later)
   - already there when asked (a stream Tentacle has): at once
 
 settle() does the work. It runs right after an add, after a download is
-ready, after a VOD sync and every few minutes as a backstop, and costs
-nothing while no wish is waiting.
+ready and every EVERY_MINUTES as a backstop, and costs nothing while no wish
+is waiting.
 
 A row goes when:
   - the favourite is set (or the person had already made it one)
-  - nothing is coming any more: the title isn't in Jellyfin, the person has
-    neither a download request for it nor a request waiting for an admin
-    (cancelled, declined, deleted), and Radarr/Sonarr don't have it
+  - nothing is coming any more: the title isn't in Jellyfin and the person's
+    own request is gone (cancelled, declined, deleted), even if someone
+    else's copy is still coming; a wish made on a title Radarr/Sonarr already
+    had without a request of theirs lasts while Radarr/Sonarr have it
+  - it is older than MAX_AGE_DAYS (a title a kid may never open, a
+    favourite Jellyfin keeps refusing, a failed request nobody retried)
   - the person is gone
 A person who sees only part of the library (kids, some libraries) gets the
 favourite only on a title Jellyfin lets them open; until then it waits.
@@ -39,8 +43,11 @@ logger = logging.getLogger(__name__)
 
 # The scheduler's backstop (main.py).
 EVERY_MINUTES = 10
+# A wish not met by then is let go.
+MAX_AGE_DAYS = 90
 
 _settle_lock = threading.Lock()
+_again = threading.Event()   # a settle() was asked for while another ran
 
 
 def _kind(media_type: str) -> str:
@@ -64,7 +71,8 @@ def want(db: Session, user_id: Optional[int], media_type: str, tmdb_ids: Iterabl
                 PendingFavourite.user_id == user_id, PendingFavourite.tmdb_id == tmdb_id,
                 PendingFavourite.media_type == kind).first():
             continue
-        db.add(PendingFavourite(user_id=user_id, tmdb_id=tmdb_id, media_type=kind))
+        db.add(PendingFavourite(user_id=user_id, tmdb_id=tmdb_id, media_type=kind,
+                                own_request=_has_own_request(db, user_id, kind, tmdb_id)))
         try:
             db.commit()
             new += 1
@@ -87,32 +95,56 @@ def _stored_item(db: Session, kind: str, tmdb_id: int) -> Optional[str]:
 
 
 def _jellyfin_map(kind: str) -> dict:
-    """{tmdb_id: item id} of what Jellyfin has, fetched fresh (a title that
-    just arrived must not wait for Discover's 5-minute cache)."""
+    """{tmdb_id: item id} of what Jellyfin has, read again from Jellyfin (a
+    title that just arrived must not wait for Discover's 5-minute cache).
+    Only called while a wish waits."""
     from routers import discover
     try:
+        discover.bust_known_ids_cache()
         return discover._get_jellyfin_tmdb_items(kind) or {}
     except Exception as e:
         logger.debug(f"[Favourites] No Jellyfin {kind} map: {e}")
         return {}
 
 
-def _still_coming(db: Session, row: PendingFavourite) -> bool:
-    """The person still has a request for it: Radarr/Sonarr are getting it, an
-    admin hasn't said yes or no yet, or an approved add failed and can be
+def _has_own_request(db: Session, user_id: int, kind: str, tmdb_id: int) -> bool:
+    """The person has a request for it: Radarr/Sonarr are getting it for them,
+    an admin hasn't said yes or no yet, or an approved add failed and can be
     tried again."""
     if db.query(DownloadRequest.id).filter(
-            DownloadRequest.user_id == row.user_id, DownloadRequest.tmdb_id == row.tmdb_id,
-            DownloadRequest.media_type == row.media_type).first():
+            DownloadRequest.user_id == user_id, DownloadRequest.tmdb_id == tmdb_id,
+            DownloadRequest.media_type == kind).first():
         return True
-    for req in db.query(MediaRequest).filter(MediaRequest.user_id == row.user_id,
-                                             MediaRequest.kind == row.media_type,
+    for req in db.query(MediaRequest).filter(MediaRequest.user_id == user_id,
+                                             MediaRequest.kind == kind,
                                              MediaRequest.status.in_(("pending", "failed"))):
-        # failed: the admin said yes and the add failed; they can try again
-        if req.tmdb_id == row.tmdb_id or row.tmdb_id in _request_tmdb_ids(req):
+        if req.tmdb_id == tmdb_id or tmdb_id in _request_tmdb_ids(req):
             return True
-    # Radarr/Sonarr have it though nobody in Tentacle asked (the admin added it there)
+    return False
+
+
+def _still_coming(db: Session, row: PendingFavourite) -> bool:
+    if _has_own_request(db, row.user_id, row.media_type, row.tmdb_id):
+        return True
+    if row.own_request:
+        return False   # their request was cancelled or turned down: another person's copy doesn't count
+    # Radarr/Sonarr had it already when they asked (the admin added it there)
     return row.tmdb_id in _arr_ids().get(row.media_type, set())
+
+
+def _request_tmdb_ids(req: MediaRequest) -> set:
+    import json
+    try:
+        body = json.loads(req.payload or "{}")
+    except (TypeError, ValueError):
+        return set()
+    out = set()
+    for t in body.get("tmdb_ids") or []:
+        try:
+            out.add(int(t))
+        except (TypeError, ValueError):
+            pass
+    return out
 
 
 def _arr_ids() -> dict:
@@ -161,16 +193,32 @@ def _set_favourite(db: Session, user: TentacleUser, item_id: str) -> bool:
 
 def settle(db: Optional[Session] = None) -> dict:
     """Set every waiting favourite whose title is in Jellyfin now; drop the
-    ones nothing is coming for. Returns {"set": n, "dropped": n, "waiting": n}."""
+    ones nothing is coming for. Returns {"set": n, "dropped": n, "waiting": n}.
+
+    One pass at a time: a call while another runs makes that one go round
+    again (its rows were read before this call's news), so no trigger is lost."""
+    _again.set()
+    out = {"set": 0, "dropped": 0, "waiting": 0}
+    # A call that lands between the last pass and the release still gets its
+    # pass: after releasing, look at the flag once more.
+    while _again.is_set() and _settle_lock.acquire(blocking=False):
+        try:
+            while _again.is_set():
+                _again.clear()
+                out = _settle_once(db)
+        finally:
+            _settle_lock.release()
+    return out
+
+
+def _settle_once(db: Optional[Session]) -> dict:
     own = db is None
     if own:
         db = SessionLocal()
     out = {"set": 0, "dropped": 0, "waiting": 0}
-    if not _settle_lock.acquire(blocking=False):
-        if own:
-            db.close()
-        return out   # another pass is at it; it sees the same rows
     try:
+        from datetime import datetime, timedelta
+        too_old = datetime.utcnow() - timedelta(days=MAX_AGE_DAYS)
         rows = db.query(PendingFavourite).order_by(PendingFavourite.id).all()
         if not rows:
             return out
@@ -178,7 +226,7 @@ def settle(db: Optional[Session] = None) -> dict:
         touched = set()
         for row in rows:
             user = db.query(TentacleUser).filter(TentacleUser.id == row.user_id).first()
-            if user is None:
+            if user is None or (row.created_at and row.created_at < too_old):
                 db.delete(row)
                 out["dropped"] += 1
                 continue
@@ -211,7 +259,6 @@ def settle(db: Optional[Session] = None) -> dict:
             _tell_clients(touched)
         return out
     finally:
-        _settle_lock.release()
         if own:
             db.close()
 

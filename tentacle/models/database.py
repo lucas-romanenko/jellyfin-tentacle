@@ -862,6 +862,10 @@ class PendingFavourite(Base):
     user_id = Column(Integer, ForeignKey("tentacle_users.id"), nullable=False, index=True)
     tmdb_id = Column(Integer, nullable=False, index=True)
     media_type = Column(String, nullable=False, default="movie")  # movie | series
+    # The person had a request of their own when they asked (a download
+    # request or one waiting for an admin): once it's gone, so is the wish.
+    # False: Radarr/Sonarr already had it (the admin's own add).
+    own_request = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (

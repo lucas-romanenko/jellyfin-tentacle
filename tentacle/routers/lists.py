@@ -1199,6 +1199,10 @@ def _favourite_too(db: Session, user: TentacleUser, media_type: str, body: AddMi
     TMDB ids: a TVDB-only show has no TMDB id to find it by later."""
     if not body.favourite or not body.tmdb_ids or not isinstance(resp, dict):
         return resp
+    went = (resp.get("added") or 0) > 0 or (resp.get("already_exists") or 0) > 0 \
+        or (resp.get("pending") or 0) > 0 or resp.get("in_library")
+    if not went:
+        return resp   # not sent (refused, failed, too many waiting): no wish either
     from services import pending_favourites
     pending_favourites.want(db, user.id, media_type, body.tmdb_ids)
     pending_favourites.settle_soon()
