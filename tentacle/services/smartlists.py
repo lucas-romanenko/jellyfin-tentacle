@@ -3143,6 +3143,11 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     The person who asked for the title comes first, and each person's clients
     are told as soon as their own playlists are done: on a large library one
     person's playlists take 10-20 s, and everyone used to wait for all.
+
+    added_to counts the playlists it really is in. "again" is set when some are
+    still to do (services.late_imports looks again): a playlist that couldn't be
+    read, or "no_episodes", a show whose episodes Jellyfin hasn't attached yet,
+    which it adds as nothing without saying so.
     """
     from services.jellyfin import JellyfinService
 
@@ -3161,6 +3166,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     users = sorted(db.query(TentacleUser).all(), key=lambda u: u.id not in asked)
     total_added = 0
     plugin_answers = True
+    unread = empty = False
 
     for user in users:
         try:
@@ -3175,6 +3181,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
         jf = JellyfinService(jellyfin_url, jellyfin_key, jf_user_id)
         existing = _scan_existing(smartlists_path)
         added_before = total_added
+        episodes = None         # this person's, read once
 
         for name, (folder, config) in existing.items():
             if not config.get("Enabled", True) or config.get("Type") != "Playlist":
@@ -3200,9 +3207,16 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
 
             # Check if item is already in the playlist
             try:
+                if jf_media_type == "Series":
+                    if episodes is None:
+                        episodes = jf.series_episode_ids(jellyfin_item_id)
+                    if episodes == []:      # none yet, or none this person may see
+                        empty = True
+                        break
                 current_items = jf.get_playlist_items(playlist_id)
                 if current_items is None:
-                    logger.warning(f"[SmartLists] Could not read '{name}' — skipping webhook add of {jellyfin_item_id}")
+                    logger.warning(f"[SmartLists] Could not read '{name}' — adding {jellyfin_item_id} later")
+                    unread = True
                     continue
                 current_ids = {item["Id"] for item in current_items}
                 if jellyfin_item_id in current_ids:
@@ -3232,7 +3246,13 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                 elif sort_by == "DateCreated":
                     # Jellyfin's move endpoint needs the PlaylistItemId, not the library Id.
                     # Re-fetch playlist entries to find the newly appended item's PlaylistItemId.
-                    updated_items = jf.get_playlist_items(playlist_id) or []
+                    updated_items = jf.get_playlist_items(playlist_id)
+                    if updated_items is not None and not any(
+                            jellyfin_item_id in (e.get("Id"), e.get("SeriesId")) for e in updated_items):
+                        logger.info(f"[SmartLists] '{name}' of {user.display_name} doesn't take {jellyfin_item_id}: "
+                                    f"not visible to them in Jellyfin")
+                        continue
+                    updated_items = updated_items or []
                     # For a series, moving ONE of its episode entries to the front is
                     # enough: the plugin groups a row by series in first-occurrence order.
                     for entry in reversed(updated_items):  # newly added is last
@@ -3258,7 +3278,14 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
             bump_playlist_version()
             if plugin_answers:      # else the caller's message to everyone, at the end
                 plugin_answers = bool(_notify_jellyfin_plugin(db, user).get("notified"))
-    return {"added_to": total_added}
+    result = {"added_to": total_added}
+    if empty and not total_added:
+        # Nobody's: not attached yet, unless these people just may not see it.
+        if JellyfinService(jellyfin_url, jellyfin_key, "").series_episode_ids(jellyfin_item_id) == []:
+            result["no_episodes"] = True
+    if unread or result.get("no_episodes"):
+        result["again"] = True
+    return result
 
 
 def _new_entry(jf, before: list, item_id: str, is_series: bool) -> str | None:
