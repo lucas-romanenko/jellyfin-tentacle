@@ -2127,3 +2127,48 @@ class BackdropAndLogo(Base):
         self.jf.put("r1", "Backdrop", "person")           # meanwhile a person sets one
         self.run_pass()
         self.assertEqual("theirs", self.row("r1").backdrop_state)
+
+    def test_a_folder_picture_set_while_off_is_never_overwritten(self):
+        from models.database import set_setting
+        self.jf.add("f1", "Live  NHL Hockey", NOW - timedelta(days=3), folder=True)
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(days=2), parent="f1")
+        self.jf.add("r2", "Penguins at Maple Leafs", NOW - timedelta(days=1), parent="f1")
+        self.jf.put("f1", "Backdrop", "person")
+        self.run_pass()
+        self.assertEqual("theirs", self.row("f1").backdrop_state)
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertEqual("off", self.row("f1").state)
+        self.jf.put("f1", "Primary", "person")            # a person sets the folder's picture while off
+        set_setting(self.db, J.SETTING, "true")
+        self.jf.writes.clear()
+        self.run_pass()
+        self.assertEqual("theirs", self.row("f1").state)
+        self.assertNotIn("f1", {w[1] for w in self.jf.writes})
+        self.assertEqual("person", self.jf.images[("f1", "Primary")][2])
+
+    def test_a_logo_picked_before_the_language_was_known_is_picked_again_once(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value=None):
+            self.tmdb_pass()
+        self.assertEqual(("set", None), (self.row("r1").logo_state, self.row("r1").logo_lang))
+        with mock.patch.object(J, "_art_language", return_value="de"):
+            self.tmdb_pass()
+            self.tmdb_pass()
+            self.jf.extra_writes.clear()
+            self.tmdb_pass()
+        self.assertEqual(("set", "de"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+        self.assertEqual([], self.jf.extra_writes)
+
+    def test_tmdb_down_is_asked_once_a_pass(self):
+        for i in range(5):
+            self.jf.add(f"r{i}", "Jeopardy!", NOW - timedelta(hours=3 + i))
+        for _ in range(3):
+            self.tmdb_pass(dict(self.FOUND, logo_path=None))
+        from models.database import RecordingArtwork
+        for row in self.db.query(RecordingArtwork).all():
+            row.logo_state = None
+        self.db.commit()
+        tmdb = self.tmdb(None)          # TMDB doesn't answer now
+        self.run_pass(tmdb=tmdb)
+        self.assertEqual(1, tmdb.search_series.call_count)    # one recording asked, not five

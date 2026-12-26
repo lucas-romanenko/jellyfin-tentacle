@@ -1095,6 +1095,9 @@ def _folders(db: Session, jf, folders: list, videos: list, rows: dict, roots: se
         newest = max(kids, key=lambda v: v.get("DateCreated") or "")
         nrow = rows.get(_id(newest.get("Id")))
         row = rows.get(fid)
+        if row is not None and row.state == "off" and any(_tags(f)):
+            row.state = "theirs"    # set while it was off (by a person): never touched
+            continue
         if row is not None and row.state in ("left", "theirs"):
             continue
         if row is None and any(_tags(f)):
@@ -1226,10 +1229,10 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
     jf.upload(iid, "Backdrop", data)
     # it landed (into an item with none: the first): ours, even if not read back
     row.backdrop_state, row.backdrop_from = "pending", row.thumb_tag
-    after = _item(jf, iid)
-    if after is None:
-        return writes    # not read back: settled next pass
-    _settle_backdrop(row, _backdrops(after))
+    after = _backdrops(_item(jf, iid))
+    if not after:
+        return writes    # not read back (or not listed yet): settled next pass
+    _settle_backdrop(row, after)
     if row.backdrop_state == "set":
         row.backdrop_from = row.thumb_tag
         logger.info(f"[Recording art] “{item.get('Name')}”: background set")
@@ -1263,16 +1266,22 @@ def _art_language(db: Session) -> Optional[str]:
 
 
 def _other_language(had: Optional[str], lang: Optional[str]) -> bool:
-    return bool(had and lang and had != lang)
+    """A known language now that the logo wasn't picked in (one picked while
+    the language wasn't known, `had` None, is picked again once it is)."""
+    return lang is not None and had != lang
 
 
 _logo_misses: dict = {}     # item id → TMDB logo downloads that weren't a picture (3: given up)
 
 
-def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: Optional[str] = None) -> int:
+def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: Optional[str] = None,
+               pass_state: Optional[dict] = None) -> int:
     """The Logo of a recording whose pictures came from a TMDB match, in the
     household's artwork language (#888; picked again when it changes).
-    Returns writes."""
+    Returns writes, and 1 for a TMDB question that wrote nothing (the pass's
+    budget counts those too); after TMDB fails once, not asked again this
+    pass (`pass_state`)."""
+    pass_state = pass_state if pass_state is not None else {}
     if row.kind != "recording" or row.logo_state in ("left", "theirs"):
         return 0
     want = row.source == "tmdb"
@@ -1307,31 +1316,35 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if _logo(item):
         row.logo_state = "theirs"
         return 0
-    if tmdb is None:
+    if tmdb is None or pass_state.get("tmdb_down"):
         return 0
     subject = subject_of(context(db, item))
     found = _tmdb_match(subject, tmdb)
     if not found:
-        return 0    # TMDB down (it matched before): the next pass
+        pass_state["tmdb_down"] = True
+        return 1    # TMDB down (it matched before): the next pass
     if not found.get("logo_path"):
         row.logo_state, row.logo_lang = "none", lang
-        return 0
+        return 1
     data = _tmdb_image(subject, found["logo_path"], LOGO_SIZE)
     if data is None:
-        return 0    # not read (TMDB busy, a timeout): the next pass
+        pass_state["tmdb_down"] = True
+        return 1    # not read (TMDB busy, a timeout): the next pass
     png = _logo_png(data)
-    if not png:
+    if png:
+        _logo_misses.pop(iid, None)
+    else:
         _logo_misses[iid] = _logo_misses.get(iid, 0) + 1    # cut off, an error page: tried again
         if _logo_misses[iid] >= 3:
             row.logo_state, row.logo_lang = "none", lang
             _logo_misses.pop(iid, None)
-        return 0
+        return 1
     fresh = _item(jf, iid)
     if fresh is None:
-        return 0
+        return 1
     if _logo(fresh):
         row.logo_state = "theirs"
-        return 0
+        return 1
     jf.upload(iid, "Logo", png, content_type="image/png")
     row.logo_state, row.logo_lang = "pending", lang    # it landed: ours, even if not read back
     after = _item(jf, iid)
@@ -1346,8 +1359,10 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
 def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: int = POSTERS_PER_PASS,
                      lang: Optional[str] = None) -> int:
     """Backdrop and Logo for recordings and title folders whose pictures are
-    Tentacle's, newest first, about `limit` writes per pass. Returns writes."""
+    Tentacle's, newest first, about `limit` writes and TMDB questions per
+    pass. Returns how many."""
     n = 0
+    pass_state: dict = {}
     todo = [(row, items[iid]) for iid, row in rows.items()
             if iid in items and row.state == "set" and row.while_recording != 1 and row.thumb_tag]
     todo.sort(key=lambda ri: ri[1].get("DateCreated") or "", reverse=True)
@@ -1362,7 +1377,7 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
         if n >= limit:
             break
         try:
-            n += _sync_logo(db, jf, item, row, tmdb, lang)
+            n += _sync_logo(db, jf, item, row, tmdb, lang, pass_state)
         except Exception as e:
             logger.warning(f"[Recording art] logo for “{item.get('Name')}”: {e}")
         db.commit()
