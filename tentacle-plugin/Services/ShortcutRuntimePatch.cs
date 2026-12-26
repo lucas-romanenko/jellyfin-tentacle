@@ -50,6 +50,11 @@ public sealed class ShortcutRuntimePatch : IHostedService
     // Long enough for the library to settle after a start; the pass is local reads only.
     private static readonly TimeSpan BackfillDelay = TimeSpan.FromMinutes(2);
 
+    // A save Jellyfin refuses ("database is locked" while its guide or library refresh writes) is waited out and tried
+    // again: on a library of 21,000 films one refused save ended the pass with 12,000 films left.
+    private static readonly TimeSpan SaveRetryDelay = TimeSpan.FromSeconds(30);
+    private const int SaveAttempts = 10;
+
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<ShortcutRuntimePatch> _logger;
     private readonly CancellationTokenSource _stop = new();
@@ -227,12 +232,7 @@ public sealed class ShortcutRuntimePatch : IHostedService
                     continue;
                 }
 
-                film.RunTimeTicks = ticks;
-
-                // None: only the length is saved. From ImageUpdate up, LibraryManager.RunMetadataSavers opens and
-                // hashes every image of the film again (30 ms a film), and a library with the Nfo saver on gets a
-                // movie.nfo beside each film.
-                await film.UpdateToRepositoryAsync(ItemUpdateType.None, cancellationToken).ConfigureAwait(false);
+                await SaveLengthAsync(film, ticks.Value, cancellationToken).ConfigureAwait(false);
                 filled++;
             }
 
@@ -247,6 +247,38 @@ public sealed class ShortcutRuntimePatch : IHostedService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[Tentacle] Could not fill provider films' lengths from their .nfo");
+        }
+    }
+
+    private async Task SaveLengthAsync(BaseItem film, long ticks, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            film.RunTimeTicks = ticks;
+            try
+            {
+                // None: only the length is saved. From ImageUpdate up, LibraryManager.RunMetadataSavers opens and
+                // hashes every image of the film again (30 ms a film), and a library with the Nfo saver on gets a
+                // movie.nfo beside each film.
+                await film.UpdateToRepositoryAsync(ItemUpdateType.None, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                film.RunTimeTicks = null;   // not saved: the next pass must still find it without a length
+                if (attempt >= SaveAttempts)
+                {
+                    throw;
+                }
+
+                _logger.LogDebug(ex, "[Tentacle] The length of {Film} was not saved, tried again", film.Name);
+            }
+
+            await Task.Delay(SaveRetryDelay, cancellationToken).ConfigureAwait(false);
+            if (film.RunTimeTicks.HasValue)
+            {
+                return;   // probed by a first play meanwhile: measured, not replaced
+            }
         }
     }
 
