@@ -313,7 +313,7 @@ class TMDBService:
         cache_key = f"movie_search:{title.lower()}:{year}"
         hit, cached = self._cache_lookup(cache_key)
         if hit:
-            return cached or None
+            return self._fresh_details(cached) if cached else None
 
         # With the year, then without it (#265)
         for params, results in self._search_passes("search/movie", title, year, "year", "release_date"):
@@ -366,7 +366,7 @@ class TMDBService:
         cache_key = f"series_search:{title.lower()}:{year}"
         hit, cached = self._cache_lookup(cache_key)
         if hit:
-            return cached or None
+            return self._fresh_details(cached) if cached else None
 
         for params, results in self._search_passes("search/tv", title, year, "first_air_date_year",
                                                    "first_air_date"):
@@ -452,21 +452,38 @@ class TMDBService:
     @staticmethod
     def _other_art_language(cached) -> bool:
         """A cached details answer whose pictures were picked for another
-        household language (an admin changed it). Entries from before
-        artwork languages carry none and are kept until they expire."""
+        household language (an admin changed it), or before artwork
+        languages (no logo in it): asked again. "No such title" stays."""
         from services.artwork_language import current
-        lang = (cached or {}).get("art_lang") if isinstance(cached, dict) else None
-        return bool(lang) and lang != current()
+        return isinstance(cached, dict) and bool(cached) and cached.get("art_lang") != current()
 
-    @staticmethod
-    def _apply_artwork(result: dict, data: dict) -> None:
+    def _fresh_details(self, cached: dict) -> Optional[dict]:
+        """A search or IMDb hit kept with its details: those details again
+        through get_*_details when their pictures are stale."""
+        if not self._other_art_language(cached) or not self._valid_id(cached.get("tmdb_id")):
+            return cached
+        if cached.get("media_type") == "series":
+            return self.get_series_details(cached["tmdb_id"]) or cached
+        return self.get_movie_details(cached["tmdb_id"]) or cached
+
+    def _apply_artwork(self, result: dict, data: dict, path: str) -> None:
         """Poster, backdrop and logo out of the appended images, in the
         order services/artwork_language.py gives; TMDB's own poster and
-        backdrop stay when no image fits."""
+        backdrop stay when no image fits. The appended images are only the
+        household language and textless ones (the title's own language isn't
+        known before the answer): with no logo among them, one more request
+        adds the title's own language's (a German logo for a German film)."""
         from services import artwork_language as A
         lang = A.current()
         images = data.get("images") or {}
         original = data.get("original_language")
+        own = A._two(original)
+        if own and own != lang and not A.pick_logo(images.get("logos"), lang, None) and data.get("id"):
+            try:
+                more = self._request(f"{path}/{int(data['id'])}/images", {"include_image_language": own}) or {}
+            except TMDBConnectionError:
+                more = {}
+            images = {k: list(images.get(k) or []) + list(more.get(k) or []) for k in ("logos", "posters", "backdrops")}
         result["art_lang"] = lang
         poster = A.pick_poster(images.get("posters"), lang, original)
         if poster:
@@ -520,7 +537,7 @@ class TMDBService:
             "trailer_url": self._extract_trailer_url(data.get("videos", {})),
             "media_type": "movie",
         }
-        self._apply_artwork(result, data)
+        self._apply_artwork(result, data, "movie")
 
         self._cache_set(cache_key, result)
         return result
@@ -575,7 +592,7 @@ class TMDBService:
                 for s in data.get("seasons", [])
             ],
         }
-        self._apply_artwork(result, data)
+        self._apply_artwork(result, data, "tv")
 
         self._cache_set(cache_key, result)
         return result
@@ -630,7 +647,7 @@ class TMDBService:
         cache_key = f"find_imdb2:{imdb_id}"
         hit, cached = self._cache_lookup(cache_key)
         if hit:
-            return cached or None
+            return self._fresh_details(cached) if cached else None
 
         try:
             data = self._request(f"find/{imdb_id}", {"external_source": "imdb_id"})

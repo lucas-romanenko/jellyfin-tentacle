@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 SETTING = "artwork_language"
 DEFAULT = "en"
 _JF_TTL = 3600
+_JF_RETRY = 300
 
 _lock = threading.Lock()
 _current = DEFAULT
@@ -68,7 +69,10 @@ def jellyfin_language(db) -> str:
             lang = _two((jf.get("/System/Configuration") or {}).get("PreferredMetadataLanguage"))
     except Exception as e:
         logger.debug(f"[Artwork] Jellyfin's metadata language not read: {e}")
-        return _jf_cache["lang"] or ""
+        # Not asked again for a while (each try waits out a timeout); the
+        # last answer stands meanwhile
+        _jf_cache.update(at=now - _JF_TTL + _JF_RETRY)
+        return _jf_cache["lang"]
     _jf_cache.update(lang=lang, at=now)
     return lang
 
@@ -93,6 +97,28 @@ def refresh(db) -> str:
     return lang
 
 
+def start(db) -> None:
+    """At start-up: an admin's pick right away; following Jellyfin, its
+    language once a background read gets it."""
+    global _current
+    picked = chosen(db)
+    with _lock:
+        _current = picked or DEFAULT
+    if picked:
+        return
+
+    def _read():
+        from models.database import SessionLocal
+        s = SessionLocal()
+        try:
+            refresh(s)
+        except Exception as e:
+            logger.debug(f"[Artwork] language at start-up: {e}")
+        finally:
+            s.close()
+    threading.Thread(target=_read, name="artwork-language", daemon=True).start()
+
+
 def current() -> str:
     """The last language refresh() found (code without a database at hand,
     such as the TMDB client)."""
@@ -102,7 +128,8 @@ def current() -> str:
 def status(db) -> dict:
     """For Server → Settings: what is picked, and what "Same as Jellyfin" is."""
     jf = jellyfin_language(db)
-    return {"language": chosen(db), "jellyfin_language": jf or DEFAULT, "effective": content_language(db),
+    picked = chosen(db)
+    return {"language": picked, "jellyfin_language": jf or DEFAULT, "effective": picked or jf or DEFAULT,
             "choices": [{"code": c, "name": n, "own": o} for c, n, o in choices()]}
 
 

@@ -263,7 +263,8 @@ class ArtworkLanguage(BaseModel):
 def get_artwork_language(db: Session = Depends(get_db)):
     """The household's artwork language (#888) and how far the logo check got."""
     from services import artwork_check, artwork_language
-    return {**artwork_language.status(db), "progress": artwork_check.summary(db)}
+    status = artwork_language.status(db)
+    return {**status, "progress": artwork_check.summary(db, status["effective"])}
 
 
 @router.post("/artwork-language")

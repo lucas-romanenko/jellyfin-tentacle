@@ -149,8 +149,32 @@ class DetailsAndNfo(unittest.TestCase):
         self.assertEqual(len(t.calls), 1)            # cached
         A._current = "fr"
         t.get_movie_details(1789549)
-        self.assertEqual(len(t.calls), 2)
         self.assertEqual(t.calls[1][1]["include_image_language"], "fr,null")
+
+    def test_the_films_own_language_asked_when_no_logo_in_the_household_one(self):
+        # A German film with German and Chinese logos only: one more request
+        # for the German ones; the .nfo names the German logo, never zh
+        details = {**GIFT_DETAILS, "images": {"logos": [GIFT_LOGOS[1]]}}
+        t = FakeTMDB(temp_dir(self), details=details, images={"logos": [GIFT_LOGOS[2]]})
+        d = t.get_movie_details(1789549)
+        self.assertEqual(t.calls[1], ("movie/1789549/images", {"include_image_language": "de"}))
+        self.assertEqual(d["logo_path"], "/de.png")
+        # Not asked when the household language has one, or the film is in it
+        t2 = FakeTMDB(temp_dir(self), details=GIFT_DETAILS)
+        t2.get_movie_details(1789549)
+        self.assertEqual(len(t2.calls), 1)
+
+    def test_details_kept_by_a_search_or_from_before_get_their_pictures(self):
+        t = FakeTMDB(temp_dir(self), details=GIFT_DETAILS)
+        old = {"tmdb_id": 1789549, "title": "Gift", "media_type": "movie", "poster_path": "/old.jpg"}
+        t._cache_set("movie_search:gift:2026", old)       # cached before #888: no art_lang
+        t._cache_set("movie_details:1789549", old)
+        d = t.search_movie("Gift", "2026")
+        self.assertEqual(d["logo_path"], "/en.png")
+        self.assertEqual(len(t.calls), 1)
+        t.calls.clear()
+        self.assertEqual(t.search_movie("Gift", "2026")["logo_path"], "/en.png")
+        self.assertEqual(t.calls, [])                    # fresh now: from the cache
 
     def test_series_too(self):
         show = {"id": 5, "name": "Show⁠", "first_air_date": "2020-01-01", "original_language": "en",
@@ -191,6 +215,15 @@ class Decide(unittest.TestCase):
 
     def test_a_logo_tentacle_cannot_place_is_left(self):
         self.assertEqual(C.decide({"Width": 1, "Height": 1}, GIFT_LOGOS, "en", "de")[:2], ("left", "other"))
+
+    def test_a_size_shared_by_a_fitting_and_a_foreign_logo_is_not_trusted(self):
+        logos = [{"iso_639_1": "en", "width": 800, "height": 310, "file_path": "/en.png"},
+                 {"iso_639_1": "zh", "width": 800, "height": 310, "file_path": "/zh.png"}]
+        self.assertEqual(C.decide({"Width": 800, "Height": 310}, logos, "en", "fr")[:2], ("set", "en"))
+
+    def test_an_unmeasured_logo_gets_the_wanted_one(self):
+        self.assertEqual(C.decide({"Width": 0, "Height": None}, GIFT_LOGOS, "en", "de")[:2], ("set", "en"))
+        self.assertEqual(C.decide({"Width": 0}, [], "en", "de")[:2], ("left", "other"))
 
     def test_no_logo_gets_one(self):
         self.assertEqual(C.decide(None, GIFT_LOGOS, "en", "de")[:2], ("set", "en"))
@@ -288,6 +321,29 @@ class Pass(unittest.TestCase):
         C.run_pass(self.db, jf, self.tmdb, now=self.now)
         self.assertEqual(self.db.query(mdb.ArtworkCheck).count(), 0)
 
+    def test_a_title_that_keeps_failing_waits_a_day(self):
+        class Gone(FakeTMDB):
+            def _request(self, endpoint, params=None):
+                self._tl.status = 404
+                return None
+        tmdb = Gone(temp_dir(self))
+        jf = FakeJF([_item("a" * 32, 1789549)], {})
+        C.run_pass(self.db, jf, tmdb, now=self.now)
+        row = self.db.query(mdb.ArtworkCheck).one()
+        self.assertEqual(row.action, "failed")
+        self.assertEqual(C.run_pass(self.db, jf, tmdb, now=self.now + timedelta(hours=2)), {"due": 0})
+        jf.images = {"a" * 32: [{"ImageType": "Logo", "Width": 609, "Height": 46}]}
+        self.assertEqual(C.run_pass(self.db, jf, self.tmdb, now=self.now + timedelta(days=2)).get("kept"), 1)
+
+    def test_jellyfin_failing_mid_title_waits_a_day(self):
+        class Broken(FakeJF):
+            def post(self, path, body=None, **params):
+                import requests
+                raise requests.HTTPError("500")
+        jf = Broken([_item("a" * 32, 1789549)], {})
+        C.run_pass(self.db, jf, self.tmdb, now=self.now)
+        self.assertEqual(self.db.query(mdb.ArtworkCheck).one().action, "failed")
+
     def test_a_few_per_pass_newest_first(self):
         for i in range(1, 6):
             self.db.add(mdb.Movie(tmdb_id=i, title=f"M{i}", source="provider_1"))
@@ -315,6 +371,23 @@ class HouseholdLanguage(unittest.TestCase):
             self.assertEqual(A.current(), "fr")
             mdb.set_setting(self.db, A.SETTING, "de")
             self.assertEqual(A.refresh(self.db), "de")
+
+    def test_jellyfin_not_answering_is_not_asked_on_every_call(self):
+        calls = []
+
+        class Down:
+            def get(self, path, **p):
+                calls.append(path)
+                raise OSError("timed out")
+        with mock.patch("services.livetv_tuners.jellyfin_for", return_value=Down()):
+            self.assertEqual(A.content_language(self.db), "en")
+            self.assertEqual(A.content_language(self.db), "en")
+        self.assertEqual(len(calls), 1)
+
+    def test_start_uses_the_admins_pick_at_once(self):
+        mdb.set_setting(self.db, A.SETTING, "es")
+        A.start(self.db)
+        self.assertEqual(A.current(), "es")
 
     def test_english_without_jellyfin(self):
         with mock.patch("services.livetv_tuners.jellyfin_for", return_value=None):

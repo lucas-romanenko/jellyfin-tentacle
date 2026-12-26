@@ -45,6 +45,7 @@ PASS_MINUTES = 15
 PER_PASS = 50
 NEW_DAYS = 60
 RECHECK_DAYS = 7
+FAILED_RETRY_DAYS = 1
 PAGE = 2000
 TMDB_IMAGE = "https://image.tmdb.org/t/p/original"
 _KIND = {"Movie": "movie", "Series": "series"}
@@ -85,6 +86,8 @@ def list_items(jf) -> list:
 def is_due(row: Optional[ArtworkCheck], lang: str, items: list, now: datetime) -> bool:
     if row is None or row.language != lang:
         return True
+    if row.action == "failed":
+        return (row.checked_at or datetime.min) < now - timedelta(days=FAILED_RETRY_DAYS)
     if row.logo_language == "other" or row.logo_language == lang:
         return False
     if row.action == "removed" or row.logo_language is None:
@@ -105,10 +108,17 @@ def decide(current: Optional[dict], logos: list, lang: str, original: Optional[s
     if current is None:
         return ("set", want_lang, want) if want else ("kept", None, None)
     size = (current.get("Width"), current.get("Height"))
+    if not all(size):
+        # Jellyfin didn't measure it: which one it is can't be told
+        return ("set", want_lang, want) if want else ("left", "other", None)
     same = [l for l in logos or [] if (l.get("width"), l.get("height")) == size]
     if not same:
         return "left", "other", None
     ranks = [(r, l) for l in same for r in [A._rank(l.get("iso_639_1"), order)] if r is not None]
+    if ranks and len(ranks) < len(same):
+        # The size is a fitting logo's and a foreign one's alike (one
+        # template, two languages): don't trust it, set the wanted one
+        return "set", want_lang, want
     if ranks:
         rank, have = min(ranks, key=lambda t: t[0])
         if want is None or rank <= want["rank"]:
@@ -127,7 +137,11 @@ def check_title(jf, tmdb, kind: str, tmdb_id: int, items: list, lang: str) -> Op
     """Check (and fix) the logo of every Jellyfin item of one title.
     (action, logo language) of the first item; None when TMDB couldn't
     answer (tried again next pass)."""
-    images = tmdb._request(f"{_TMDB_PATH[kind]}/{tmdb_id}/images")
+    tmdb._tl.status = None
+    try:
+        images = tmdb._request(f"{_TMDB_PATH[kind]}/{tmdb_id}/images")
+    except Exception:
+        return None
     if images is None:
         return None
     logos = images.get("logos") or []
@@ -168,9 +182,13 @@ def run_pass(db, jf, tmdb, now: Optional[datetime] = None, limit: int = PER_PASS
             got = check_title(jf, tmdb, kind, tmdb_id, items, lang)
         except requests.RequestException as e:
             logger.debug(f"[Artwork] {kind} {tmdb_id}: {e}")
-            continue
+            got = ("failed", None)
         if got is None:
-            continue
+            # TMDB didn't answer: a 404 (an id TMDB dropped) waits a day like
+            # a failure; anything else (down, too many requests) next pass
+            if getattr(tmdb._tl, "status", None) != 404:
+                continue
+            got = ("failed", None)
         action, logo_lang = got
         row = rows.get((kind, tmdb_id))
         if row is None:
@@ -184,9 +202,9 @@ def run_pass(db, jf, tmdb, now: Optional[datetime] = None, limit: int = PER_PASS
     return counts
 
 
-def summary(db) -> dict:
+def summary(db, lang: Optional[str] = None) -> dict:
     """For Server → Settings: how far the logo check got for the language."""
-    lang = A.content_language(db)
+    lang = lang or A.content_language(db)
     rows = db.query(ArtworkCheck).filter(ArtworkCheck.language == lang).all()
     return {"checked": len(rows), "set": sum(1 for r in rows if r.action == "set"),
             "removed": sum(1 for r in rows if r.action == "removed"),

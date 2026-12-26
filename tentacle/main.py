@@ -1072,6 +1072,15 @@ async def lifespan(app: FastAPI):
 
         setup_scheduler(db)
 
+        # The household's artwork language (#888): an admin's pick at once,
+        # Jellyfin's server language as soon as Jellyfin answers (a thread:
+        # start-up never waits on Jellyfin)
+        try:
+            from services import artwork_language as _artwork_language
+            _artwork_language.start(db)
+        except Exception as e:
+            logger.warning(f"Artwork language not read: {e}")
+
         # One-time migration: move global smartlists to per-user directories
         from models.database import get_setting, TentacleUser as _TU
         from services.smartlists import migrate_global_smartlists_to_user
