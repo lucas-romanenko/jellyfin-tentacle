@@ -32,7 +32,9 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// runs for every merge of a refresh: the .nfo into Jellyfin's working copy
 /// (which has the .strm path but not IsShortcut), TMDB into it, and the working
 /// copy into the item. A length the item already has (the probe's, measured)
-/// is never replaced, and a locked runtime stays as the user set it. Films
+/// is never replaced, and a locked runtime stays as the user set it. A length
+/// kept this way does follow the title: "Fix it" gives the item another film's
+/// .nfo, and the old film's length would stay until the first play. Films
 /// already in the library are filled once after Jellyfin starts from their own
 /// .nfo (a local file read, no TMDB or provider request); episodes have no .nfo
 /// and fill at their next metadata refresh. If a later Jellyfin renames the
@@ -105,7 +107,8 @@ public sealed class ShortcutRuntimePatch : IHostedService
             .FirstOrDefault(t => t != null);
         var method = type?.GetMethod("MergeData", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
         var names = method?.GetParameters().Select(p => p.Name).ToArray();
-        if (method != null && names!.Length >= 3 && names[0] == "source" && names[1] == "target" && names[2] == "lockedFields")
+        if (method != null && names!.Length >= 5 && names[0] == "source" && names[1] == "target" && names[2] == "lockedFields"
+            && names[4] == "mergeMetadataSettings")
         {
             HarmonyInstance.Patch(method, postfix: new HarmonyMethod(typeof(ShortcutRuntimePatch).GetMethod(postfixName, BindingFlags.NonPublic | BindingFlags.Static)));
             logger.LogInformation("[Tentacle] Harmony patch applied to {Type}.MergeData (a .strm keeps its .nfo/TMDB length until it is probed)", type!.Name);
@@ -121,21 +124,34 @@ public sealed class ShortcutRuntimePatch : IHostedService
         => !string.IsNullOrEmpty(path) && path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The length to give <paramref name="target"/>: the incoming <paramref name="sourceTicks"/> for a .strm video
-    /// that has none and whose runtime isn't locked; else null (leave it as Jellyfin merged it).</summary>
-    public static long? RuntimeToKeep(BaseItem? target, long? sourceTicks, IReadOnlyCollection<MetadataField>? lockedFields)
+    /// that has none and whose runtime isn't locked; else null (leave it as Jellyfin merged it). With
+    /// <paramref name="intoItem"/> (the refresh's result going into the item itself, not one provider's answer into the
+    /// working copy) it also takes the place of a length that no probe measured.</summary>
+    public static long? RuntimeToKeep(BaseItem? target, long? sourceTicks, IReadOnlyCollection<MetadataField>? lockedFields, bool intoItem = false)
     {
         if (target is not Video video || !(video.IsShortcut || IsShortcutPath(video.Path)))
         {
             return null;
         }
 
-        if (video.RunTimeTicks.HasValue || sourceTicks is not > 0)
+        if (sourceTicks is not > 0 || video.RunTimeTicks == sourceTicks)
+        {
+            return null;
+        }
+
+        if (video.RunTimeTicks.HasValue && !(intoItem && !IsMeasured(video)))
         {
             return null;
         }
 
         return lockedFields?.Contains(MetadataField.Runtime) == true ? null : sourceTicks;
     }
+
+    // Only a probe sets the picture's size and lists the file's audio and video. The list is a database read: asked only
+    // for a film without a picture size whose length is about to change.
+    private static bool IsMeasured(Video video)
+        => video.Width > 0 || video.Height > 0
+            || video.GetMediaStreams().Any(s => s.Type is MediaStreamType.Audio or MediaStreamType.Video);
 
     /// <summary>The length in a film .nfo's <c>&lt;runtime&gt;</c> (minutes, read as Jellyfin's BaseNfoParser reads it), or null.</summary>
     public static long? NfoRuntimeTicks(string? nfo)
@@ -157,13 +173,13 @@ public sealed class ShortcutRuntimePatch : IHostedService
             : null;
     }
 
-    private static void MovieMerged(MetadataResult<Movie> source, MetadataResult<Movie> target, MetadataField[] lockedFields)
-        => Fill(source?.Item, target?.Item, lockedFields);
+    private static void MovieMerged(MetadataResult<Movie> source, MetadataResult<Movie> target, MetadataField[] lockedFields, bool mergeMetadataSettings)
+        => Fill(source?.Item, target?.Item, lockedFields, mergeMetadataSettings);
 
-    private static void EpisodeMerged(MetadataResult<Episode> source, MetadataResult<Episode> target, MetadataField[] lockedFields)
-        => Fill(source?.Item, target?.Item, lockedFields);
+    private static void EpisodeMerged(MetadataResult<Episode> source, MetadataResult<Episode> target, MetadataField[] lockedFields, bool mergeMetadataSettings)
+        => Fill(source?.Item, target?.Item, lockedFields, mergeMetadataSettings);
 
-    private static void Fill(BaseItem? source, BaseItem? target, MetadataField[] lockedFields)
+    private static void Fill(BaseItem? source, BaseItem? target, MetadataField[] lockedFields, bool intoItem)
     {
         try
         {
@@ -172,7 +188,7 @@ public sealed class ShortcutRuntimePatch : IHostedService
                 return;
             }
 
-            var keep = RuntimeToKeep(target, source.RunTimeTicks, lockedFields);
+            var keep = RuntimeToKeep(target, source.RunTimeTicks, lockedFields, intoItem);
             if (keep.HasValue)
             {
                 target.RunTimeTicks = keep;
