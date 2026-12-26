@@ -109,11 +109,11 @@ class Details(unittest.TestCase):
                                               "videos": {"results": [_v("english1")]}})
         d = t.get_movie_details(1400001)
         self.assertEqual(t.calls[0][1]["include_video_language"], "en,null")
+        self.assertEqual(len(t.calls), 1)
         A._current = "de"
         t.get_movie_details(1400001)
         details = [p for e, p in t.calls if e == "movie/1400001"]
         self.assertEqual(details[-1]["include_video_language"], "de,null,en")    # English last
-        self.assertEqual(len(t.calls), 1)
         self.assertEqual((d["nfo_trailer"], d["trailer_url"]),
                          ("english1", "https://www.youtube.com/watch?v=english1"))
 
