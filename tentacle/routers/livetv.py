@@ -1081,14 +1081,16 @@ PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is 
 
 def _one_account(pid_a, account_a, pid_b, account_b) -> bool:
     """Two pulls are on one provider account, for recording protection
-    (#923): the same (server host, username) when both are known, else the
-    same provider row. A pull that names no provider counts as on every
-    account (protection then reaches as far as it always did)."""
+    (#923): the same provider row, or the same (server host, username). The
+    row first: after a switch to a backup address, or an edited one, a running
+    recording still carries the host it opened with. A pull that names no
+    provider counts as on every account (protection then reaches as far as it
+    always did)."""
     if (pid_a is None and account_a is None) or (pid_b is None and account_b is None):
         return True
-    if account_a is not None and account_b is not None:
-        return account_a == account_b
-    return pid_a is not None and pid_a == pid_b
+    if pid_a is not None and pid_a == pid_b:
+        return True
+    return account_a is not None and account_a == account_b
 
 
 class _Lease:

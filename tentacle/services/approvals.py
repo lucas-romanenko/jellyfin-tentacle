@@ -267,7 +267,8 @@ def _replay(db: Session, row: MediaRequest, admin_name: str):
             monitor=body.get("monitor") or "all",
             season_folder=body.get("season_folder") if body.get("season_folder") is not None else True,
             selected_episodes=body.get("selected_episodes"), monitor_new=body.get("monitor_new") or False,
-            already_owned=downloaded, asked_at=row.created_at, join=True)
+            already_owned=downloaded, asked_at=row.created_at, join=True,
+            add_to_existing=True)
         return out.as_response()
     return media_requests.request_album(db, body.get("mbid") or "", user_id=row.user_id, via=via,
                                         choice=body.get("choice"))
@@ -316,10 +317,22 @@ def approve(db: Session, request_id: int, admin: TentacleUser) -> dict:
     if ok:
         logger.info(f"[Requests] {admin.display_name} approved '{row.title}' for user {row.user_id}")
         _answered(db, row.id)
-        _tell_owner(db, row, yes_message(db, row, admin.display_name))
+        there = not outcome.get("added") and (outcome.get("in_library") or _film_downloaded(db, row))
+        _tell_owner(db, row, f"{admin.display_name} said yes. It's already in the library." if there
+                    else yes_message(db, row, admin.display_name, told=not outcome.get("no_message")))
     else:
         logger.warning(f"[Requests] Approved '{row.title}' but it wasn't added: {row.note}")
     return {"ok": ok, "status": row.status, "detail": row.note or "", "outcome": outcome}
+
+
+def _film_downloaded(db: Session, row: MediaRequest) -> bool:
+    """The film came in while its request waited (someone else asked for it
+    too): nothing downloads now, and no "ready to watch" message will follow.
+    A show says so itself, by the episodes asked for (RequestOutcome)."""
+    if row.kind != "movie" or not row.tmdb_id:
+        return False
+    have = db.query(Movie).filter(Movie.tmdb_id == row.tmdb_id).first()
+    return have is not None and bool(have.source == "radarr" or have.radarr_path)   # a VOD row can hold Radarr's file
 
 
 def _day(iso: str) -> str:
@@ -327,14 +340,16 @@ def _day(iso: str) -> str:
     return f"{d.day} {d:%B %Y}"
 
 
-def yes_message(db: Session, row: MediaRequest, admin_name: str) -> str:
+def yes_message(db: Session, row: MediaRequest, admin_name: str, told: bool = True) -> str:
     """What the person hears when their request is approved: "downloading now"
     only when it can be (Sony check, 23 Oct 2026: it said so for films out in
-    2026-12 and 2027-12)."""
+    2026-12 and 2027-12). `told` False: a title added in Radarr/Sonarr itself,
+    which has no requester, so no message is promised."""
     yes = f"{admin_name} said yes."
-    ready = "you'll get a message when it's ready to watch."
+    ready = "you'll get a message when it's ready to watch." if told else "it'll be in the library when it's ready."
     if row.kind == "series" and json.loads(row.payload or "{}").get("monitor") == "future":
-        return f"{yes} New episodes will download as they come out; you'll get a message when one's ready to watch."
+        return f"{yes} New episodes will download as they come out" + (
+            "; you'll get a message when one's ready to watch." if told else ".")
     title_id = row.tmdb_id or (-row.tvdb_id if row.kind == "series" and row.tvdb_id else 0)
     if row.kind in ("movie", "series") and title_id:
         from services import media_requests

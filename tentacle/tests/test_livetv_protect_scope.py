@@ -68,6 +68,14 @@ class Slots(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.lt.RecordingProtected):
             await self.take("vod", "film-a2", A2, ACC_A)
 
+    async def test_a_switch_to_a_backup_address_keeps_the_recording_protected(self):
+        # "Use this one" (or an edited address) while it records: the
+        # recording runs on at the host it opened with, new pulls name the new one
+        await self.recording_on_a()
+        for kind in ("vod", "live"):
+            with self.assertRaises(self.lt.RecordingProtected):
+                await self.take(kind, f"{kind}-a", A, ("backup.a.test", "u"))
+
     async def test_a_pull_naming_no_provider_is_refused_as_before(self):
         await self.recording_on_a()
         with self.assertRaises(self.lt.RecordingProtected):
@@ -128,6 +136,12 @@ class BackgroundWork(unittest.TestCase):
         self.assertTrue(self.pa.recording_protected(self.db))
         self.assertTrue(self.pa.recording_protected(self.db, self.a))
         self.assertTrue(self.pa.recording_protected(self.db, self.a2))
+        self.assertFalse(self.pa.recording_protected(self.db, self.b))
+
+    def test_a_sync_waits_after_a_switch_to_a_backup_address(self):
+        self.a.server_url = "http://backup.a.test"
+        self.db.commit()
+        self.assertTrue(self.pa.recording_protected(self.db, self.a))
         self.assertFalse(self.pa.recording_protected(self.db, self.b))
 
     def test_a_button_on_another_provider_is_not_refused(self):
