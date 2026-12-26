@@ -25,6 +25,10 @@ ANONYMOUS = {
                                                                  "is the secret, only Tentacle's multi-view path is reached",
     ("DiscoverController.cs", "MultiView/{sessionId}/Web"): "the same picture for a browser's player (fMP4); the "
                                                               "session id is the secret",
+    ("DiscoverController.cs", "CatchUp/{replayId}/Stream"): "a catch-up replay for a player (#867); the replay id "
+                                                              "is the secret, only Tentacle's replay path is reached",
+    ("DiscoverController.cs", "CatchUp/{replayId}/Web"): "the same replay for a browser's player (fMP4); the "
+                                                           "replay id is the secret",
 }
 # Injected client assets: /Tentacle/<name>.js|.css|.png, served to the login page too.
 _STATIC_ASSET = re.compile(r"\A/Tentacle/[\w-]+\.(?:js|css|png)\Z")
