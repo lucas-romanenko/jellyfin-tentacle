@@ -255,12 +255,19 @@ def fit_plans(plans: list, held: list, limit_of) -> None:
             P.fit([p], taken, limit_of)
 
 
-def _covering(timers: Optional[list], jid: Optional[str], start: datetime, ours: set) -> Optional[dict]:
-    """A timer someone else set on this channel at this start."""
+def _covering(timers: Optional[list], jid: Optional[str], start: datetime, ours: set,
+              stop: Optional[datetime] = None) -> Optional[dict]:
+    """A timer someone else set on this channel at this start, or one made by
+    hand (no programme) that spans it."""
     for t in timers or []:
         if t.get("Id") in ours or t.get("Status") not in ("New", "InProgress"):
             continue
-        if (t.get("ChannelId") or "").replace("-", "") == jid and _same_start(_parse(t.get("StartDate")), start):
+        if jid is None or (t.get("ChannelId") or "").replace("-", "") != jid:
+            continue
+        begins, ends = _parse(t.get("StartDate")), _parse(t.get("EndDate"))
+        if _same_start(begins, start):
+            return t
+        if not t.get("ProgramId") and stop and begins and ends and begins <= start and stop - TOLERANCE <= ends:
             return t
     return None
 
@@ -288,6 +295,10 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
             keep.add((held.pool_key, held.start))
             if not gives_way:       # (a better rule's game may take its connection: _give_way)
                 continue
+        # Someone set this game to record in Jellyfin, maybe on another of the
+        # channels that show it: that is the recording, never a second one.
+        opt = next((o for o in [opt] + ev.options
+                    if _covering(timers, fwd.get(o.airing.pool_key), o.airing.start, ours, o.airing.stop)), opt)
         a = opt.airing
         if a.from_event and _stale_slot(a, existing):
             continue
@@ -319,7 +330,7 @@ def _apply(db: Session, p: P.RulePlan, jf, timers, fwd: dict, back: dict, now: d
                           f"hours before it, when its date is sure")
             summary["waiting"] += 1
         else:
-            cover = _covering(timers, row.jellyfin_channel_id, a.start, ours)
+            cover = _covering(timers, row.jellyfin_channel_id, a.start, ours, a.stop)
             if cover is not None:
                 row.state, row.reason = "covered", "Already set to record in Jellyfin"
                 summary["covered"] += 1
@@ -585,7 +596,7 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
         if row.state == "covered":
             if row.stop + post <= now:
                 row.state, row.reason = "ended", SET_THERE
-            elif _covering(timers, row.jellyfin_channel_id, row.start, set()) is None:
+            elif _covering(timers, row.jellyfin_channel_id, row.start, set(), row.stop) is None:
                 row.state, row.reason = "waiting", "The recording set in Jellyfin was cancelled"
             continue
         t = by_id.get(row.jellyfin_timer_id) if row.jellyfin_timer_id else None
