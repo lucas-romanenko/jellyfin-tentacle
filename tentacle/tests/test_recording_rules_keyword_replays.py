@@ -71,6 +71,53 @@ class KeywordReplayOfARecording(unittest.TestCase):
         items = guide(airing("c5", datetime(2026, 12, 9, 14, 0), SHOW))
         self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
 
+    def test_a_show_on_every_two_hours_is_recorded_once(self):
+        # seen 24-26 Dec: a one-hour preview show, never "Live:", recorded 19
+        # times in two days, each one once the last had left the guide
+        done = [P.Recorded(NOW - timedelta(hours=2), SHOW, description=ABOUT, channel_raw="TSN 4")]
+        for hours in (0, 2, 12):
+            items = guide(airing("c5", NOW + timedelta(hours=hours, minutes=5), SHOW, minutes=60))
+            p = P.plan_rule(iihf(), items, NOW, None, done)
+            self.assertEqual([], kept(p), hours)
+            self.assertIn("TSN 4", p.reruns[0].reason)
+
+    def test_a_race_weekends_next_session_records(self):
+        about = "Practice from Yas Marina Circuit."
+        done = [P.Recorded(NOW - timedelta(hours=3), "Formula 1", description=about)]
+        items = guide(airing("c5", NOW + timedelta(hours=1), "Formula 1", about, minutes=60))
+        rule = P.Rule(id=4, name="F1", kind="keywords", terms=["Formula 1"])
+        self.assertEqual(["c5"], kept(P.plan_rule(rule, items, NOW, None, done)))
+
+    def test_the_late_edition_of_the_news_records(self):
+        rule = P.Rule(id=4, name="News", kind="keywords", terms=["evening", "TVA", "Žinios", "Tonight"], match_all=False)
+        about = "The day's top stories."
+        for title, text, category in (("Evening News", about, ""), ("Le Téléjournal TVA", about, ""),
+                                      ("Žinios", about, ""), ("Tonight", about, "News"),
+                                      ("Tonight", "The latest news from around the world.", "")):
+            done = [P.Recorded(NOW - timedelta(hours=4), title, description=text)]
+            late = airing("c5", NOW + timedelta(hours=1), title, text, minutes=30)
+            late.category = category
+            p = P.plan_rule(rule, guide(late), NOW, None, done)
+            self.assertEqual(["c5"], kept(p), (title, text, category))
+
+    def test_a_daily_shows_next_edition_records(self):
+        done = [P.Recorded(NOW - timedelta(hours=20), SHOW, description=ABOUT)]
+        items = guide(airing("c5", NOW + timedelta(hours=4), SHOW, minutes=60))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, done)))
+
+    def test_a_show_that_stopped_early_or_reads_differently_records(self):
+        at, two = NOW + timedelta(hours=1), NOW - timedelta(hours=2)
+        items = guide(airing("c5", at, SHOW, minutes=60))
+        for rec in (P.Recorded(two, SHOW, description=ABOUT, ok=False), P.Recorded(two, SHOW, description="Day 2.")):
+            self.assertEqual(["c5"], kept(P.plan_rule(iihf(), items, NOW, None, [rec])))
+
+    def test_a_live_show_or_replays_wanted_records(self):
+        done = [P.Recorded(NOW - timedelta(hours=2), SHOW, description=ABOUT)]
+        live = guide(airing("c5", NOW + timedelta(hours=1), f"Live: {SHOW}", minutes=60))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(), live, NOW, None, done)))
+        items = guide(airing("c5", NOW + timedelta(hours=1), SHOW, minutes=60))
+        self.assertEqual(["c5"], kept(P.plan_rule(iihf(skip_replays=False), items, NOW, None, done)))
+
     def test_a_tournament_game_that_stopped_early_gets_its_replay(self):
         # games in one arena share a title and description: the last one
         # decides (B stopped early: its replay is its second chance)

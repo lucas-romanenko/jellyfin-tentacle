@@ -897,6 +897,10 @@
           '<button id="mdDownloadBtn" class="md-download-btn">' + (asking ? 'Request' : 'Add to ' + arrLabel) + '</button>' +
         '</div>' +
         episodePicker +
+        // "Add to my favourites too" (#956): off each time; set when it arrives.
+        (item.tmdb_id > 0
+          ? '<label class="md-fav-row"><input type="checkbox" id="mdFavouriteToo"> Add to my favourites too</label>'
+          : '') +
         '<div id="mdDownloadStatus" class="md-download-status"></div>';
     }
 
@@ -1748,6 +1752,8 @@
     if (profileId) body.quality_profile_override = parseInt(profileId, 10);
     if (item.tmdb_id && item.tmdb_id > 0) {
       body.tmdb_ids = [item.tmdb_id];
+      var favEl = document.getElementById('mdFavouriteToo');
+      if (favEl && favEl.checked) body.favourite = true;
     } else if (item.tvdb_id && item.tvdb_id > 0) {
       body.tvdb_ids = [item.tvdb_id];
     }
@@ -1789,12 +1795,14 @@
         var extra = r.release_date
           ? ' \u2014 releases ' + r.release_date + ', will download when available'
           : ' \u2014 searching for release';
+        if (r.favourite) extra += ' \u2014 it will be in your favourites when it arrives';
         status.textContent = '\u2713 Added to ' + arrName + extra;
         btn.textContent = 'Added!';
         item.in_library = true;
       } else if (r.already_exists > 0) {
         status.style.color = '#ff9800';
-        status.textContent = 'Already in ' + arrName;
+        status.textContent = 'Already in ' + arrName +
+          (r.favourite ? ' \u2014 it will be in your favourites when it arrives' : '');
         btn.disabled = false;
         btn.textContent = item.request_mode === 'ask' ? 'Request' : 'Add to ' + arrName;
       } else {

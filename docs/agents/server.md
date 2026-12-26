@@ -1933,7 +1933,9 @@ schedule or score service: games are found in the guide Tentacle serves.
   recording_bookings booked/recording/ended/covered, a preview rule's
   previews; titles re-matched, nothing stored) or an earlier game in this
   plan is a rerun; not for playoffs (`playoff_words`), `Live` titles, a game
-  the schedule has then (`schedule.confirms`), or MLB (series). Walked in
+  the schedule has then (`schedule.confirms`), or MLB (series). A listing not marked live
+  that is over before that day's game starts, when the game has its own listing, is
+  yesterday's game again (`plan._over_before_the_game`; seen in a simulation). Walked in
   time order, so a rerun never counts as the game; an event channel's slot
   (its date is a guess) never makes a regular channel's listing a rerun. Reruns go first in the
   near misses with the reason; a `booked` one is cancelled by the scan.
@@ -1959,7 +1961,10 @@ schedule or score service: games are found in the guide Tentacle serves.
   channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
   "Ended", `recorded: false`; null for rows not ended). A kept "Not
   recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
-  rows. Not caught by it: a guide that never writes `Live:`, no description.
+  rows. A show under `SHOW_MINUTES` (90: no game) needs no `Live:` within
+  `SHOW_REPEAT` (18 h) of the recording (not a race's or meet's session, `SESSION_WORDS`, nor
+  the news, `NEWS_WORDS` or the category: its late edition has the same text). Not caught by it: games in a guide that
+  never writes `Live:`, no description.
   Keyword matchup (`plan._keyword_matchup`, Skip replays on, #917): a title
   that reads as a game (`match.game_key`: after a competition `:`/`|`,
   `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;

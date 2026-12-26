@@ -45,6 +45,8 @@ Click a title to see its full details (plot, cast, genres, rating). From the det
     - Pick Episodes (opens the episode picker)
 - The quality profile starts on **Default**; pick another for this one request if you want
 
+**Add to my favourites too:** tick it when adding (in Tentacle or in Discover inside Jellyfin) and the title becomes one of *your* favourites in Jellyfin as soon as it's there, whether it arrives as a download or a stream. If it's already playable from a stream, it's a favourite straight away. It's off each time, only you get the favourite, and if you stop looking for the title (or your request is turned down) nothing is set. A kids profile gets it once the title is one they're allowed to open.
+
 ### Search
 
 Use the search bar to find specific titles on TMDB. Results show the same status badges and add functionality.

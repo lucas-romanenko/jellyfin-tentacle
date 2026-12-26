@@ -340,7 +340,9 @@ def _stale(row, now: datetime) -> bool:
 
 
 def mark_present(db: Session, items: list) -> None:
-    """These titles are in the searching list right now (read successfully)."""
+    """These titles are in the searching list right now (read successfully).
+    One that was away for a day (_stale) loses its history first: marked
+    present, nothing would tell any more that this is a new request."""
     from models.database import ReleaseCheck
     keys = list({title_key(x.get("media_type"), x.get("tmdb_id") or 0, x.get("tvdb_id") or 0) for x in items})
     if not keys:
@@ -348,8 +350,11 @@ def mark_present(db: Session, items: list) -> None:
     try:
         now = datetime.utcnow()
         for i in range(0, len(keys), 500):
-            db.query(ReleaseCheck).filter(ReleaseCheck.key.in_(keys[i:i + 500])).update(
-                {ReleaseCheck.present_at: now}, synchronize_session=False)
+            for row in db.query(ReleaseCheck).filter(ReleaseCheck.key.in_(keys[i:i + 500])).all():
+                if _stale(row, now):
+                    db.delete(row)
+                else:
+                    row.present_at = now
         db.commit()
     except Exception:
         db.rollback()

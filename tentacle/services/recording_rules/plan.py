@@ -38,6 +38,15 @@ GAME_WINDOW = timedelta(minutes=45)       # the same programme on another channe
 TEAM_WINDOW = timedelta(minutes=90)       # a team plays one game at a time (event slots' times are rough)
 REPLAY_AFTER = timedelta(minutes=60)      # the same programme this much later is a replay
 PREGAME_GAP = timedelta(minutes=15)       # the game follows its pregame show within this
+SHOW_REPEAT = timedelta(hours=18)         # a show under SHOW_MINUTES again this soon after it recorded: a replay
+SHOW_MINUTES = 90                         # shorter than any game (a daily show's next edition is a day later)
+# ... but not a race weekend's or a meet's sessions: an hour each, one text
+SESSION_WORDS = ("practice", "qualifying", "session", "sprint", "race", "heat", "heats", "stage", "round", "draw", "bout")
+# ... nor the news: the evening and the late edition often have one text (folded;
+# the guide's category "News" counts too)
+NEWS_WORDS = ("news", "newscast", "newsroom", "bulletin", "headlines", "sportscentre", "sportscenter", "weather",
+              "nouvelles", "infos", "journal", "telejournal", "zinios", "naujienos", "panorama",
+              "nachrichten", "tagesschau", "noticias", "telediario")
 MATCHUP_WINDOW = timedelta(days=4)        # the same two teams again this soon: a rerun (the CFL's
                                           # home-and-home is a week apart)
 _SERIES_LEAGUES = ("mlb",)                # the same two teams days running: only the schedule decides
@@ -367,6 +376,8 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
             ev.state = "replay" if rule.skip_replays else "record"
             ev.reason = f"a replay of {a.start:%H:%M} UTC on {a.channel}" if rule.skip_replays else ""
         events.append(ev)
+    if rule.kind == "team" and rule.skip_replays and schedule is not None:
+        events = _over_before_the_game(rule, events, schedule, reruns)
     if rule.kind == "team" and rule.skip_replays and rule.league not in _SERIES_LEAGUES:
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
     if rule.kind == "keywords" and rule.skip_replays and recorded:
@@ -374,6 +385,13 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
     if rule.kind == "keywords" and rule.skip_replays:
         events = _keyword_matchup(events, recorded, reruns)
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
+
+
+def _one_show(a) -> bool:
+    """Too short to be a game, and no session or news edition: the same title
+    and description again the same day is the same programme."""
+    text = _listing(a).text() + M.fold(a.category)
+    return 0 < a.minutes < SHOW_MINUTES and not M.any_of(text, SESSION_WORDS + NEWS_WORDS)
 
 
 def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
@@ -388,7 +406,10 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
     that replay has recorded, the next is a replay again. A listing with no
     description ("NHL Hockey") or a guide that never writes "Live:" can't
     tell a replay from the next game, so those still record; and a listing
-    the rule booked already (a second chance) isn't undone."""
+    the rule booked already (a second chance) isn't undone. A show too short
+    to be a game needs no "Live:" within SHOW_REPEAT of the recording: a
+    one-hour preview show is on every two hours for days, and each showing
+    was recorded once the one before had left the guide."""
     out = set()
     for ev in events if recorded else ():
         if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
@@ -403,7 +424,9 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
         start = ev.best.airing.start
         last = [r for r in mine if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW]
         prev = max(last, key=lambda r: r.start) if last else None
-        if prev is not None and prev.ok and any(M.is_live_title(r.title) for r in last):
+        short = (all(_one_show(o.airing) for o in ev.options)
+                 and prev is not None and start - prev.start <= SHOW_REPEAT)
+        if prev is not None and prev.ok and (short or any(M.is_live_title(r.title) for r in last)):
             where = f" on {prev.channel_raw}" if prev.channel_raw else ""
             why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
             reruns.extend(NearMiss(o.airing, why) for o in ev.options)
@@ -507,6 +530,36 @@ def _exempt(rule: Rule, listings: list) -> bool:
     """A playoff game (a series meets every other night) or a "Live" listing."""
     lg = LG.league(rule.league)
     return any(M.is_live_title(a.title) or M.is_playoff(_listing(a), lg) for a in listings)
+
+
+def _over_before_the_game(rule: Rule, events: list, schedule: S.Schedule, reruns: list) -> list:
+    """The events left once a replay earlier on a game day is taken out (to
+    `reruns`). A listing up to GAME_NEAR before a game counts as that game
+    (S.verdict: a pregame, an early slot), also yesterday's game shown again
+    in the afternoon: "NHL Hockey", "From Scotiabank Arena in Toronto." at
+    10:30 before a 2 pm game. It is a replay when it isn't marked live, is
+    over before that game starts, and the game has its own listing. An event
+    channel's slot (its time is a guess) is left as it is."""
+    def early(ev: Event) -> Optional[S.Game]:
+        listings = [o.airing for o in ev.options]
+        if any(a.from_event or M.is_live_title(a.title) for a in listings):
+            return None
+        first, last = min(a.start for a in listings), max(a.stop for a in listings)
+        near = [g for g in schedule.games if first - S.GAME_LATE <= g.start <= first + S.GAME_NEAR]
+        if not near or near[0].start <= last:
+            return None
+        return near[0] if any(o is not ev and abs(o.best.airing.start - near[0].start) <= TEAM_WINDOW
+                              for o in events) else None
+
+    out = []
+    for ev in events:
+        g = early(ev) if ev.state != "replay" else None
+        if g is None:
+            out.append(ev)
+            continue
+        why = f"rerun: {S._the(rule.league, rule.team)} play at {S._time(g.start)}, after this one ends"
+        reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+    return out
 
 
 def _same_matchup(rule: Rule, events: list, recorded: tuple, schedule: Optional[S.Schedule],
