@@ -46,6 +46,7 @@ last read once nobody wants them any more; one nobody wants or reads for
 IDLE_STOP_S while it is being made is stopped and deleted.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -484,6 +485,7 @@ class Job:
         self.last_read = time.monotonic()
         self.readers = 0
         self.waiting = False       # every provider connection is in use (_when_free)
+        self.turns: list = []      # what it holds of _semaphore() and _gpu_semaphore() (_turn)
         self.proc = None
         self.task = None
         self.stalled = False       # killed for getting nowhere (started again)
@@ -550,6 +552,19 @@ def _gpu_semaphore() -> asyncio.Semaphore:
     if _gpu is None:
         _gpu = asyncio.Semaphore(1)
     return _gpu
+
+
+@contextlib.asynccontextmanager
+async def _turn(job: "Job", places: asyncio.Semaphore):
+    """One of `places` for this making; _when_free gives it back while it waits."""
+    await places.acquire()
+    job.turns.append(places)
+    try:
+        yield
+    finally:
+        if places in job.turns:
+            job.turns.remove(places)
+            places.release()
 
 
 def _tell(job: "Job"):
@@ -680,7 +695,9 @@ async def _when_free(job: Job, attempt):
     up a download held back half way; the time other copies take doesn't
     count. A title that fails for another reason fails at once. ffmpeg refused
     in the middle (another copy took the connection between two of its reads)
-    ends short without an error: that is waiting too, not one of its tries."""
+    ends short without an error: that is waiting too, not one of its tries.
+    While it waits its place among the makings is free: a recording or a film
+    on the server itself needs no connection and gets ready meanwhile."""
     from routers import vod
     began, said = time.monotonic(), False
     while True:
@@ -697,16 +714,24 @@ async def _when_free(job: Job, attempt):
             logger.info(f"[Offline] {job.item_id} waits: every connection to the provider is in use")
         said = job.waiting = True
         job.error, job.finished, job.short, job.fraction, job.reached = "", 0.0, False, 0.0, 0.0
+        turns, job.turns = job.turns, []
+        for places in turns:
+            places.release()
         until = time.monotonic() + WAIT_FREE_TRY_S
         await asyncio.sleep(WAIT_FREE_LOOK_S)
         while not vod.download_has_room() and time.monotonic() < until:
             if vod.downloading():
                 began = time.monotonic()
             await asyncio.sleep(WAIT_FREE_LOOK_S)
+        queued = time.monotonic()
+        for places in turns:        # in the order they were taken
+            await places.acquire()
+            job.turns.append(places)
+        began += time.monotonic() - queued      # its turn, not someone watching
 
 
 async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
-    async with _semaphore():
+    async with _turn(job, _semaphore()):
         try:
             info = await _when_free(job, lambda: probe(url, token, job.item_id))
             p = plan(info, caps, job.phone)
@@ -736,7 +761,7 @@ async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
                 logger.warning(f"[Offline] {job.item_id} is Dolby Vision only and this server has no libplacebo: "
                                f"its colours will be off")
             # One picture converted at a time (the GPU is shared with Jellyfin)
-            async with _gpu_semaphore():
+            async with _turn(job, _gpu_semaphore()):
                 await _ffmpeg_until_made(job, p, url, token, label, enc)
         else:
             await _ffmpeg_until_made(job, p, url, token, label, enc)
