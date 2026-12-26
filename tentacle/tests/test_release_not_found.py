@@ -77,9 +77,13 @@ class _Base(unittest.TestCase):
     def row(self):
         return self.db.query(mdb.ReleaseCheck).filter_by(key=arr_insight.title_key("movie", 100)).first()
 
-    def check_at(self, hours):
+    def check_at(self, hours, listed=True):
+        """A check at this hour; listed: the title was in the searching list
+        all along (the 10-minute run marks it)."""
         arr_insight._checks.clear()      # a restart, or the in-memory check run out
         with self.at(hours):
+            if listed:
+                arr_insight.mark_present(self.db, [{"media_type": "movie", "tmdb_id": 100}])
             arr_insight.check(self.db, "movie", 100)
 
 
@@ -119,6 +123,67 @@ class TestHistory(_Base):
         self.assertEqual((1, 1), (r.checks, r.same))
 
 
+class TestReviewFixes(_Base):
+    def _auto(self, hours, items):
+        wanted = {"searching": items[:1], "_searching_all": items}
+        arr_insight._checks.clear()
+        with self.at(hours), \
+                mock.patch("models.database.SessionLocal", return_value=self.db), \
+                mock.patch.object(activity, "_get_wanted", return_value=wanted), \
+                mock.patch.object(self.db, "close"):
+            arr_insight.run_auto_checks()
+
+    def item(self, tmdb=100):
+        return {"media_type": "movie", "tmdb_id": tmdb, "title": str(tmdb),
+                "waiting_since": _iso(self.clock - timedelta(hours=3))}
+
+    def test_a_title_back_after_leaving_the_list_starts_afresh(self):
+        for h in (0, 13, 37, 85):
+            self.check_at(h)
+        # Downloaded at 90 h (gone from the list), deleted and requested again
+        # five days later: no "Not found yet", checked again at once.
+        with self.at(86 + 24 * 5):
+            self.assertIsNone(arr_insight.not_found(self.row()))
+            self.assertTrue(arr_insight._due(self.row(), arr_insight.datetime.utcnow()))
+        self.check_at(86 + 24 * 5, listed=False)
+        self.assertEqual((1, 1), (self.row().checks, self.row().same))
+
+    def test_a_title_still_listed_keeps_its_history(self):
+        self._auto(0, [self.item()])
+        for h in range(1, 24 * 4, 1):       # listed every hour, checked on its schedule
+            self._auto(h, [self.item()])
+        with self.at(24 * 4):
+            self.assertIsNotNone(arr_insight.not_found(self.row()))
+
+    def test_every_searching_title_is_checked_not_only_the_first_page(self):
+        items = [self.item(t) for t in range(1, 26)]
+        for run in range(15):
+            self._auto(run / 6, items)
+        checked = {r.tmdb_id for r in self.db.query(mdb.ReleaseCheck).all()}
+        self.assertIn(25, checked)
+
+    def test_search_again_hides_the_kept_line_until_the_next_check(self):
+        with self.at(0):
+            arr_insight.check(self.db, "movie", 100)
+        with self.at(1):
+            arr_insight.forget("movie", 100)
+            self.assertIsNone(arr_insight.history_line(self.row()))
+        self.check_at(13)
+        with self.at(14):
+            self.assertIsNotNone(arr_insight.history_line(self.row()))
+        self.assertEqual(2, self.row().same, "the back-off count stays")
+
+    def test_a_show_that_turns_up_searches_only_that_episode(self):
+        k = arr_insight.title_key("series", 7)
+        arr_insight._checks[k] = {"at": 0, "data": {}, "ids": {"seriesId": 3, "episodeId": 42}}
+        got = []
+        with mock.patch.object(activity, "ask_arr_search",
+                               side_effect=lambda db, t, strict=False, episode_ids=None:
+                               got.append(episode_ids) or (True, "Show", "1 episode")):
+            arr_insight._turned_up(self.db, {"media_type": "series", "tmdb_id": 7}, k)
+        self.assertEqual([[42]], got)
+
+
 class TestBackoff(_Base):
     def test_the_same_answer_waits_longer_each_time(self):
         waits = []
@@ -154,7 +219,8 @@ class TestBackoff(_Base):
         self.releases = [rel("a")]
         asked = []
         with mock.patch.object(activity, "ask_arr_search",
-                               side_effect=lambda db, t, strict=False: asked.append(t.tmdb_id) or (True, "Rare", "movie")):
+                               side_effect=lambda db, t, strict=False, episode_ids=None:
+                               asked.append(t.tmdb_id) or (True, "Rare", "movie")):
             self._auto(13)
         self.assertEqual([100], asked)
         with mock.patch.object(activity, "ask_arr_search") as again:

@@ -529,11 +529,17 @@ movies/series, then Sonarr/Radarr text-lookup titles TMDB lacks (TheTVDB).
 - `not_found(row)`: state none for `NOT_FOUND_AFTER` (3 days, no setting)
   and at least 2 checks. `/api/activity` puts it on the searching item as
   `not_found: {since, checks, days, line}`; the item stays in `searching` so
-  clients from before it list it there. Web, Jellyfin Discover and the TV
-  app draw a "Not found yet" section. Per person: only cancelling their own
-  request (the existing remove / drop-own-interest path, which also drops
-  the row). Nothing to set. A row unchecked for 14 days is stale (an
-  earlier request); rows older than 30 days are deleted.
+  clients from before it list it there. The web dashboard and Jellyfin
+  Discover draw a "Not found yet" section (the TV app from its own release
+  with #907). Per person: only cancelling their own request (the existing
+  remove path; a title someone else asked for too stays, with its history;
+  removing it from Radarr/Sonarr drops the row). Nothing to set.
+- Automatic checks go through the whole searching list (`_searching_all`),
+  not Activity's first page, and mark each listed row `present_at`. A row
+  unchecked for 14 days, or out of the list for a day (downloaded, deleted
+  elsewhere), is stale: a new request of the title starts afresh. Rows older
+  than 30 days are deleted. `forget()` (Search again, a pick) hides the kept
+  card line until the next check; the counts and back-off stay.
 
 ## Folders Radarr/Sonarr don't know about (`services/untracked.py`, #871)
 

@@ -5786,7 +5786,7 @@ function renderActivity(data) {
       const isShow = item.media_type === 'series';
       const disk = isShow ? (item.episodes_on_disk || 0) : 0;
       const removeText = busy === 'remove' ? (nf ? 'Cancelling…' : 'Removing…')
-        : armed ? (disk ? `Click again: delete show + ${disk} episode${disk === 1 ? '' : 's'}` : (nf ? 'Click again to cancel' : 'Click again: delete + folder'))
+        : armed ? (disk ? `Click again: delete show + ${disk} episode${disk === 1 ? '' : 's'}` : (nf ? `Click again: cancel + remove from ${arr}` : 'Click again: delete + folder'))
         : (disk ? 'Delete show' : (nf ? 'Cancel request' : 'Remove'));
       const removeTitle = disk ? `Delete the whole show from ${arr}, including ${disk} downloaded episode${disk === 1 ? '' : 's'}`
         : `Remove from ${arr}, folder included`;

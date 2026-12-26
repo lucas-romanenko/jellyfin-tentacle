@@ -1382,12 +1382,16 @@ def _missing_aired(episodes: list) -> list:
     return out
 
 
-def ask_arr_search(db: Session, title: "ArrTitle", strict: bool = False) -> tuple:
-    """Ask Radarr/Sonarr to search for a title now: (accepted, name, what)."""
+def ask_arr_search(db: Session, title: "ArrTitle", strict: bool = False,
+                   episode_ids: Optional[list] = None) -> tuple:
+    """Ask Radarr/Sonarr to search for a title now: (accepted, name, what).
+    episode_ids: a show's episodes to search for (default: every missing one)."""
     svc, rec = _find_arr_record(db, title, strict=strict)
     name = rec.get("title", "")
     if title.media_type == "movie":
         return svc.search_movie(rec["id"]), name, "movie"
+    if episode_ids:
+        return svc.search_episodes(episode_ids), name, f"{len(episode_ids)} episode{'s' if len(episode_ids) != 1 else ''}"
     missing = [ep["id"] for ep in _missing_aired(svc.get_episodes(rec["id"]))]
     if missing:
         return svc.search_episodes(missing), name, f"{len(missing)} missing episode{'s' if len(missing) != 1 else ''}"

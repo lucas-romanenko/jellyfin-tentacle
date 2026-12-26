@@ -48,6 +48,9 @@ BACKOFF_MAX = 7 * 86400
 NOT_FOUND_AFTER = 3 * 86400
 # A check history older than this is about an earlier request of the title.
 HISTORY_STALE = 2 * BACKOFF_MAX
+# ... and so is one whose title left the searching list for this long.
+ABSENT_STALE = 86400
+_hidden: dict = {}            # title key -> when forget() cleared its card line
 
 
 class InsightError(Exception):
@@ -298,7 +301,7 @@ def _record(db: Session, k: str, media_type: str, tmdb_id: int, tvdb_id: int, da
     now = datetime.utcnow()
     try:
         row = db.query(ReleaseCheck).filter(ReleaseCheck.key == k).first()
-        if row is not None and row.last_checked and now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+        if row is not None and _stale(row, now):
             db.delete(row)      # an earlier request of the title: start again
             db.flush()
             row = None
@@ -319,10 +322,37 @@ def _record(db: Session, k: str, media_type: str, tmdb_id: int, tvdb_id: int, da
         row.short, row.summary = data.get("short"), data.get("summary")
         row.checks = (row.checks or 0) + 1
         row.last_checked = now
+        row.present_at = now
         db.commit()
     except Exception as e:
         db.rollback()
         logger.warning(f"[Insight] Couldn't keep the check of {k}: {e}")
+
+
+def _stale(row, now: datetime) -> bool:
+    """The history is about an earlier request of the title: not checked for
+    two weeks, or out of the searching list for a day (downloaded, deleted,
+    cancelled) before it came back."""
+    if row.last_checked and now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+        return True
+    present = row.present_at or row.last_checked
+    return bool(present and now - present > timedelta(seconds=ABSENT_STALE))
+
+
+def mark_present(db: Session, items: list) -> None:
+    """These titles are in the searching list right now (read successfully)."""
+    from models.database import ReleaseCheck
+    keys = list({title_key(x.get("media_type"), x.get("tmdb_id") or 0, x.get("tvdb_id") or 0) for x in items})
+    if not keys:
+        return
+    try:
+        now = datetime.utcnow()
+        for i in range(0, len(keys), 500):
+            db.query(ReleaseCheck).filter(ReleaseCheck.key.in_(keys[i:i + 500])).update(
+                {ReleaseCheck.present_at: now}, synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 def next_check_in(row) -> float:
@@ -337,7 +367,7 @@ def next_check_in(row) -> float:
 def _due(row, now: datetime) -> bool:
     if row is None or not row.last_checked:
         return True
-    if now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+    if _stale(row, now):
         return True
     return (now - row.last_checked).total_seconds() >= next_check_in(row)
 
@@ -361,8 +391,11 @@ def history_line(row) -> Optional[dict]:
     or while the next check waits longer than CHECK_TTL)."""
     if row is None or not row.state or not row.last_checked:
         return None
-    if datetime.utcnow() - row.last_checked > timedelta(seconds=HISTORY_STALE):
+    if _stale(row, datetime.utcnow()):
         return None
+    hidden = _hidden.get(row.key)
+    if hidden is not None and hidden >= row.last_checked:
+        return None         # cleared on purpose (Search again, a pick): until the next check
     return {"state": row.state, "short": row.short or "", "summary": row.summary or "",
             "checked_at": row.last_checked.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
@@ -378,7 +411,7 @@ def not_found(row, now: Optional[datetime] = None) -> Optional[dict]:
     if row is None or row.state != "none" or not row.empty_since or not row.last_checked:
         return None
     now = now or datetime.utcnow()
-    if now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+    if _stale(row, now):
         return None
     waited = now - row.empty_since
     if waited < timedelta(seconds=NOT_FOUND_AFTER) or (row.same or 0) < 2:
@@ -410,8 +443,12 @@ def cached_line(media_type: str, tmdb_id: int = 0, tvdb_id: int = 0) -> Optional
 
 
 def forget(media_type: str, tmdb_id: int = 0, tvdb_id: int = 0) -> None:
+    """The last check is stale: its card line goes (the kept one too, until
+    the next check). The history and its back-off stay."""
+    k = title_key(media_type, tmdb_id, tvdb_id)
     with _checks_lock:
-        _checks.pop(title_key(media_type, tmdb_id, tvdb_id), None)
+        _checks.pop(k, None)
+        _hidden[k] = datetime.utcnow()
 
 
 def grab(db: Session, media_type: str, tmdb_id: int, tvdb_id: int, guid: str, indexer_id: int,
@@ -472,7 +509,11 @@ def run_auto_checks() -> None:
     try:
         now = datetime.utcnow()
         done = 0
-        items = list(_get_wanted(db).get("searching") or [])
+        wanted = _get_wanted(db)
+        # The whole list, not the first page Activity shows: a title that has
+        # waited longest is the one most likely nobody has.
+        items = list(wanted.get("_searching_all") or wanted.get("searching") or [])
+        mark_present(db, items)
         kept = history(db, items)
         for item in items:
             if done >= AUTO_CHECKS_PER_RUN:
@@ -503,7 +544,7 @@ def run_auto_checks() -> None:
                 data = check(db, mt, tmdb, tvdb)
                 _auto_failed.pop(k, None)
                 if before in ("none", "rejected") and isinstance(data, dict) and data.get("state") == "usable":
-                    _turned_up(db, item)
+                    _turned_up(db, item, k)
             except InsightError as e:
                 _auto_failed[k] = time.time()
                 logger.info(f"[Insight] Auto-check of '{item.get('title')}' skipped: {e}")
@@ -525,14 +566,18 @@ def run_auto_checks() -> None:
         db.close()
 
 
-def _turned_up(db: Session, item: dict) -> None:
+def _turned_up(db: Session, item: dict, k: str) -> None:
     """A title that had no usable release has one now: ask Radarr/Sonarr to
-    search, which grabs the best one (they never grab from a check)."""
+    search, which grabs the best one (they never grab from a check). For a
+    show only the episode the check was for, not every missing one."""
     from routers.activity import ArrTitle, ask_arr_search
+    with _checks_lock:
+        ids = dict((_checks.get(k) or {}).get("ids") or {})
     try:
         ok, name, _what = ask_arr_search(db, ArrTitle(media_type=item.get("media_type"),
                                                       tmdb_id=item.get("tmdb_id") or 0,
-                                                      tvdb_id=item.get("tvdb_id") or 0))
+                                                      tvdb_id=item.get("tvdb_id") or 0),
+                                         episode_ids=[ids["episodeId"]] if ids.get("episodeId") else None)
         logger.info(f"[Insight] '{name}' has a usable release now: "
                     + ("asked for a search to download it" if ok else "the search was refused"))
     except Exception as e:

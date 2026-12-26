@@ -720,6 +720,9 @@ class ReleaseCheck(Base):
     last_checked = Column(DateTime, nullable=True)
     empty_since = Column(DateTime, nullable=True)      # first check of the current run of "none"
     last_seen = Column(DateTime, nullable=True)        # the last check that found any release
+    # The last time the title was in Radarr/Sonarr's searching list. A title
+    # away from it for a day was found or dropped: a new request starts afresh.
+    present_at = Column(DateTime, nullable=True)
 
 
 class OfflineSave(Base):
