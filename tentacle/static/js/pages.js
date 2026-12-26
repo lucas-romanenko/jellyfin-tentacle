@@ -1876,6 +1876,7 @@ async function _fmLoad(q) {
         ${c.poster_path ? `<img alt="" src="${escapeAttr(_imgUrl(c.poster_path, 'w92'))}" loading="lazy">` : '<div class="fm-noposter"></div>'}
         <span class="fm-cand-text"><span class="fm-cand-title">${escapeAttr(c.title)}</span>
           <span class="fm-cand-meta">${escapeAttr([c.year, c.runtime ? c.runtime + ' min' : '', c.language_name || ''].filter(Boolean).join(' · '))}
+            ${c.suggested ? '<span class="badge badge-green">your provider says this one</span>' : ''}
             ${c.runtime_matches ? '<span class="badge badge-green">same length</span>' : ''}
             ${c.language_matches ? '<span class="badge badge-green">same language</span>' : ''}
             ${c.in_library ? '<span class="badge badge-amber">already in library</span>' : ''}</span>
@@ -1951,6 +1952,7 @@ async function loadMatchSuspects() {
           <div class="wm-title">${escapeAttr(x.title || '')}</div>
           <div class="wm-meta">${x.reason === 'relist_followed' ? 'Your provider re-listed its stream under a new id; your fix followed it'
             : x.reason === 'relist_blocked' ? 'A re-listed stream, labelled like one you blocked as the wrong movie'
+            : x.reason === 'evidence' ? escapeAttr(x.detail || 'Your provider describes this stream as another film')
             : `Plays <strong>${x.actual_minutes} min</strong> — this film is ${x.expected_minutes} min`}</div>
         </div>
         <div class="wm-actions">

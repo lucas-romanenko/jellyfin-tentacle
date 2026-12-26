@@ -612,6 +612,19 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   (a dropped mount), not user deletions (#448).
 - The nightly `sweep_orphaned_downloads()` removes downloaded records
   Jellyfin no longer has.
+- Possible wrong movies (Server → Health): `match_suspects`, one flag per
+  film, each owned by the check that raised it and cleared only by it.
+  reason None = the runtime check (`check_runtime_mismatches`, a played
+  length); "evidence" = `services/stream_evidence.py` (#309) from
+  `stream_evidence` rows (label + the panel's `tmdb` id kept by the movie
+  sync in its own session, pruned after a complete read; `duration_secs`
+  kept from the health sweep's `get_vod_info`: no provider request of their
+  own). Contradictions: provider id naming a film with the label's title
+  and year ±1; length by `is_mismatch` (a whole-minute length equal to the
+  provider film's runtime is metadata); sequel number; label year ≥ 2 off
+  (dropped for a provider where > 5 % of labels are). A played length that
+  confirms an "evidence" flag turns it into a runtime flag. Fix it lists
+  `suggested_tmdb_id` first. Streams only: downloads are Radarr's pick.
 - "Fix it" (`services/wrong_match.py:rematch_movie`) keeps the `.strm`'s
   path when its folder holds only that copy: it rewrites the NFO and asks
   Jellyfin for a full refresh of the same item, so users' data and playlist

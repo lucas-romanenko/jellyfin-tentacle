@@ -384,7 +384,12 @@ then the guide download after a quiet spell, then, when the guide or the
 channels were synced, `refresh_jellyfin_guide_after_sync()`: what the Live
 TV page does after a channel sync (POST /api/live/refresh-guide: re-create
 the guide source, Refresh Guide, tag the new channels and
-`livetv_tuners.tell_clients()`); 9. forget people
+`livetv_tuners.tell_clients()`); 8b. VOD orphan sweep, then the
+possible-wrong-movies check from the provider's own data
+(`stream_evidence.check_stream_evidence`, #309; TMDB only for contradicted
+titles, `TMDB_NIGHTLY_CAP` uncached lookups, stops on a 429/5xx and keeps
+those flags), then one message to the admins for the night's new flags of
+both checks (`wrong_match.tell_admins_new_suspects`, no push); 9. forget people
 no longer in Jellyfin (`gone_people.forget_gone`), then per user:
 `migrate_global_smartlists_to_user()` (one-time), `sync_smartlists()`,
 `write_home_config()`; 10. playlist artwork; 11. `POST /Tentacle/Refresh` to

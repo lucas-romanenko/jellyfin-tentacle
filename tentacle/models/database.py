@@ -1149,9 +1149,35 @@ class MatchSuspect(Base):
     # re-listed and the fix followed it; "relist_blocked": a re-listed stream is
     # labelled like one the admin blocked. The runtime check leaves these alone.
     reason = Column(String, nullable=True)
+    # "evidence" flags (#309): why, in words for the card ("Your provider says
+    # this stream is ..."), and the film the evidence points to, offered first
+    # in Fix it.
+    detail = Column(String, nullable=True)
+    suggested_tmdb_id = Column(Integer, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("tmdb_id", "media_type", name="uq_match_suspect"),
+    )
+
+
+class StreamEvidence(Base):
+    """What a provider itself says about one of its VOD streams (#309): its
+    label, the TMDB id the panel attaches, and the length its get_vod_info
+    answer gives. Kept from answers Tentacle already gets (the sync's listing,
+    the health sweep's catalogue check), never from a request of its own, so a
+    match can be checked without anybody playing the title."""
+    __tablename__ = "stream_evidence"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider_id = Column(Integer, nullable=False, index=True)
+    media_type = Column(String, nullable=False, default="movie")
+    stream_key = Column(String, nullable=False)       # as MatchOverride/BlockedStream
+    label = Column(String, nullable=True)             # the provider's name for it
+    provider_tmdb_id = Column(Integer, nullable=True)
+    provider_seconds = Column(Integer, nullable=True)  # get_vod_info's duration
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("provider_id", "media_type", "stream_key", name="uq_stream_evidence"),
     )
 
 

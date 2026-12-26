@@ -297,6 +297,10 @@ def check_runtime_mismatches(db: Session) -> dict:
                            f"probably a different film under the provider's label")
         else:
             s.expected_minutes, s.actual_minutes = runtime, actual
+            if s.reason == "evidence":
+                # The played length confirms what the provider's data said:
+                # this check owns the flag now (#309)
+                s.reason = None
     # Flags whose title is gone, or that no longer mismatch (unless dismissed —
     # the admin's call stands).
     for tmdb_id, s in existing.items():
@@ -306,6 +310,21 @@ def check_runtime_mismatches(db: Session) -> dict:
     db.commit()
     logger.info(f"[WrongMatch] Runtime check: {checked} probed VOD movie(s) compared, {flagged} newly flagged")
     return {"checked": checked, "flagged": flagged}
+
+
+def suspects_message(n: int) -> str:
+    return (f"{n} film{'' if n == 1 else 's'} may be the wrong one: "
+            f"Server → Health → Possible wrong movies")
+
+
+def tell_admins_new_suspects(db: Session, n: int) -> None:
+    """Newly flagged films, told once (the checks count only new flags): the
+    activity log and the admins' Jellyfin message, no push."""
+    from models.database import log_activity
+    from services.admin_alerts import _tell_admins
+    msg = suspects_message(n)
+    log_activity(db, "wrong_match", msg)
+    _tell_admins(db, "Possible wrong movies", msg, push=False)
 
 
 # ── Fixing the match instead of removing it ──────────────────────────────────
@@ -471,8 +490,24 @@ def suggest_matches(db: Session, tmdb_id: int, query: Optional[str] = None) -> d
     actual = probe["minutes"]
     audio = probe["audio_languages"]
     queries = [query.strip()] if query and query.strip() else _title_queries(row.title)
+    # Not played yet: the length the provider gave for the stream, and the
+    # film its own data points to, offered first (#309)
+    flag = db.query(MatchSuspect).filter(MatchSuspect.tmdb_id == tmdb_id,
+                                         MatchSuspect.media_type == "movie").first()
+    if not actual and flag is not None and flag.reason == "evidence" and flag.actual_minutes:
+        actual = flag.actual_minutes
+    suggested = flag.suggested_tmdb_id if flag is not None and not query else None
 
     seen, found, failures = {tmdb_id}, [], 0
+    if suggested and suggested != tmdb_id:
+        d, failed = _tmdb_call(tmdb, tmdb.get_movie_details, suggested)
+        failures += failed
+        if d:
+            seen.add(suggested)
+            found.append({"id": suggested, "title": d.get("title"), "poster_path": d.get("poster_path"),
+                          "overview": d.get("overview"), "original_language": d.get("original_language"),
+                          "release_date": f"{d['year']}-01-01" if d.get("year") else "",
+                          "popularity": 0})
     for q in queries:
         data, failed = _tmdb_call(tmdb, tmdb._request, "search/movie", {"query": q})
         failures += failed
@@ -508,6 +543,7 @@ def suggest_matches(db: Session, tmdb_id: int, query: Optional[str] = None) -> d
             # Only a clue when the stream has a single audio language: a
             # multi-track stream (original + dubs) says little about the film.
             "language_matches": bool(lang and len(audio) == 1 and audio[0] == lang),
+            "suggested": r["id"] == suggested,
             "_sim": tmdb._similarity(label, title), "_pop": r.get("popularity") or 0,
         })
 
@@ -519,7 +555,7 @@ def suggest_matches(db: Session, tmdb_id: int, query: Optional[str] = None) -> d
         # Length first (when known): same length, then how close; the audio
         # language only breaks a tie in length (a single audio track is often
         # a dub, #199); then how much of the label it shares, then fame.
-        return (0 if c["runtime_matches"] else 1, gap if actual else 0,
+        return (0 if c["suggested"] else 1, 0 if c["runtime_matches"] else 1, gap if actual else 0,
                 0 if c["language_matches"] else 1, -c["_sim"], -c["_pop"])
 
     candidates.sort(key=rank)
