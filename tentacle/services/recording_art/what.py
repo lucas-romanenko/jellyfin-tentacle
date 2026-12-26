@@ -396,7 +396,8 @@ _COMPETITION = ("league", "liga", "ligue", "lega", "serie a", "serie b", "bundes
                 "tournament", "tourney", "open", "grand slam", "grand prix", "playoff", "playoffs", "final",
                 "finals", "semifinal", "semi final", "quarterfinal", "quarter final", "world series", "bowl",
                 "olympic", "olympics", "games", "derby", "classico", "clasico", "masters", "invitational",
-                "match", "matchday", "round", "group stage")
+                "match", "matchday", "round", "group stage", "tour", "pga", "lpga", "liv golf", "atp", "wta",
+                "itf", "ufc", "pfl", "bellator", "fight night", "rally", "regatta", "marathon", "meet")
 _TWO_SIDES = re.compile(r"\S\s+(?:-|–|—|vs\.?|v\.?|versus|c\.|contre|contra|at|à)\s+\S|\S\s*@\s*\S", re.I)
 
 
