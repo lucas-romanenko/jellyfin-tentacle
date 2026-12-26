@@ -1608,3 +1608,139 @@ class NeverReplaces(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── A game's picture never gives away the score (#1148) ─────────────────────
+
+class ScoreSafe(unittest.TestCase):
+    """Games no card is drawn for: the guide says sport and the title names
+    two sides or a competition."""
+
+    def safe(self, title, category="Sports", genres=None, sub_title=""):
+        s = W.identify(title, sub_title, "", "", category, genres)
+        return W.could_show_score(s, title, sub_title, category, genres)
+
+    def test_two_sides_or_a_competition_in_a_sport(self):
+        for title in ("Ferencváros - Újpest", "Ferencvaros vs Ujpest", "Hapoel Holon at Bnei Herzliya",
+                      "Partizan@Zvezda", "EuroCup Basketball", "Coupe de France: 8e de finale",
+                      "Copa del Rey", "Live: Liga Portugal", "Australian Open: Men's Final",
+                      "AHL Hockey", "Live  Hungarian Cup 2026_10_23_20_00_00"):
+            with self.subTest(title=title):
+                self.assertTrue(self.safe(title))
+
+    def test_jellyfin_genres_say_sport_too(self):
+        self.assertTrue(self.safe("Ferencváros - Újpest", category="", genres=["Sports"]))
+        self.assertTrue(self.safe("Ferencváros - Újpest", category="Soccer"))
+
+    def test_a_sub_title_naming_the_sides(self):
+        self.assertTrue(self.safe("Live: Basketball", sub_title="Hapoel Holon vs Bnei Herzliya"))
+
+    def test_talk_shows_news_and_other_programmes_keep_their_frames(self):
+        for title, category in (("SportsCentre", "Sports"), ("Hockey Talk", "Sports"),
+                                ("Ferencváros - Újpest", "Talk"), ("Ferencváros - Újpest", ""),
+                                ("Jeopardy!", "Game show"), ("Fight Club", "Movie"),
+                                ("Ferencváros - Újpest", "Sports talk"), ("Cup Final Preview", "Sports"),
+                                ("Match of the Day", "Sports"), ("The Fan Show", "Sports")):
+            with self.subTest(title=title, category=category):
+                self.assertFalse(self.safe(title, category))
+
+    def test_games_with_cards_are_not_its_business(self):
+        s = W.identify("Canadiens at Blackhawks", category="Sports")
+        self.assertEqual("game", s.kind)
+        self.assertFalse(W.could_show_score(s, "Canadiens at Blackhawks", "", "Sports"))
+
+
+class ScoreSafePictures(Base):
+    GOOD = (_jpeg(), {"YAVG": 100, "YLOW": 20, "YHIGH": 200})
+
+    def guide(self, title, start, category="Sports"):
+        from models.database import EPGProgram
+        self.db.add(EPGProgram(channel_id=f"m4.{title}", title=title, start=start, stop=start + timedelta(hours=2),
+                               category=category))
+        self.db.commit()
+
+    def live(self, now, **kw):
+        return J.live_pass(self.db, self.jf, now=now, probe=lambda chunk, last: None, **kw)
+
+    def test_a_finished_game_gets_the_title_card_and_the_file_is_never_read(self):
+        start = NOW - timedelta(hours=3)
+        self.guide("Ferencváros - Újpest", start)
+        self.jf.add("r1", "Ferencváros - Újpest", start, minutes=120)
+        grab = mock.Mock(return_value=self.GOOD)
+        self.run_pass(grabber=grab)
+        row = self.row("r1")
+        self.assertEqual(("set", "title", J.NO_FRAME), (row.state, row.source, row.detail))
+        grab.assert_not_called()
+        self.assertEqual([], self.jf.reads)
+        self.assertEqual((800, 1200), _size(self.jf.image("r1", "Primary")))
+
+    def test_a_talk_show_on_a_sports_channel_keeps_its_frame(self):
+        start = NOW - timedelta(hours=3)
+        self.guide("Hockey Talk", start)
+        self.jf.add("r1", "Hockey Talk", start, minutes=60)
+        self.run_pass(grabber=lambda chunk: self.GOOD)
+        self.assertEqual("frame", self.row("r1").source)
+
+    def test_while_it_records_never_a_frame(self):
+        self.guide("Ferencváros - Újpest", NOW)
+        self.jf.start("r1", "Ferencváros - Újpest", NOW, NOW + timedelta(hours=2))
+        grab = mock.Mock(return_value=self.GOOD)
+        for minutes in (1, 6, 12, 30, 60):
+            self.live(NOW + timedelta(minutes=minutes), grabber=grab)
+        row = self.row("r1")
+        self.assertEqual(("set", "title", 1), (row.state, row.source, row.while_recording))
+        grab.assert_not_called()
+        # only the first picture's two timestamp reads, never a frame's
+        self.assertEqual([F.PTS_BYTES] * 2, [n for _i, _s, n in self.jf.file_reads])
+        self.assertEqual(2, len(self.jf.writes))
+        # finished: the title card again, still no frame
+        self.jf.finish("r1", 120, NOW + timedelta(hours=2), new_id="m1")
+        self.live(NOW + timedelta(hours=2, minutes=1), grabber=grab)
+        self.run_pass(now=NOW + timedelta(hours=3), grabber=grab)
+        self.assertEqual("title", self.row("m1").source)
+        grab.assert_not_called()
+
+    def test_a_frame_taken_before_the_guide_said_game_is_replaced(self):
+        self.jf.start("r1", "Ferencváros - Újpest", NOW, NOW + timedelta(hours=2))
+        self.live(NOW + timedelta(minutes=6), grabber=lambda chunk: self.GOOD)
+        self.assertEqual("frame", self.row("r1").source)
+        self.guide("Ferencváros - Újpest", NOW)
+        self.live(NOW + timedelta(minutes=21), grabber=lambda chunk: self.GOOD)
+        row = self.row("r1")
+        self.assertEqual(("title", J.NO_FRAME), (row.source, row.detail))
+        self.assertEqual((row.primary_tag, row.thumb_tag), (self.jf.tags("r1")["Primary"], self.jf.tags("r1")["Thumb"]))
+
+    def frame_before(self, iid="r1", title="Ferencváros - Újpest"):
+        """A finished recording whose frame Tentacle set before #1148."""
+        from models.database import RecordingArtwork
+        start = NOW - timedelta(days=1)
+        self.jf.add(iid, title, start, minutes=120)
+        self.jf.upload(iid, "Primary", _jpeg())
+        self.jf.upload(iid, "Thumb", _jpeg())
+        tags = self.jf.tags(iid)
+        self.db.add(RecordingArtwork(item_id=iid, kind="recording", name=title, state="set", source="frame",
+                                     primary_tag=tags["Primary"], thumb_tag=tags["Thumb"], primary_shape=J.POSTER,
+                                     attempts=0))
+        self.db.commit()
+        self.jf.writes.clear()
+        return start
+
+    def test_older_frames_of_games_become_title_cards(self):
+        self.guide("Ferencváros - Újpest", self.frame_before())
+        out = self.run_pass()
+        self.assertEqual(1, out["games"])
+        self.assertEqual(("set", "title"), (self.row("r1").state, self.row("r1").source))
+        self.assertEqual({("upload", "r1", "Primary"), ("upload", "r1", "Thumb")}, set(self.jf.writes))
+        self.jf.writes.clear()
+        self.run_pass()
+        self.assertEqual([], self.jf.writes)
+
+    def test_older_frames_of_other_programmes_and_chosen_pictures_stay(self):
+        self.guide("Hockey Talk", self.frame_before(title="Hockey Talk"))
+        self.guide("Ferencváros - Újpest", self.frame_before(iid="r2"))
+        self.jf.put("r2", "Primary", "person")       # a person chose its picture
+        out = self.run_pass()
+        self.assertEqual(0, out["games"])
+        self.assertEqual("frame", self.row("r1").source)
+        self.assertEqual("left", self.row("r2").state)
+        self.assertNotIn(("upload", "r2", "Primary"), self.jf.writes)

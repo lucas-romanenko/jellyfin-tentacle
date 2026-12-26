@@ -375,3 +375,52 @@ def _identify(title: str, sub_title: str = "", description: str = "", channel: s
             if M.has(head, league["name"]) and not M.excluded(listing, league):
                 return Subject("event", plain, league, why=f"{league['name']} in the title")
     return Subject("show", plain, year=year, film=_film(category, genres or []), why="the title")
+
+
+# ── Games no card is drawn for (#1148) ──────────────────────────────────────
+
+# a guide category or Jellyfin genre that says sport (folded words)
+_SPORT_GENRES = M._SPORT_WORDS | {
+    "sport", "sports", "sports event", "sporting event", "sports events", "live sports", "deportes", "deporte",
+    "esporte", "esportes", "sportif", "sportive", "rugby", "cricket", "tennis", "volleyball", "handball",
+    "american football", "ice hockey", "lacrosse", "curling", "boxing", "mma", "wrestling", "athletics",
+    "cycling", "darts", "snooker", "golf", "futsal", "water polo", "field hockey", "softball"}
+# a programme about the sport rather than one of its games
+_NOT_A_GAME = ("talk", "news", "magazine", "documentary", "analysis", "highlights", "review", "preview",
+               "pregame", "pre game", "postgame", "post game", "debate", "show", "tonight", "centre", "center",
+               "report", "update", "classic", "classics", "rewind", "replay", "match of the day")
+# words a competition's name has (the built-in leagues' names come from leagues.json)
+_COMPETITION = ("league", "liga", "ligue", "lega", "serie a", "serie b", "bundesliga", "eredivisie",
+                "primeira", "superliga", "super league", "premiership", "cup", "copa", "coupe", "coppa",
+                "pokal", "beker", "trophy", "eurocup", "euroleague", "euroliga", "championship", "championships",
+                "tournament", "tourney", "open", "grand slam", "grand prix", "playoff", "playoffs", "final",
+                "finals", "semifinal", "semi final", "quarterfinal", "quarter final", "world series", "bowl",
+                "olympic", "olympics", "games", "derby", "classico", "clasico", "masters", "invitational",
+                "match", "matchday", "round", "group stage")
+_TWO_SIDES = re.compile(r"\S\s+(?:-|–|—|vs\.?|v\.?|versus|c\.|contre|contra|at|à)\s+\S|\S\s*@\s*\S", re.I)
+
+
+def _sporty(category: str, genres: Optional[list]) -> bool:
+    words = [M.fold(g) for g in [category] + list(genres or []) if g]
+    if any(M.any_of(w, _NOT_A_GAME) for w in words):
+        return False
+    return any(w.strip() in _SPORT_GENRES or M.any_of(w, ("sport", "sports")) for w in words)
+
+
+def could_show_score(subject: Subject, title: str, sub_title: str = "", category: str = "",
+                     genres: Optional[list] = None) -> bool:
+    """A recording that is a game no card is drawn for (a league or teams
+    Tentacle doesn't know): the guide calls it sport and its title names
+    two sides ("A - B", "A vs B", "A at B", "A @ B") or a league or
+    tournament. A frame of it could show the score (#1148): it gets the
+    title card instead. Games and league events get their cards; talk
+    shows, news and the like about a sport keep their frames."""
+    if subject.kind != "show" or subject.film or not _sporty(category, genres):
+        return False
+    heads = [h for h in (clean_title(title)[0], M.strip_prefix(sub_title or "")) if h]
+    if any(M.any_of(M.fold(h), _NOT_A_GAME) for h in heads):
+        return False
+    if any(_TWO_SIDES.search(h) for h in heads):
+        return True
+    names = list(_COMPETITION) + list(M._OTHER_LEAGUES) + [lg["name"] for lg in LG.leagues()]
+    return any(M.any_of(M.fold(h), names) for h in heads)
