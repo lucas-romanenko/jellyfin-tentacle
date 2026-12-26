@@ -511,8 +511,14 @@ read that row.
   nothing removes nothing),
   films without their own `.strm` (opted out, missing), and with the film
   (`delete_movie_files`, dead-stream remove, Fix it). Only names it would
-  write are touched. Series get none: Jellyfin 10.11 lists an episode's
-  versions as separate episodes.
+  write are touched; blocked streams are skipped and fixed ones count as
+  the film they were fixed to; a version playing another provider (a
+  takeover) is never kept. Series get none: Jellyfin 10.11 lists an
+  episode's versions as separate episodes. Known limits: the household's
+  own languages are read from the chosen categories' names (one with no
+  language in its name counts for nothing), and a person deleted or moved
+  to the kids' starting point changes the versions at the next sync, not
+  at once.
 - `.strm` files are written with `_write_strm()`: a hidden temp file in the
   same folder, then a rename, so a write cut short leaves the old file
   whole. An existing `.strm` that is empty or blank is rewritten like a

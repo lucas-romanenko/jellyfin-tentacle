@@ -1220,6 +1220,12 @@ def _take_over_files(db: Session, media_type: str, tmdb_id: int, client, item: d
     pass like any title's (#154)."""
     if media_type == "movie":
         _repair_movie_strm(client, item, tmdb_id, provider, db)
+        # The other provider's language versions (#957) go with it; this
+        # provider's pass writes its own.
+        row = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+        if row is not None and row.strm_path:
+            from services.dub_versions import remove_versions
+            remove_versions(row.strm_path)
     else:
         _backfill_series_episodes(client, item, tmdb_id, provider, db, slots)
     logger.info(f"[Sync] tmdb:{tmdb_id} now plays from {provider.name} (higher priority)")

@@ -243,6 +243,23 @@ class Versions(Base):
         stream_health.remove_dead_stream(self.db, e.id)
         self.assertFalse((strm.parent / "Heat (1995) - French.strm").exists())
 
+    def test_a_blocked_stream_never_comes_back_as_a_version(self):
+        from models.database import BlockedStream
+        self.db.add(BlockedStream(provider_id=self.p.id, media_type="movie", stream_key="499"))
+        self.db.commit()
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        fr = Path(self.heat.strm_path).with_name("Heat (1995) - French.strm").read_text()
+        self.assertEqual(fr, "http://panel.test/movie/u/p/500.mkv")
+
+    def test_another_providers_version_goes(self):
+        self.pick(self.gran, "fre")
+        old = Path(self.heat.strm_path).with_name("Heat (1995) - German.strm")
+        old.write_text("http://other.test/movie/x/y/77.mp4")
+        self.pick(self.me, "ger")
+        self.run_sync(fail={"20"})                 # even on an incomplete read
+        self.assertFalse(old.exists())
+
     def test_someone_elses_file_is_never_touched(self):
         self.pick(self.gran, "fre")
         other = Path(self.heat.strm_path).with_name("Heat (1995) - Directors Cut.strm")

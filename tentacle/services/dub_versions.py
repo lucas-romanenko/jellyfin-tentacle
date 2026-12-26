@@ -161,6 +161,21 @@ def remove_versions(strm, keep: Iterable[str] = ()) -> int:
     return n
 
 
+def _remove_every_version(strm) -> tuple:
+    """(removed, True when the folder was read and every one went)."""
+    if not strm:
+        return 0, True
+    strm = Path(strm)
+    try:
+        if strm.parent.exists():
+            list(strm.parent.iterdir())
+    except OSError:
+        return 0, False
+    files = version_files(strm)
+    n = remove_versions(strm)
+    return n, n == len(files)
+
+
 def wanted_languages(db) -> set:
     """Every language someone in the household wants films in (codes)."""
     from models.database import TentacleUser
@@ -210,6 +225,21 @@ def _stream_number(strm: Path) -> Optional[int]:
 WRITTEN_SETTING = "dub_versions_written_{}"   # per provider id
 
 
+def _plays_provider(f: Path, provider) -> bool:
+    """Does this version's link play a stream of `provider`? Unknown: yes."""
+    from services.sync import _stream_origin, _account_of
+    try:
+        origin = _stream_origin(f.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        return True
+    if origin is None:
+        return True
+    if origin[0] == "pid":
+        return origin[1] == provider.id
+    acct = _account_of(provider)
+    return acct is None or (origin[1], origin[2]) == acct
+
+
 def sync_versions(db, provider, client, cancel_check=None, progress_callback=None,
                   progress_stats: dict = None) -> dict:
     """Write and prune the language versions of this provider's films.
@@ -231,9 +261,13 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
     if not codes:
         if (get_setting(db, flag, "") or "") != "1":
             return stats
+        clean = True
         for row in rows:
-            stats["removed"] += remove_versions(row.strm_path)
-        set_setting(db, flag, "")
+            n, ok = _remove_every_version(row.strm_path)
+            stats["removed"] += n
+            clean = clean and ok
+        if clean:
+            set_setting(db, flag, "")
         if stats["removed"]:
             logger.info(f"[Versions] {provider.name}: {stats['removed']} language version(s) removed "
                         f"(nobody picks another language)")
@@ -243,6 +277,11 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         ProviderCategory.provider_id == provider.id, ProviderCategory.type == "movie").all()
         if category_language(c.category_name) in codes]
     ours = {row.tmdb_id: row for row in rows if main_of(row)}
+    # A stream the admin blocked never comes back as a version; one they
+    # fixed is the film they said, not the one the provider claims.
+    from services.wrong_match import blocked_keys, override_keys
+    blocked = blocked_keys(db, provider.id, "movie")
+    overrides = override_keys(db, provider.id, "movie")
     found = {}   # tmdb_id -> code -> [stream]
     complete = True
     for cat in cats:
@@ -272,7 +311,10 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         stats["categories"] += 1
         code = category_language(cat.category_name)
         for s in streams:
-            tid = _provider_tmdb_hint(s)
+            key = str(s["stream_id"])
+            if key in blocked:
+                continue
+            tid = overrides.get(key) or _provider_tmdb_hint(s)
             if tid in ours:
                 found.setdefault(tid, {}).setdefault(code, []).append(s)
 
@@ -307,7 +349,10 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
                 logger.warning(f"[Versions] Could not write {path.name}: {e}")
                 if code in have:
                     written.add(code)
-        keep = written if complete else written | (set(have) & codes)
+        # A version left by another provider (the film was taken over) is
+        # never kept unless this pass wrote it.
+        theirs = {c for c, f in have.items() if not _plays_provider(f, provider)}
+        keep = written if complete else written | ((set(have) & codes) - theirs)
         stats["removed"] += remove_versions(main, keep)
     logger.info(f"[Versions] {provider.name}: {len(cats)} other-language categories "
                 f"({stats['unread']} unread), {stats['written']} version(s) written, "
