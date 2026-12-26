@@ -483,6 +483,7 @@ class Job:
         self.finished = 0.0
         self.last_read = time.monotonic()
         self.readers = 0
+        self.waiting = False       # every provider connection is in use (_when_free)
         self.proc = None
         self.task = None
         self.stalled = False       # killed for getting nowhere (started again)
@@ -670,10 +671,44 @@ async def _run(job: Job, caps: frozenset, url: str, token: str, label: str):
             _tell(job)
 
 
+async def _when_free(job: Job, attempt):
+    """Runs `attempt` (looking inside the title, or ffmpeg); when it fails
+    because every provider connection is in use, waits for one and runs it
+    again: someone watches or records, or another copy is being made (most
+    accounts carry one download at a time, so a show's episodes wait for each
+    other). Given up after WAIT_FREE_S of others watching, as the relay gives
+    up a download held back half way; the time other copies take doesn't
+    count. A title that fails for another reason fails at once. ffmpeg refused
+    in the middle (another copy took the connection between two of its reads)
+    ends short without an error: that is waiting too, not one of its tries."""
+    from routers import vod
+    began, said = time.monotonic(), False
+    while True:
+        t0, error, job.waiting = time.monotonic(), None, False
+        try:
+            got = await attempt()
+        except FamilyError as e:
+            got, error = None, e
+        if not (error or job.error or job.short) or not vod.download_refused_since(t0) or time.monotonic() - began > WAIT_FREE_S:
+            if error:
+                raise error
+            return got
+        if not said:
+            logger.info(f"[Offline] {job.item_id} waits: every connection to the provider is in use")
+        said = job.waiting = True
+        job.error, job.finished, job.short, job.fraction, job.reached = "", 0.0, False, 0.0, 0.0
+        until = time.monotonic() + WAIT_FREE_TRY_S
+        await asyncio.sleep(WAIT_FREE_LOOK_S)
+        while not vod.download_has_room() and time.monotonic() < until:
+            if vod.downloading():
+                began = time.monotonic()
+            await asyncio.sleep(WAIT_FREE_LOOK_S)
+
+
 async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
     async with _semaphore():
         try:
-            info = await probe(url, token, job.item_id)
+            info = await _when_free(job, lambda: probe(url, token, job.item_id))
             p = plan(info, caps, job.phone)
         except FamilyError as e:
             job.error, job.finished = e.message, time.time()
@@ -719,6 +754,12 @@ _BROKE_OFF = (b"ends prematurely", b"ended prematurely", b"partial file")
 CLIP_S = 300            # a provider's "not available" clip is shorter than this, and than CLIP_PART of the title
 CLIP_PART = 0.25
 CLIP_ALWAYS_S = 60      # or than this, whatever the title's length: Jellyfin may have measured the clip
+# A making that finds every provider connection in use waits this long for one
+# (as long as the relay holds a download that is under way), looks at the
+# books this often, and asks anyway this often.
+WAIT_FREE_S = 4 * 3600
+WAIT_FREE_LOOK_S = 2
+WAIT_FREE_TRY_S = 300
 
 
 def _someone_watching() -> bool:
@@ -745,7 +786,7 @@ async def _ffmpeg_until_made(job: Job, p: dict, url: str, token: str, label: str
     does (_ends_short)."""
     for attempt in range(STALL_RESTARTS + 1):
         job.stalled = job.short = False
-        await _ffmpeg(job, p, url, token, label, enc)
+        await _when_free(job, lambda: _ffmpeg(job, p, url, token, label, enc))
         if not (job.stalled or job.short):
             return
         what = "got stuck" if job.stalled else "ended before the title does"

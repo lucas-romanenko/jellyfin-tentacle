@@ -1438,6 +1438,31 @@ def _reclaim_idle_playback(provider_id) -> bool:
 
 # The downloads running now (for the live streams list and the tests).
 _downloads: "list[_Download]" = []
+# The last download refused because every connection was in use: when
+# (monotonic), and what it asked the broker for (_download's slot_args).
+_download_refused: dict = {"at": float("-inf"), "args": None}
+
+
+def _note_download_refused(slot_args: tuple) -> None:
+    _download_refused.update(at=time.monotonic(), args=slot_args)
+
+
+def download_refused_since(t: float) -> bool:
+    """Whether a download was refused for want of a free connection at or
+    after `t` (time.monotonic()). For Save offline: its ffmpeg reads a title
+    through Jellyfin and only sees "5XX", which is also what a title that is
+    broken for good answers."""
+    return _download_refused["at"] >= t
+
+
+def download_has_room() -> bool:
+    """Whether the download refused last would get a connection now."""
+    return _download_refused["args"] is None or _room_for_download(*_download_refused["args"])
+
+
+def downloading() -> bool:
+    """A download has a connection now (one more copy comes in)."""
+    return any(d.kind == "download" and d.lease is not None for d in list(_downloads))
 
 
 def _room_for_download(limit: int, pid, provider_limit: int, _protect: bool, account_max, account) -> bool:
@@ -1649,6 +1674,7 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             shared = None
     if got is None and shared is None:
         logger.info(f"[VOD] {owner}: download not started — every connection is in use for watching or recording")
+        _note_download_refused(slot_args)
         raise HTTPException(503, "Every connection to the provider is in use for watching right now. "
                                  "The download can start when one is free.")
     range_header = request.headers.get("range")
@@ -1692,6 +1718,8 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
     try:
         resp = await _open_with_retry(client, "GET", url, headers, guard, owner, stopped=lambda: dl.lost)
     except BaseException:
+        if dl.lost:
+            _note_download_refused(slot_args)       # someone wanted to watch while it was opening
         livetv._stream_slots.release_lease(dl.lease)
         raise
     dl.resp = resp
