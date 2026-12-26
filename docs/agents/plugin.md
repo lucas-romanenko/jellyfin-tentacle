@@ -201,6 +201,14 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   redrawn only when their cards changed (scroll kept). No socket: every 10 s.
   Measured (Jellyfin 10.11.8, a real install): first row 0.2-0.3 s after the tab opens, 0.9 s
   on a full reload; a star changed in Tentacle shows in 1.3 s in two tabs.
+  **See all (#1123):** a row of more than 20 (`SEE_ALL_OVER`) gets a link to
+  `#/home?tab=1&fav=<row key>`; `favRoute()` reads it and `showView()` hides
+  the rows (kept in the DOM, scroll saved) for a grid drawn from the same
+  list (`pageEntries`: search folded for case and accents, sorts per row from
+  `sortsFor`, a seeded shuffle so live updates don't reshuffle). "Not watched
+  yet" is one ids-only read (`Filters=IsFavorite,IsUnplayed`,
+  `EnableImages=false`), read again 300 ms after a UserDataChanged with
+  `Played` while it's ticked. Nothing is stored; no setting.
 - **Libraries list**: a fixed element on `<body>` (the pill's
   backdrop-filter breaks `position: fixed` inside it), so it must be given a
   top/left on every width, phones included, or it opens far below the

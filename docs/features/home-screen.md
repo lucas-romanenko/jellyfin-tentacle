@@ -78,6 +78,7 @@ Jellyfin's **Favorites** tab (the heart in the top bar) shows your favourites in
 - **YouTube** holds the videos and YouTube live channels you favourited (only the YouTube channels you follow).
 - Kids see only what their profile allows, like everywhere else in Jellyfin.
 - Favourite or unfavourite something anywhere (Tentacle's My Channels, the guide's star, a details page, another device) and the open Favorites page shows it within a second or two, no reload. On a computer, the heart on a card (when you point at it) takes it off the list.
+- A row with more than 20 titles has **See all** beside its name (for example "See all 112"). It opens the whole row as a page: every title in a grid with the number of them, a search box over just these favourites, a sort (A to Z, newest first, best rated, shortest first for films, Surprise me; channels: by number or A to Z) and **Not watched yet**. Back takes you to the rows where you were. Nothing to set up: the sort and search are only for that visit.
 
 ## How It Works Internally
 
