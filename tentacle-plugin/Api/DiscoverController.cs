@@ -1586,6 +1586,118 @@ public class TentacleDiscoverController : ControllerBase
             ? PassWebStream($"/api/live/preview/{id:N}/stream.mp4", true)
             : NotFoundStream();
 
+    /// <summary>
+    /// Catch-up (Tentacle /api/live/catchup, #867): which of the caller's channels can
+    /// replay what they aired, what such a channel aired, and a replay of one programme
+    /// (or the one on now from its beginning). Tentacle checks the caller's token and
+    /// answers for their own lineup only.
+    /// </summary>
+    [HttpGet("CatchUp/Channels")]
+    [Authorize]
+    public Task<ActionResult> GetCatchUpChannels() => ForwardCatchUp(HttpMethod.Get, "/api/live/catchup/channels");
+
+    /// <param name="itemId">The Jellyfin channel item id.</param>
+    [HttpGet("CatchUp/Programmes")]
+    [Authorize]
+    public Task<ActionResult> GetCatchUpProgrammes([FromQuery] string itemId) =>
+        Guid.TryParse(itemId, out var id)
+            ? ForwardCatchUp(HttpMethod.Get, $"/api/live/catchup/programmes?item_id={id:N}")
+            : Task.FromResult<ActionResult>(NotFound());
+
+    [HttpPost("CatchUp")]
+    [Authorize]
+    public Task<ActionResult> OpenCatchUp() => ForwardCatchUp(HttpMethod.Post, "/api/live/catchup");
+
+    private async Task<ActionResult> ForwardCatchUp(HttpMethod method, string path)
+    {
+        var baseUrl = GetTentacleUrl();
+        if (string.IsNullOrEmpty(baseUrl))
+        {
+            return StatusCode(503, new { detail = "Tentacle is not set up" });
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(method, AppendUserId($"{baseUrl}{path}"));
+            if (method == HttpMethod.Post)
+            {
+                using var reader = new StreamReader(Request.Body);
+                var json = await reader.ReadToEndAsync();
+                request.Content = new StringContent(string.IsNullOrWhiteSpace(json) ? "{}" : json,
+                    System.Text.Encoding.UTF8, "application/json");
+            }
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var response = await AddClient.SendAsync(request, cts.Token);
+            var body = await response.Content.ReadAsStringAsync();
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)response.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("[Tentacle Discover] Catch-up: {Error}", ex.Message);
+            return StatusCode(502, new { detail = "Tentacle didn't answer" });
+        }
+    }
+
+    /// <summary>
+    /// A catch-up replay as MPEG-TS for a player (the TV app), read from
+    /// <paramref name="at"/> (UTC epoch seconds, floored to the minute; 0 = the
+    /// programme's start). Anonymous like the multi-view picture: the replay id is the
+    /// secret, and only Tentacle's replay path can be reached.
+    /// </summary>
+    [HttpGet("CatchUp/{replayId}/Stream")]
+    public async Task CatchUpStream([FromRoute] string replayId, [FromQuery] long at = 0)
+    {
+        var baseUrl = GetTentacleUrl();
+        if (string.IsNullOrEmpty(baseUrl) || !MultiViewId.IsMatch(replayId))
+        {
+            Response.StatusCode = 404;
+            return;
+        }
+
+        var aborted = HttpContext.RequestAborted;
+        try
+        {
+            using var response = await StreamClient.GetAsync(
+                $"{baseUrl}/api/live/catchup/{replayId}/stream.ts?at={Math.Max(0, at)}",
+                HttpCompletionOption.ResponseHeadersRead, aborted);
+            Response.StatusCode = (int)response.StatusCode;
+            Response.Headers["Cache-Control"] = "no-cache, no-store";
+            if (!response.IsSuccessStatusCode)
+            {
+                Response.ContentType = "application/json";
+                await Response.WriteAsync(await response.Content.ReadAsStringAsync(aborted), aborted);
+                return;
+            }
+
+            Response.ContentType = "video/mp2t";
+            await using var upstream = await response.Content.ReadAsStreamAsync(aborted);
+            await upstream.CopyToAsync(Response.Body, 188 * 512, aborted);
+        }
+        catch (OperationCanceledException)
+        {
+            // The player went away.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("[Tentacle Discover] Replay ended: {Error}", ex.Message);
+            if (!Response.HasStarted)
+            {
+                Response.StatusCode = 502;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The same replay for a web browser (fragmented MP4). Anonymous: the replay id is
+    /// the secret.
+    /// </summary>
+    [HttpGet("CatchUp/{replayId}/Web")]
+    public Task CatchUpWeb([FromRoute] string replayId, [FromQuery] long at = 0) =>
+        MultiViewId.IsMatch(replayId)
+            ? PassWebStream($"/api/live/catchup/{replayId}/web.mp4?at={Math.Max(0, at)}", false)
+            : NotFoundStream();
+
     private Task NotFoundStream()
     {
         Response.StatusCode = 404;
