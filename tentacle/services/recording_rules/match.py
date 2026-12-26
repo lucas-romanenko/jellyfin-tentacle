@@ -333,6 +333,53 @@ def match_keywords(listing: Listing, terms: list, excludes: list, match_all: boo
     return KeywordHit(True, why=" + ".join(f"“{t}”" for t in found))
 
 
+# A title that reads as a game (#917): "<competition>: <home> - <away>",
+# "<away> at <home>", "<team> vs <team>". The competition is left out (a
+# channel calls it "EuroCup" live and "European Cup" in the replays). After
+# a competition, any of these; without one, only "vs" and "@" ("SportsCentre
+# - Morning Edition" and "Hockey Night at the Rink" aren't games).
+_GAME_SEP = re.compile(r"\s+(-|–|—|vs\.?|v\.?|versus|@|at)\s+", re.I)
+_BARE_SEP = ("vs", "vs.", "v", "v.", "versus", "@")
+_TEAM_WORDS = 5             # a longer side is a sentence, not a team
+
+
+def game_key(title: Optional[str]) -> Optional[tuple]:
+    """("home", home, away) for a game whose order says who is at home,
+    ("vs", frozenset) for one that doesn't, None for a title that isn't a
+    game. Teams folded (accents, case, punctuation)."""
+    t = strip_prefix(title)
+    cut = max(t.rfind(":"), t.rfind("|"))
+    rest = t[cut + 1:] if cut >= 0 else t
+    seps = list(_GAME_SEP.finditer(rest))
+    if len(seps) != 1:
+        return None
+    sep = seps[0].group(1).lower()
+    if cut < 0 and sep not in _BARE_SEP:
+        return None
+    a, b = fold(rest[:seps[0].start()]).strip(), fold(rest[seps[0].end():]).strip()
+    if not a or not b or a == b or len(a.split()) > _TEAM_WORDS or len(b.split()) > _TEAM_WORDS:
+        return None
+    if sep.startswith("v"):
+        return ("vs", frozenset((a, b)))
+    return ("home", b, a) if sep in ("@", "at") else ("home", a, b)
+
+
+def _teams(key: tuple) -> frozenset:
+    return key[1] if key[0] == "vs" else frozenset(key[1:])
+
+
+def same_game(a: Optional[tuple], b: Optional[tuple]) -> bool:
+    """The same two teams, and the same one at home when both say."""
+    if not a or not b or _teams(a) != _teams(b):
+        return False
+    return not (a[0] == "home" and b[0] == "home" and a[1] != b[1])
+
+
+# A series meets every other night: never a replay by its teams alone.
+SERIES_WORDS = ("playoff", "playoffs", "play in", "final", "finals", "semifinal", "semifinals", "semi final",
+                "semi finals", "quarterfinal", "quarterfinals", "quarter final", "quarter finals", "series")
+
+
 def identity(title: Optional[str], description: Optional[str]) -> str:
     """The same programme on another channel or at another time (a replay):
     the title without "Live:", and the description."""

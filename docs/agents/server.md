@@ -1931,9 +1931,17 @@ schedule or score service: games are found in the guide Tentacle serves.
   channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
   "Ended", `recorded: false`; null for rows not ended). A kept "Not
   recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
-  rows. Not caught: a guide that never writes `Live:`, no description, a
-  renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
-  needs the title parsed as a game).
+  rows. Not caught by it: a guide that never writes `Live:`, no description.
+  Keyword matchup (`plan._keyword_matchup`, Skip replays on, #917): a title
+  that reads as a game (`match.game_key`: after a competition `:`/`|`,
+  `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;
+  one separator, sides of 5 words at most; the competition ignored, so
+  "EuroCup: A - B" = "European Cup: A - B") with the same two teams as an
+  earlier event of the plan (it becomes that event's replay: the second
+  chance in `fit`) or a recording that surely recorded (to reruns), 90 min
+  to 4 days before. Not a `Live` listing, `match.SERIES_WORDS` (playoffs,
+  finals, series), the return game (`same_game`: the other team at home),
+  a listing booked already (45 min).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

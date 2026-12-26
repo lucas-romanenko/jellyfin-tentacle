@@ -371,6 +371,8 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
     if rule.kind == "keywords" and rule.skip_replays and recorded:
         events = _replays_of_recorded(events, recorded, reruns)
+    if rule.kind == "keywords" and rule.skip_replays:
+        events = _keyword_matchup(events, recorded, reruns)
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
 
 
@@ -406,6 +408,58 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
             why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
             reruns.extend(NearMiss(o.airing, why) for o in ev.options)
             out.add(id(ev))
+    return [e for e in events if id(e) not in out]
+
+
+def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
+    """A keyword rule's games once a renamed replay is found (#917): a title
+    that reads as a game (M.game_key) with the same two teams as one the
+    rule recorded, or as an earlier event of this plan, TEAM_WINDOW to
+    MATCHUP_WINDOW before it. A later event of this plan becomes that
+    event's replay (its second chance when the first gets no connection);
+    one of a past recording goes to `reruns`. Not a "Live" listing, a
+    series (SERIES_WORDS in the title: the playoffs meet every other
+    night), the return game (the other team at home), a listing the rule
+    booked already, or after a first showing that didn't record (ok=False:
+    its replay is the second chance)."""
+    def key_of(listings) -> Optional[tuple]:
+        return next((k for k in (M.game_key(a.title) for a in listings) if k), None)
+
+    walk = []           # (start, key, Recorded or None, event or None)
+    for r in recorded:
+        k = M.game_key(r.title)
+        if k:
+            walk.append((r.start, k, r, None))
+    for ev in events:
+        if ev.state != "replay":
+            k = key_of([o.airing for o in ev.options])
+            if k:
+                walk.append((ev.best.airing.start, k, None, ev))
+    walk.sort(key=lambda w: (w[0], w[3] is not None))
+    games, out = [], set()      # games: (start, key, Recorded or None, event or None)
+    for start, k, r, ev in walk:
+        if ev is None:
+            if r.ok:
+                games.append((start, k, r, None))
+            continue
+        listings = [o.airing for o in ev.options]
+        series = any(M.any_of(M.fold(f"{a.title} {a.sub_title or ''}"), M.SERIES_WORDS) for a in listings)
+        booked = any(M.same_game(k, M.game_key(x.title)) and abs(x.start - start) <= GAME_WINDOW
+                     for x in recorded)
+        before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)]
+        if before and not series and not booked and not any(M.is_live_title(a.title) for a in listings):
+            g_start, _, g_rec, g_ev = before[-1]
+            if g_ev is not None:
+                a = g_ev.best.airing
+                ev.replay_of, ev.state = g_ev.best, "replay"
+                ev.reason = f"a replay of “{M.strip_prefix(a.title)}”, {a.start:%H:%M} UTC on {a.channel}"
+            else:
+                why = (f"a replay of “{M.strip_prefix(g_rec.title)}”, recorded "
+                       f"{g_start:%a} {g_start.day} {g_start:%b %H:%M} UTC")
+                reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+                out.add(id(ev))
+            continue
+        games.append((start, k, None, ev))
     return [e for e in events if id(e) not in out]
 
 
