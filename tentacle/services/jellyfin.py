@@ -1525,6 +1525,25 @@ class JellyfinService:
             logger.debug(f"Metadata refresh failed for {item_id}: {e}")
             return False
 
+    def wait_for_episode_files(self, series_id: str, files: set, max_wait: int = 30, poll_interval: int = 2) -> bool:
+        """Wait until Jellyfin has these files as episodes of the series, after a
+        refresh of it. files: {(season, file name)}. True when it has them all."""
+        import time
+        left, elapsed = {(s, f.casefold()) for s, f in files}, 0
+        while True:
+            for season in {s for s, _ in left}:
+                try:
+                    data = self._get(f"/Shows/{series_id}/Episodes", params={
+                        "season": season, "Fields": "Path", "EnableImages": "false", "EnableUserData": "false"})
+                except requests.RequestException:
+                    data = None
+                left -= {(season, re.split(r"[\\/]", e.get("Path") or "")[-1].casefold())
+                         for e in (data or {}).get("Items") or []}
+            if not left or elapsed >= max_wait:
+                return not left
+            time.sleep(poll_interval)
+            elapsed += poll_interval
+
     def wait_for_images(self, item_id: str, max_wait: int = 30, poll_interval: int = 3) -> bool:
         """Wait for Jellyfin to fetch poster/backdrop images after a metadata refresh.
 

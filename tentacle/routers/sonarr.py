@@ -272,7 +272,8 @@ def sonarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
 
     # Download / SeriesAdd / EpisodeFileDelete — scan and tag, coalesced (#182)
     _queue_webhook_event(tmdb_id, title, event_type, episodes,
-                         is_upgrade=event_type == "Download" and payload.get("isUpgrade") is True)
+                         is_upgrade=event_type == "Download" and payload.get("isUpgrade") is True,
+                         files=_imported_files(payload, episodes) if event_type == "Download" else None)
     return {"status": "processing", "event": event_type, "tmdb_id": tmdb_id}
 
 
@@ -310,7 +311,7 @@ def get_quality_profiles(db: Session = Depends(get_db)):
     return [{"id": p["id"], "name": p["name"]} for p in profiles]
 
 
-def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_count=1, notify=True):
+def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_count=1, notify=True, files=None):
     """What one series' webhook event does once the Sonarr scan has run:
     download bookkeeping, list tags, the Jellyfin tag push, playlists and the
     ready-to-watch notification (not for quality upgrades only: notify=False,
@@ -435,6 +436,13 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
 
                 if jf.refresh_item_metadata(jf_item["Id"]):
                     logger.info(f"[Sonarr webhook] Triggered metadata refresh for '{title}'")
+                    # A show Jellyfin has had for months is found at once, its new
+                    # episode is read by this refresh: a playlist written before that
+                    # stays without it, and "ready to watch" would come too early.
+                    if files and not jf.wait_for_episode_files(jf_item["Id"], files):
+                        logger.info(f"[Sonarr webhook] New episode of '{title}' not in Jellyfin after 30s: "
+                                    f"looked for again later")
+                        late = event_type == "Download"
                     if jf.wait_for_images(jf_item["Id"], max_wait=30, poll_interval=3):
                         logger.info(f"[Sonarr webhook] Images ready for '{title}'")
                         refreshed = jf.get_item_by_id(jf_item["Id"])
@@ -546,7 +554,22 @@ _webhook_pending: dict = {}      # series key -> {"tmdb_id", "title", "event_typ
 _webhook_state: dict = {"worker": None, "first": 0.0, "last": 0.0}
 
 
-def _queue_webhook_event(tmdb_id, title, event_type, episodes, is_upgrade=False) -> None:
+def _imported_files(payload: dict, episodes: list) -> set:
+    """{(season, file name)} of what Sonarr imported: one file, or since Sonarr 4
+    the files of a whole download."""
+    one, many = payload.get("episodeFile"), payload.get("episodeFiles")
+    seasons = {e.get("seasonNumber") for e in episodes}
+    out = set()
+    for f in [one, *(many if isinstance(many, list) else [])]:
+        path = str((f.get("relativePath") or f.get("path") or "") if isinstance(f, dict) else "")
+        name = path.replace("\\", "/").rsplit("/", 1)[-1]
+        season = f.get("seasonNumber", next(iter(seasons)) if len(seasons) == 1 else None) if name else None
+        if isinstance(season, int):
+            out.add((season, name))
+    return out
+
+
+def _queue_webhook_event(tmdb_id, title, event_type, episodes, is_upgrade=False, files=None) -> None:
     import time
     from services import download_readiness
     key = tmdb_id or f"title:{title}"
@@ -570,6 +593,7 @@ def _queue_webhook_event(tmdb_id, title, event_type, episodes, is_upgrade=False)
         if entry is None:
             _webhook_pending[key] = {"tmdb_id": tmdb_id, "title": title, "event_type": event_type,
                                      "episodes": list(episodes or []) if new_download else [],
+                                     "files": set(files or ()) if new_download else set(),
                                      "notify": new_download, "readiness": [pub] if pub else []}
         else:
             if pub:
@@ -583,6 +607,7 @@ def _queue_webhook_event(tmdb_id, title, event_type, episodes, is_upgrade=False)
                 entry["event_type"] = event_type
             if new_download:
                 entry["episodes"].extend(episodes or [])
+                entry["files"] |= set(files or ())
                 entry["notify"] = True
         _webhook_state["last"] = now
         if _webhook_state["worker"] is None:
@@ -615,7 +640,7 @@ def _follow_up(db, entry) -> bool:
     eps = entry["episodes"]
     return bool(_after_scan(db, entry["tmdb_id"], entry["title"], entry["event_type"],
                             eps[0] if eps else None, episode_count=max(1, len(eps)),
-                            notify=entry["notify"]))
+                            notify=entry["notify"], **({"files": entry["files"]} if entry.get("files") else {})))
 
 
 def _end_readiness(entry, ready) -> None:
