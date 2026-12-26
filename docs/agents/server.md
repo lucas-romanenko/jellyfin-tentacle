@@ -2029,7 +2029,11 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   league card (`cards.py`); show/film → TMDB backdrop through
   `TMDBService` at `tmdb_match_threshold`, `strict=True` (TMDB down = next
   source); the EPG programme's `icon_url` when about 16:9 (`is_safe_url`, no
-  redirects, 8 MB cap); a frame (`frames.py`); a title card. Posters: the
+  redirects, 8 MB cap); a frame (`frames.py`), never for a game without a
+  card (`what.could_show_score`: sport category or genre + two sides or a
+  competition word in the title; #1148: `no_frame` → title card, in
+  `refresh_frame` too, and `upgrade_games` swaps older frames, a few per
+  pass); a title card. Posters: the
   cards have poster layouts (`matchup_poster`, `league_poster`,
   `title_poster`), TMDB's `poster_path` (w780, `to_2x3`); a picture with no
   poster (guide, frame, TMDB without one) goes on a poster with the title
