@@ -388,8 +388,10 @@ class ThePlugin(unittest.TestCase):
         self.assertIn('[Authorize(Policy = "RequiresElevation")]', src)
         retime = src[src.index("public async Task<ActionResult> Retime"):src.index("public async Task<ActionResult> Premiere")]
         self.assertLess(retime.index("GetActiveRecordingInfo"), retime.index("RecordingRetime.Run"))
-        self.assertIn("GetRecordingFolders()", src)              # only files in the recording folders
-        self.assertIn('EndsWith(".ts"', src)
+        self.assertIn("RecordingFiles.IsRecording(item, _recordingsManager)", src)
+        files = _src("Services/RecordingFiles.cs")               # shared with the segment provider (#875)
+        self.assertIn("GetRecordingFolders()", files)            # only files in the recording folders
+        self.assertIn('EndsWith(".ts"', files)
 
     def test_the_refresh_keeps_metadata_pictures_and_the_date_it_was_made(self):
         src = _src("Api/RecordingRetimeController.cs")
