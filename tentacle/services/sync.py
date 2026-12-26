@@ -2436,6 +2436,7 @@ def sync_provider(
         client.job_pause = pause if pause is not None else JobPause(db, "the provider sync", cancel_check)
         client.job_pause.cancel_check = cancel_check
         client.job_pause.run_id = run.id    # protected waits are booked to this run (routers.sync)
+        client.job_pause.provider = provider    # protection holds it only for a recording on its account (#923)
         client.vod_links = vod_links_for(db, provider)
         _note_other_providers(client, provider, db)
         client.repoint_all = provider_relink.m3u_pending(db, provider)

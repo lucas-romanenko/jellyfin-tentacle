@@ -670,7 +670,8 @@ async def _playback_for(db, title: str, owner: str, client: str = "") -> _Playba
     try:
         lease = await livetv._stream_slots.acquire_lease(limit, livetv._SLOT_WAIT_SECONDS, "vod", owner,
                                                          provider_id=provider.id if provider else None,
-                                                         provider_limit=provider_limit)
+                                                         provider_limit=provider_limit,
+                                                         account=livetv._account_key(provider))
     except livetv.RecordingProtected:
         raise HTTPException(503, livetv.PROTECTED_REFUSAL_DETAIL)
     if lease is None:
@@ -937,7 +938,14 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
                                                   "content-type": pb.content_type or "video/mp4"})
     slots = livetv._stream_slots
     slots.set_protect(livetv._protect_recordings(db))
-    if slots.protect and slots.recording_active():
+    if slots.protect:
+        try:
+            head_pid = int(owner.split(":")[2])      # vod:<kind>:<provider id>:<stream id>
+        except (IndexError, ValueError):
+            head_pid = None
+        head_provider = db.get(livetv.Provider, head_pid) if head_pid is not None else None
+        head_account = livetv._account_key(head_provider)
+    if slots.protect and slots.recording_active(head_pid, head_account):
         try:
             slots._refuse_protected("vod", f"{owner} (HEAD)")
         except livetv.RecordingProtected:
@@ -1433,7 +1441,7 @@ _downloads: "list[_Download]" = []
 
 
 async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit: int, protect: bool,
-                         account_max, wait: float):
+                         account_max, account, wait: float):
     """A "download" lease for `dl`, or None if no slot came free within `wait`.
     `account_max`: the panel's max_connections (#996: an unattended pull
     keeps to it, else has the account to itself)."""
@@ -1441,7 +1449,8 @@ async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit:
     slots.set_protect(protect)
     try:
         lease = await slots.acquire_lease(limit, wait, dl.kind, dl.owner, provider_id=provider_id,
-                                          provider_limit=provider_limit, account_max=account_max)
+                                          provider_limit=provider_limit, account_max=account_max,
+                                          account=account)
     except livetv.RecordingProtected:
         await asyncio.sleep(wait)
         return None
@@ -1568,7 +1577,7 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             if old.lease is not None:
                 livetv._stream_slots.release_lease(old.lease)
                 old.lease = None
-    slot_args = (limit, pid, provider_limit, protect, account_max)
+    slot_args = (limit, pid, provider_limit, protect, account_max, livetv._account_key(provider))
     got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
     shared = None
     if got is None and lease_kind == "background":

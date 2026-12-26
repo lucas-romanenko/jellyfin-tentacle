@@ -43,18 +43,24 @@ def live_streams_active() -> bool:
     return _live_streams_active()
 
 
-def recording_protected(db) -> bool:
+def recording_protected(db, provider=None) -> bool:
     """Recording protection is on (livetv_protect_recordings) and a recording
     is being pulled right now. Then background provider work waits for as
     long as the recording runs -- whatever provider_jobs_defer_while_live_seconds
     says, and without spending that budget: a recording ends by itself, and
     on the accounts this setting is for, one provider request next to it is
-    what cuts it."""
+    what cuts it.
+
+    `provider`: work on that provider only waits for a recording on its own
+    account (#923); work that names none (the nightly EPG, discovery, a
+    check of every provider) waits for a recording on any."""
     try:
         from routers import livetv
         if not livetv._protect_recordings(db):
             return False
-        return livetv._stream_slots.recording_active()
+        if provider is None:
+            return livetv._stream_slots.recording_active()
+        return livetv._stream_slots.recording_active(provider.id, livetv._account_key(provider))
     except Exception:
         return False
 
@@ -103,10 +109,11 @@ def something_busy(db) -> bool:
     return jellyfin_set and not state.get("known")
 
 
-def refuse_while_recording(db, what: str) -> None:
+def refuse_while_recording(db, what: str, provider=None) -> None:
     """For a button that would contact the provider now: with recording
-    protection on and a recording running, answer 503 instead."""
-    if recording_protected(db):
+    protection on and a recording running (on `provider`'s account when one
+    is given), answer 503 instead."""
+    if recording_protected(db, provider):
         from fastapi import HTTPException
         logger.warning(f"[Provider] {what} refused: a recording is running and recording protection is on")
         raise HTTPException(503, f"{what} would contact the provider while a recording is running, and "
@@ -182,19 +189,20 @@ def reset_protected_wait_seconds() -> None:
 
 def wait_for_recordings(db, what: str, cancel_check: Optional[Callable[[], bool]] = None,
                         poll_seconds: float = POLL_SECONDS, max_seconds: Optional[float] = None,
-                        run_id=None) -> bool:
+                        run_id=None, provider=None) -> bool:
     """Block while recording_protected(). True when free to go (at once if
     protection is off or nothing is recording), False if cancelled or --
     with `max_seconds` -- if the recording is still running after that.
-    `run_id`: the sync run the wait is booked to (protected_wait_state)."""
-    if not recording_protected(db):
+    `run_id`: the sync run the wait is booked to (protected_wait_state).
+    `provider`: wait only for a recording on its account (#923)."""
+    if not recording_protected(db, provider):
         return True
     started = time.monotonic()
     logger.info(f"[Provider] {what} is waiting: a recording is running and recording protection is on")
     _wait_enter(run_id)
     try:
         waited = 0.0
-        while recording_protected(db):
+        while recording_protected(db, provider):
             if cancel_check and cancel_check():
                 return False
             if max_seconds is not None and waited >= max_seconds:
@@ -272,6 +280,7 @@ class JobPause:
         self.db = db
         self.what = what
         self.run_id = None      # the sync run this job's waits are booked to (set by sync_provider)
+        self.provider = None    # the provider being synced now (set by sync_provider), #923
         self.cancel_check = cancel_check
         self.limit = defer_seconds(db)
         self.poll_seconds = poll_seconds
@@ -279,7 +288,7 @@ class JobPause:
         self._exhausted_logged = False
 
     def _protected(self) -> bool:
-        return recording_protected(self.db)
+        return recording_protected(self.db, self.provider)
 
     def would_wait(self) -> bool:
         """True when a call now would block: live TV is on and budget is left,
@@ -293,7 +302,7 @@ class JobPause:
         under recording protection it waits regardless, spending no budget."""
         if self._protected():
             if not wait_for_recordings(self.db, self.what, self.cancel_check, self.poll_seconds,
-                                       run_id=self.run_id):
+                                       run_id=self.run_id, provider=self.provider):
                 return False            # cancelled
         if self.limit <= 0 or not live_streams_active():
             return True
@@ -316,7 +325,7 @@ class JobPause:
                 # A recording started while this job waited for a viewer:
                 # wait it out without spending the budget, then carry on.
                 if not wait_for_recordings(self.db, self.what, self.cancel_check, self.poll_seconds,
-                                       run_id=self.run_id):
+                                       run_id=self.run_id, provider=self.provider):
                     return False
                 if not live_streams_active():
                     return True

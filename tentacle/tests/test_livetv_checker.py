@@ -137,7 +137,7 @@ class FakeSlots:
     def __init__(self, active=0, recording=False):
         self.active, self._rec = active, recording
 
-    def recording_active(self):
+    def recording_active(self, *a, **k):
         return self._rec
 
 

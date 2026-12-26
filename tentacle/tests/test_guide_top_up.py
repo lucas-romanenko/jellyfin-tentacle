@@ -120,7 +120,7 @@ class GuideTopUp(unittest.TestCase):
         pt = mock.patch("time.sleep")
         pt.start()
         self.addCleanup(pt.stop)
-        pt = mock.patch("services.provider_activity.recording_protected", lambda db: False)
+        pt = mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: False)
         pt.start()
         self.addCleanup(pt.stop)
         self.pushover = mock.Mock(return_value=True)
@@ -293,7 +293,7 @@ class GuideTopUp(unittest.TestCase):
 
     def test_a_protected_recording_defers_it_without_counting_a_failure(self):
         self.store_guide_ending(datetime.utcnow() - timedelta(hours=1))
-        with mock.patch("services.provider_activity.recording_protected", lambda db: True):
+        with mock.patch("services.provider_activity.recording_protected", lambda db, provider=None: True):
             livetv.run_guide_top_up()
         self.assertEqual(0, self.server.requests)
         self.assertIsNone(self.last_attempt())
