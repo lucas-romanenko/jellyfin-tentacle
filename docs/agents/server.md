@@ -1931,9 +1931,28 @@ schedule or score service: games are found in the guide Tentacle serves.
   channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
   "Ended", `recorded: false`; null for rows not ended). A kept "Not
   recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
-  rows. Not caught: a guide that never writes `Live:`, no description, a
-  renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
-  needs the title parsed as a game).
+  rows. Not caught by it: a guide that never writes `Live:`, no description.
+  Keyword matchup (`plan._keyword_matchup`, Skip replays on, #917): a title
+  that reads as a game (`match.game_key`: after a competition `:`/`|`,
+  `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;
+  one separator, sides of 5 words at most, no `_NOT_TEAM` word such as
+  highlights/edition/practice or an event word such as masters/open/cup;
+  the competition ignored, so "EuroCup: A - B"
+  = "European Cup: A - B"), only when the titles differ (the same title is
+  the same-programme rule's), with the same two teams and
+  the same description, one no other game in the rule's listings uses
+  (the teams alone would merge a series, a doubleheader or a Test's days),
+  as an earlier event of the plan that was a `Live` listing on the same
+  channel (a channel that writes `Live` writes it on its next live game
+  too; or the later listing is `previously_shown`) (it becomes that event's replay: the second
+  chance in `fit`) or such a recording that surely recorded (to reruns), 90 min
+  to 4 days before. Not a `Live` listing, `match.SERIES_WORDS` (playoffs,
+  finals, series, in either title), the return game (`same_game`: the
+  other team at home), a listing booked already (45 min), or an event slot
+  making a regular listing a replay. Events that were the renamed
+  listing's own replays are re-pointed to the game's first showing, so
+  `fit` still offers them as second chances. Not merged: the same game at
+  the same time on two channels under two names (two events, as before).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

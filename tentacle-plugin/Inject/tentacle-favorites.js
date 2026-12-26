@@ -53,7 +53,7 @@
   var PAGE = 500;                 // favourites per request (paged to the end)
   var POLL_MS = 10000;            // no websocket: read again this often
   var CHANNEL_REFRESH_MS = 60000; // what's on now / progress bars
-  var FIELDS = 'PrimaryImageAspectRatio,ProductionYear,PremiereDate,Tags';
+  var FIELDS = 'PrimaryImageAspectRatio,ProductionYear,PremiereDate,Tags,SortName';
   var SEE_ALL_OVER = 20;          // a row longer than this also opens as a page (#1123)
 
   var FAV = {
