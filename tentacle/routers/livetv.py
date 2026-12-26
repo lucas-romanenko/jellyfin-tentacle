@@ -196,10 +196,10 @@ def _raw_retryable(status) -> bool:
     family answers for an ended session, even from the token URL a fresh 302
     has just handed out -- and any 5xx, including the non-standard 513 and
     Cloudflare's 520-524. Both cleared within minutes in production, while
-    ending on them cut running recordings for good (#298). 401/403/404 still
-    stop at once: at the channel URL they mean the login or the channel --
-    except 401/403 on a running recording's re-dial, waited out for
-    _DENIED_GRACE first (#646)."""
+    ending on them cut running recordings for good (#298). 401/403/404/410
+    still stop at once: at the channel URL they mean the login or the channel
+    -- except on a running recording's re-dial, waited out for _DENIED_GRACE
+    first (#646)."""
     return status is not None and (status in _OPEN_RETRYABLE_STATUS or status == 407
                                    or 500 <= status < 600)
 
@@ -764,7 +764,7 @@ _FAST_START_BYTES = 2 * 1024 * 1024
 # For a recording, a 404/410 counts toward _MAX_RERESOLVE only after this long
 # of unbroken 404/410 (a panel blip is seconds); viewers keep the 3-try rule.
 _GONE_GRACE = 180.0
-# For a recording, a 401/403 is waited out on the refusal cap for this long of
+# For a recording, a 401/403 (raw TS: also a 404/410) is waited out on the refusal cap for this long of
 # unbroken 401/403 before it ends the stream (#646: an IP block, Cloudflare or
 # a panel's flood protection refuses everything for a minute or two). Raw TS:
 # the re-dial; HLS: the channel URL's answer to a re-resolve. Viewers end at once.
@@ -6750,11 +6750,12 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
                                     backoff_cap = _REFUSAL_BACKOFF_CAP
                                 continue
                             denied_for = None
-                            if status in (401, 403) and is_recording is not None and is_recording():
+                            if status in (401, 403, 404, 410) and is_recording is not None and is_recording():
                                 # #646: an IP block or flood protection answers
-                                # 403 to everything for a minute or two. A
-                                # recording waits that out on the refusal cap;
-                                # a login refused for longer still ends it.
+                                # 403 to everything for a minute or two, and a
+                                # panel blip 404 for seconds (_gone_grace in the
+                                # HLS worker). A recording waits that out on the
+                                # refusal cap; refused for longer still ends it.
                                 if denied_at is None:
                                     denied_at = (loop.time(), slept)
                                 denied_for = max(loop.time() - denied_at[0], slept - denied_at[1])
