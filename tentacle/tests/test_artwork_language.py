@@ -287,6 +287,19 @@ class Pass(unittest.TestCase):
         self.assertEqual(C.run_pass(self.db, jf, self.tmdb, now=self.now).get("set"), 1)
         self.assertEqual(jf.posts[-1][1]["ImageUrl"], "https://image.tmdb.org/t/p/original/de.png")
 
+    def test_a_title_locked_in_jellyfin_keeps_its_logo(self):
+        foreign = [{"ImageType": "Logo", "Width": 2645, "Height": 588}]
+        for has_logo in (True, False):
+            item = {**_item("a" * 32, 1789549, logo=has_logo), "LockData": True}
+            jf = FakeJF([item], {"a" * 32: foreign if has_logo else []})
+            with mock.patch.object(jf, "get", wraps=jf.get) as asked:
+                C.run_pass(self.db, jf, self.tmdb, now=self.now)
+            self.assertEqual(([], []), (jf.posts, jf.deletes))
+            self.assertIn("Settings", asked.call_args_list[0].kwargs["Fields"], "Jellyfin only says LockData then")
+        # Unlocked: checked like any other
+        jf = FakeJF([_item("a" * 32, 1789549)], {"a" * 32: foreign})
+        self.assertEqual(1, C.run_pass(self.db, jf, self.tmdb, now=self.now).get("set"))
+
     def test_rechecked_while_new_until_the_language_turns_up(self):
         no_en = [l for l in GIFT_LOGOS if l["iso_639_1"] != "en"]
         self.tmdb.images = {"logos": no_en}
