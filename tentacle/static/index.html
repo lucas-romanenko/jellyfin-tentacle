@@ -3013,6 +3013,12 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <label><input type="radio" name="wch-credits" value="auto" onchange="wchSave({skip_credits: this.value})"> <span><b>Skip by itself</b> (on to the next episode)</span></label>
               <label><input type="radio" name="wch-credits" value="off" onchange="wchSave({skip_credits: this.value})"> <span><b>Off</b> (watch the credits)</span></label>
             </div>
+            <div class="form-label wch-label" id="wch-ads-label">Commercials in recordings</div>
+            <div class="wch-choices" role="radiogroup" aria-labelledby="wch-ads-label">
+              <label><input type="radio" name="wch-ads" value="button" onchange="wchSave({skip_ads: this.value})"> <span><b>Show a Skip commercial button</b></span></label>
+              <label><input type="radio" name="wch-ads" value="auto" onchange="wchSave({skip_ads: this.value})"> <span><b>Skip by itself</b></span></label>
+              <label><input type="radio" name="wch-ads" value="off" onchange="wchSave({skip_ads: this.value})"> <span><b>Off</b> (watch the commercials)</span></label>
+            </div>
           </div>
           <div class="wch-foot" id="wch-foot"></div>
         </div>

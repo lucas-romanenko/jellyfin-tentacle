@@ -103,11 +103,11 @@ def subtitles(item_id: str, db: Session = Depends(get_db), user: TentacleUser = 
                 tracks.append({"language": code, "label": watch_prefs.name(code) + (" SDH" if hi else "")
                                + (" (forced)" if forced else ""), "vtt": S.srt_to_vtt(text)})
     job = S.queue(db, item_id, S.WATCHING, wanted=S.wanted_languages(db, user, items[0])) if items else None
-    from services import segments
+    from services import ad_breaks, segments
     return {"tracks": tracks, "ready": job is None or job.state == "done", "mode": prefs["subtitle_mode"],
-            # Skip intro / Skip credits go with it too, with the person's choice for each.
-            "segments": segments.for_item(db, item_id),
-            "skip": {"Intro": prefs["skip_intro"], "Outro": prefs["skip_credits"]}}
+            # Skip intro / credits / ad break go with it too, with the person's choice for each.
+            "segments": segments.for_item(db, item_id) + ad_breaks.for_item(db, item_id),
+            "skip": {"Intro": prefs["skip_intro"], "Outro": prefs["skip_credits"], "Commercial": prefs["skip_ads"]}}
 
 
 @router.get("/api/offline/items/{item_id}/video")

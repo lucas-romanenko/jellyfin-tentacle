@@ -31,11 +31,11 @@ SKIP_MODES = ("button", "auto", "off")
 # downloaded files (Jellyfin's audio language preference).
 ORIGINAL = "original"
 BUILTIN = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "button", "skip_credits": "button",
-           "audio_language": ORIGINAL}
+           "skip_ads": "button", "audio_language": ORIGINAL}
 BUILTIN_KIDS = {"subtitle_languages": ["eng"], "subtitle_mode": "off", "skip_intro": "auto", "skip_credits": "button",
-                "audio_language": ORIGINAL}
+                "skip_ads": "button", "audio_language": ORIGINAL}
 _DEFAULT_KEYS = {False: "watch_defaults_", True: "watch_defaults_kids_"}
-FIELDS = ("subtitle_languages", "subtitle_mode", "skip_intro", "skip_credits", "audio_language")
+FIELDS = ("subtitle_languages", "subtitle_mode", "skip_intro", "skip_credits", "skip_ads", "audio_language")
 
 # ISO 639-2 codes people pick from: (code, English name, own name). The
 # bibliographic code (what Matroska files carry: "fre", "ger"); the
@@ -107,7 +107,8 @@ def defaults(db, kids: bool = False) -> dict:
     prefix = _DEFAULT_KEYS[kids]
     langs = _clean_languages(get_setting(db, prefix + "subtitle_languages", "") or "") or list(base["subtitle_languages"])
     out = {"subtitle_languages": langs}
-    for field, allowed in (("subtitle_mode", SUBTITLE_MODES), ("skip_intro", SKIP_MODES), ("skip_credits", SKIP_MODES)):
+    for field, allowed in (("subtitle_mode", SUBTITLE_MODES), ("skip_intro", SKIP_MODES), ("skip_credits", SKIP_MODES),
+                           ("skip_ads", SKIP_MODES)):
         v = (get_setting(db, prefix + field, "") or "").strip()
         out[field] = v if v in allowed else base[field]
     v = normalize(get_setting(db, prefix + "audio_language", "") or "")
@@ -134,7 +135,8 @@ def validate(change: dict) -> dict:
         if not langs:
             raise ValueError("Pick at least one language.")
         out["subtitle_languages"] = langs
-    for field, allowed in (("subtitle_mode", SUBTITLE_MODES), ("skip_intro", SKIP_MODES), ("skip_credits", SKIP_MODES)):
+    for field, allowed in (("subtitle_mode", SUBTITLE_MODES), ("skip_intro", SKIP_MODES), ("skip_credits", SKIP_MODES),
+                           ("skip_ads", SKIP_MODES)):
         if field in change:
             if change[field] not in allowed:
                 raise ValueError("That isn't one of the choices.")
@@ -158,7 +160,7 @@ def for_person(db, user: TentacleUser) -> dict:
     langs = _clean_languages(user.subtitle_languages or "")
     out = {"subtitle_languages": langs or start["subtitle_languages"]}
     own = {"subtitle_languages": bool(langs)}
-    for field in ("subtitle_mode", "skip_intro", "skip_credits", "audio_language"):
+    for field in ("subtitle_mode", "skip_intro", "skip_credits", "skip_ads", "audio_language"):
         v = getattr(user, field, None)
         out[field] = v if v else start[field]
         own[field] = bool(v)

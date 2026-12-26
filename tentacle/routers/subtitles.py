@@ -27,6 +27,7 @@ class _Prefs(BaseModel):
     subtitle_mode: Optional[str] = None
     skip_intro: Optional[str] = None
     skip_credits: Optional[str] = None
+    skip_ads: Optional[str] = None
     audio_language: Optional[str] = None
 
 

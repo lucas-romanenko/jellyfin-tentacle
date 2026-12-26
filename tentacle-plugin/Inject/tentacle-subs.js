@@ -38,12 +38,14 @@
     });
   }
 
-  // ── Skip intro / credits: the person's choice on this device ──────────
+  // ── Skip intro / credits / ad breaks: the person's choice on this device ──────────
   function applySkip(p) {
     var uid = api().getCurrentUserId();
     try {
       localStorage.setItem(uid + '-segmentTypeAction__Intro', ACTION[p.skip_intro] || 'AskToSkip');
       localStorage.setItem(uid + '-segmentTypeAction__Outro', ACTION[p.skip_credits] || 'AskToSkip');
+      // Ad breaks in Live TV recordings (#875); an older server sends none.
+      localStorage.setItem(uid + '-segmentTypeAction__Commercial', ACTION[p.skip_ads] || 'AskToSkip');
     } catch (e) { }
   }
   function loadPrefs() {
