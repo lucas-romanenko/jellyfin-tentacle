@@ -379,9 +379,9 @@ def _read_schedules() -> None:
 
 # ── The pictures, first that works ──────────────────────────────────────────
 
-def _tmdb_match(subject: W.Subject, tmdb) -> Optional[dict]:
+def _tmdb_match(subject: W.Subject, tmdb, errors: Optional[list] = None) -> Optional[dict]:
     """TMDB's show or film, on a strict match only. Raises nothing: TMDB
-    down or no match is None."""
+    down or no match is None (`errors`: gets the error when TMDB was down)."""
     if tmdb is None or not subject.title:
         return None
     year = str(subject.year) if subject.year else None
@@ -391,6 +391,8 @@ def _tmdb_match(subject: W.Subject, tmdb) -> Optional[dict]:
             found = getattr(tmdb, how)(subject.title, year, strict=True)
         except Exception as e:
             logger.info(f"[Recording art] TMDB not asked about “{subject.title}”: {e}")
+            if errors is not None:
+                errors.append(e)
             return None
         if found:
             return found
@@ -1226,9 +1228,14 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
             return 0
         data = jf.image(iid, "Thumb")
         writes = 1
-    jf.upload(iid, "Backdrop", data)
-    # it landed (into an item with none: the first): ours, even if not read back
+    # ours from when it is sent (into an item with none: the first), even if
+    # the answer is lost; Jellyfin answering with an error saved nothing
     row.backdrop_state, row.backdrop_from = "pending", row.thumb_tag
+    try:
+        jf.upload(iid, "Backdrop", data)
+    except requests.HTTPError:
+        _clear_backdrop(row)
+        raise
     after = _backdrops(_item(jf, iid))
     if not after:
         return writes    # not read back (or not listed yet): settled next pass
@@ -1319,22 +1326,22 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if tmdb is None or pass_state.get("tmdb_down"):
         return 0
     subject = subject_of(context(db, item))
-    found = _tmdb_match(subject, tmdb)
-    if not found:
+    errors: list = []
+    found = _tmdb_match(subject, tmdb, errors)
+    if errors:
         pass_state["tmdb_down"] = True
-        return 1    # TMDB down (it matched before): the next pass
-    if not found.get("logo_path"):
-        row.logo_state, row.logo_lang = "none", lang
+        return 1    # TMDB down: the next pass
+    if not found or not found.get("logo_path"):
+        row.logo_state, row.logo_lang = "none", lang    # no match any more, or no logo: asked again in another language
         return 1
+    if lang and found.get("art_lang") and found["art_lang"] != lang:
+        return 1    # TMDB's answer from before the language changed (its details not read): the next pass
     data = _tmdb_image(subject, found["logo_path"], LOGO_SIZE)
-    if data is None:
-        pass_state["tmdb_down"] = True
-        return 1    # not read (TMDB busy, a timeout): the next pass
     png = _logo_png(data)
     if png:
         _logo_misses.pop(iid, None)
     else:
-        _logo_misses[iid] = _logo_misses.get(iid, 0) + 1    # cut off, an error page: tried again
+        _logo_misses[iid] = _logo_misses.get(iid, 0) + 1    # not read, cut off, an error page: tried again
         if _logo_misses[iid] >= 3:
             row.logo_state, row.logo_lang = "none", lang
             _logo_misses.pop(iid, None)
@@ -1345,23 +1352,27 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if _logo(fresh):
         row.logo_state = "theirs"
         return 1
-    jf.upload(iid, "Logo", png, content_type="image/png")
-    row.logo_state, row.logo_lang = "pending", lang    # it landed: ours, even if not read back
+    row.logo_state, row.logo_lang = "pending", lang    # ours from when it is sent, as the Backdrop
+    try:
+        jf.upload(iid, "Logo", png, content_type="image/png")
+    except requests.HTTPError:
+        row.logo_state = row.logo_lang = None
+        raise
     after = _item(jf, iid)
-    if after is None:
-        return 1     # not read back: settled next pass
-    row.logo_tag = _logo(after)
-    row.logo_state = "set" if row.logo_tag else None
+    if after is None or not _logo(after):
+        return 1     # not read back (or not listed yet): settled next pass
+    row.logo_tag, row.logo_state = _logo(after), "set"
     logger.info(f"[Recording art] “{item.get('Name')}”: TMDB's logo set")
     return 1
 
 
 def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit: int = POSTERS_PER_PASS,
-                     lang: Optional[str] = None) -> int:
+                     lang: Optional[str] = None) -> dict:
     """Backdrop and Logo for recordings and title folders whose pictures are
     Tentacle's, newest first, about `limit` writes and TMDB questions per
-    pass. Returns how many."""
+    pass. Returns {"backdrops": set, "title_logos": set} this pass."""
     n = 0
+    done = {"backdrops": 0, "title_logos": 0}
     pass_state: dict = {}
     todo = [(row, items[iid]) for iid, row in rows.items()
             if iid in items and row.state == "set" and row.while_recording != 1 and row.thumb_tag]
@@ -1369,19 +1380,23 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
     for row, item in todo:
         if n >= limit:
             break
+        had = (row.backdrop_tag, row.logo_tag)
         try:
             n += _sync_backdrop(jf, item, row, rows)
         except Exception as e:
             logger.warning(f"[Recording art] background for “{item.get('Name')}”: {e}")
         db.commit()
         if n >= limit:
+            done["backdrops"] += 1 if row.backdrop_tag and row.backdrop_tag != had[0] else 0
             break
         try:
             n += _sync_logo(db, jf, item, row, tmdb, lang, pass_state)
         except Exception as e:
             logger.warning(f"[Recording art] logo for “{item.get('Name')}”: {e}")
         db.commit()
-    return n
+        done["backdrops"] += 1 if row.backdrop_tag and row.backdrop_tag != had[0] else 0
+        done["title_logos"] += 1 if row.logo_tag and row.logo_tag != had[1] else 0
+    return done
 
 
 def remove_all(db: Session, jf) -> int:
@@ -1399,12 +1414,16 @@ def remove_all(db: Session, jf) -> int:
         if item is not None and row.backdrop_tag:
             if row.backdrop_tag in _backdrops(item):
                 jf.remove(row.item_id, "Backdrop", _backdrops(item).index(row.backdrop_tag))
+                _clear_backdrop(row)
+                db.commit()      # gone by Tentacle's hand: never read back as a person's
                 n += 1
             else:
                 row.backdrop_state = "left"      # a person removed or changed it
         if item is not None and row.logo_tag:
             if _logo(item) == row.logo_tag:
                 jf.remove(row.item_id, "Logo")
+                row.logo_tag = row.logo_state = row.logo_lang = None
+                db.commit()
                 n += 1
             else:
                 row.logo_state = "left"
@@ -1445,7 +1464,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
     jf = jf if jf is not None else jellyfin_for(db)
     budget = [L.FETCHES_PER_PASS] if fetch_team_logos else None
     out = {"set": 0, "theirs": 0, "left": 0, "posters": 0, "games": 0, "logos": 0, "teams": 0, "folders": 0, "removed": 0, "waiting": 0,
-           "failed": 0, "finished": 0, "backdrops": 0}
+           "failed": 0, "finished": 0, "backdrops": 0, "title_logos": 0}
     if jf is None:
         _last.update(blocked="Jellyfin isn't connected")
         return out
@@ -1536,7 +1555,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, tmdb=None, gr
         db.commit()
         # this pass may just have set pictures: the listing doesn't have them yet
         lang = _art_language(db) if tmdb is not None else None
-        out["backdrops"] = sync_details_art(db, jf, items, rows, tmdb=tmdb, lang=lang)
+        out.update(sync_details_art(db, jf, items, rows, tmdb=tmdb, lang=lang))
         db.commit()
     return out
 

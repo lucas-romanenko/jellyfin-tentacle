@@ -2169,6 +2169,67 @@ class BackdropAndLogo(Base):
         for row in self.db.query(RecordingArtwork).all():
             row.logo_state = None
         self.db.commit()
-        tmdb = self.tmdb(None)          # TMDB doesn't answer now
+        tmdb = mock.Mock()               # TMDB doesn't answer now
+        tmdb.search_series.side_effect = TMDBConnectionError("down")
+        tmdb.search_movie.side_effect = TMDBConnectionError("down")
         self.run_pass(tmdb=tmdb)
         self.assertEqual(1, tmdb.search_series.call_count)    # one recording asked, not five
+
+    def test_an_upload_whose_answer_is_lost_is_still_ours(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        real = self.jf.upload
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            real(iid, kind, data, content_type)
+            if kind == "Backdrop":
+                raise J.requests.Timeout("saved, but the answer never came")
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
+        self.assertEqual("pending", self.row("r1").backdrop_state)
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").backdrop_state)
+        self.assertEqual(self.backdrop("r1")[0], self.row("r1").backdrop_tag)
+
+    def test_one_recording_tmdb_no_longer_matches_doesnt_stop_the_others(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.jf.add("r2", "Wheel", NOW - timedelta(hours=2))      # the newest
+        for _ in range(2):
+            self.tmdb_pass(dict(self.FOUND, logo_path=None))
+        from models.database import RecordingArtwork
+        for row in self.db.query(RecordingArtwork).all():
+            row.logo_state = None
+        self.db.commit()
+        t = mock.Mock()
+        t.search_series.side_effect = lambda title, year=None, strict=False: None if title == "Wheel" else self.FOUND
+        t.search_movie.side_effect = t.search_series.side_effect
+        with mock.patch.object(J.requests, "get", side_effect=self.tmdb_get()):
+            self.run_pass(tmdb=t)
+        self.assertEqual(("none", "set"), (self.row("r2").logo_state, self.row("r1").logo_state))
+
+    def test_tmdbs_answer_in_the_old_language_is_not_set_as_the_new(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value="de"):
+            self.tmdb_pass(dict(self.FOUND, art_lang="en"))
+        self.assertNotIn(("r1", "Logo"), self.jf.images)
+        with mock.patch.object(J, "_art_language", return_value="de"):
+            self.tmdb_pass(dict(self.FOUND, art_lang="de"))
+        self.assertEqual(("set", "de"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+
+    def test_off_failing_halfway_never_counts_its_own_removal_as_a_person(self):
+        from models.database import set_setting
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.tmdb_pass()
+        set_setting(self.db, J.SETTING, "false")
+        real = self.jf.remove
+
+        def remove(iid, kind, index=None):
+            if kind == "Logo":
+                raise J.requests.HTTPError("500")
+            return real(iid, kind, index)
+        with mock.patch.object(self.jf, "remove", side_effect=remove):
+            with self.assertRaises(J.requests.HTTPError):
+                self.run_pass()
+        self.db.rollback()
+        self.run_pass()
+        self.assertIsNone(self.row("r1"))      # all of Tentacle's gone, nothing kept as a person's
+        self.assertNotIn(("r1", "Logo"), self.jf.images)
