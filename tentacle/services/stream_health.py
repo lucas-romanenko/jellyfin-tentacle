@@ -337,10 +337,10 @@ def recheck_known_bad(db, limit: int = 0) -> dict:
         if not url:
             continue
         # Each re-test is a real stream open on the account. The same manners
-        # as the sweep: pace them, stand aside for live TV and a recording,
-        # and stop once the provider says it is over its limit. What was not
+        # as the sweep: pace them, stand aside for live TV, a recording and
+        # anything playing in Jellyfin (#689), and stop once the provider says it is over its limit. What was not
         # re-tested waits for the next run.
-        if _live_streams_active():
+        if _someone_watching(db):
             deferred = True
             break
         if _probe_state.get("busy_seq", 0) != busy_at_start:
