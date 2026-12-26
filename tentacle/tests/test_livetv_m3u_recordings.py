@@ -61,6 +61,16 @@ class M3uTimersAreRecordings(_Base):
             got = self.livetv._recording_stream_ids_from_jellyfin("http://jf.test", "k")
         self.assertEqual({"999"}, got, "Jellyfin is recording channel B on Tentacle's lineup tuner")
 
+    def test_the_programme_name_comes_with_the_answer(self):
+        """#915: the viewer's "Live TV paused for a recording" picture names it."""
+        timers = {"Items": [{"Id": "t1", "Status": "InProgress", "ExternalChannelId": self.ext_b,
+                             "Name": "NHL Hockey", "EndDate": "2099-01-01T00:00:00.0000000Z"}]}
+        with mock.patch.object(self.livetv, "_jellyfin_timers", lambda u, k: timers), \
+                mock.patch.object(self.livetv, "SessionLocal", lambda: self.db), \
+                mock.patch.object(self.db, "close", lambda: None):
+            got = self.livetv._recording_stream_ids_from_jellyfin("http://jf.test", "k")
+        self.assertEqual({"999": "NHL Hockey"}, got.titles)
+
     def test_a_network_entry_is_the_channel_it_streams_now(self):
         ext = self.L.m3u_external_id(TUNER, f"{SAVED}/api/live/net/7")
         entries = ({"key": "n7", "stream_path": "/api/live/net/7", "channel_id": self.a.id},

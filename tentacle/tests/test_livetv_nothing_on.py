@@ -296,6 +296,88 @@ class ProviderDoesNotDeliver(_Db):
         self.assertEqual(1, self.slots.refused, "still counted as a refusal")
 
 
+class RecordingProtection(_Db):
+    """#915: with recording protection on, a viewer refused while a
+    recording runs was answered with an empty 503 -- every client showed a
+    generic failure and two people concluded "some channels don't work".
+    Now the viewer gets the picture: which recording holds the connection,
+    until about when, and that the recorded channel can still be watched."""
+
+    def setUp(self):
+        super().setUp()
+        import models.database as mdb
+        from models.database import set_setting
+        self.db.add(mdb.LiveChannel(id=9, provider_id=1, enabled=True, stream_url=PANEL, name="PBS Kids"))
+        set_setting(self.db, "livetv_protect_recordings", "1")
+        self.db.commit()
+        p = patch.object(livetv, "_recording_answer_is_current", lambda since=None: True)
+        p.start()
+        self.addCleanup(p.stop)
+        livetv._recording_cache["titles"] = {"208": "NHL Hockey"}
+        self.addCleanup(livetv._recording_cache.pop, "titles", None)
+
+    async def recording_on_8(self):
+        self.recording = {8}
+        rec = await self.slots.acquire_lease(0, 0, "recording", "channel:8", stream_key="208", provider_id=1)
+        self.addCleanup(self.slots.release_lease, rec)
+        rec.programme_end = datetime(2026, 12, 27, 3, 15)       # naive UTC, as Jellyfin's timers
+        return rec
+
+    async def test_a_viewer_is_told_which_recording_holds_the_connection(self):
+        await self.recording_on_8()
+
+        async def no_open(*a, **kw):
+            raise AssertionError("no provider connection is opened")
+        with patch.object(livetv, "_stream_proxy_inner", no_open):
+            response = await livetv.stream_proxy(9, db=self.db)
+            self.assertEqual("recording protection", response.headers["X-Tentacle-Reason"])
+            self.assertEqual(SLATE * 3, await self.body(response))
+        title, first, second = self.pictures[0]
+        self.assertEqual("Live TV paused for a recording", title)
+        self.assertEqual("Recording NHL Hockey on Sportsnet PPV", first)
+        self.assertTrue(second.startswith("Watch Sportsnet PPV now, or anything else after "), second)
+        self.assertEqual(1, self.slots.protected_refusals, "still counted as a protection refusal")
+        self.assertEqual(1, self.slots.active, "only the recording holds a connection")
+
+    async def test_without_ffmpeg_the_empty_refusal_stands(self):
+        await self.recording_on_8()
+
+        async def none(lines):
+            return None
+        with patch.object(S, "picture", none):
+            with self.assertRaises(livetv._TunerRefusal) as cm:
+                await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual(livetv.PROTECTED_REFUSAL_DETAIL, cm.exception.detail)
+
+
+class ProtectionLines(unittest.TestCase):
+    END = datetime(2026, 12, 27, 3, 15)     # 10:15 PM in Toronto (EST)
+    EST = timezone(timedelta(hours=-5))
+
+    def test_one_recording(self):
+        self.assertEqual(("Live TV paused for a recording", "Recording NHL Hockey on TSN 4",
+                          "Watch TSN 4 now, or anything else after 10:15 PM"),
+                         S.recording_protected([("TSN 4", "NHL Hockey", self.END)], self.EST))
+
+    def test_no_title_or_end(self):
+        self.assertEqual(("Live TV paused for a recording", "TSN 4 is being recorded",
+                          "Watch TSN 4 now, or anything else when it ends"),
+                         S.recording_protected([("TSN 4", None, None)], self.EST))
+
+    def test_two_recordings_take_the_later_end(self):
+        lines = S.recording_protected([("TSN 4", "A", self.END - timedelta(hours=1)), ("CBC", "B", self.END)], self.EST)
+        self.assertEqual("2 recordings: TSN 4, CBC", lines[1])
+        self.assertEqual("Watch those now, or anything else after 10:15 PM", lines[2])
+
+    def test_unknown_recording(self):
+        self.assertEqual(3, len(S.recording_protected([], self.EST)))
+
+    def test_long_names_fit_the_picture(self):
+        lines = S.recording_protected([("C" * 60, "T" * 120, self.END)], self.EST)
+        self.assertLessEqual(len(lines[1]), S._LINE1, lines)
+        self.assertLessEqual(len(lines[2]), S._LINE2, lines)
+
+
 class ProviderLines(unittest.TestCase):
     def test_three_lines_short_enough_for_the_picture(self):
         for lines in (S.not_coming_through(), S.connection_in_use(1), S.connection_in_use(3)):

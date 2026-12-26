@@ -12,8 +12,9 @@ because it is just a channel picture; Jellyfin needs nothing new.
 
 The same picture, with its own title, tells a viewer when the provider
 doesn't send a channel ("Not coming through") or when someone else holds the
-provider's connections ("Connection in use"), instead of a spinner and a
-playback error.
+provider's connections ("Connection in use"), or when recording protection
+keeps the connection for a recording ("Live TV paused for a recording",
+#915), instead of a spinner and a playback error.
 
 Only viewers get it. A recording of such a channel is still refused (503,
 Jellyfin retries a minute later) so a recording never saves the slate.
@@ -89,6 +90,44 @@ def connection_in_use(limit: int = 1) -> tuple:
     first = ("Someone else is using your provider connection" if limit <= 1
              else f"All {limit} provider connections are in use")
     return ("Connection in use", first, "Try again when someone stops watching")
+
+
+def _clock(end: datetime, tz) -> str:
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    return end.astimezone(tz).strftime("%I:%M %p").lstrip("0")
+
+
+def _fit(text: str, room: int) -> str:
+    return text if len(text) <= room else text[:max(1, room - 1)].rstrip() + "\u2026"
+
+
+# What fits across the 1280-wide picture: the first line (40 px) and the second (34 px)
+_LINE1, _LINE2 = 48, 56
+
+
+def recording_protected(recordings: list, tz=None) -> tuple:
+    """The slate when recording protection refused a viewer (#915): which
+    recording holds the connection, until about when, and what can still be
+    watched (a channel being recorded is shared at no cost). `recordings`:
+    (channel name, programme title or None, programme end or None) of each
+    recording running on that provider account."""
+    tz = tz or datetime.now().astimezone().tzinfo
+    recs = [r for r in recordings if r and r[0]]
+    ends = [r[2] for r in recs if r[2] is not None]
+    title = "Live TV paused for a recording"
+    if not recs:
+        return (title, "A recording is using the provider connection",
+                "Other channels open again when it ends")
+    after = f"after {_clock(max(ends), tz)}" if ends else ("when it ends" if len(recs) == 1 else "when they end")
+    if len(recs) == 1:
+        channel, programme, _ = recs[0]
+        channel = _fit(channel, 18)
+        first = (f"Recording {_fit(programme, _LINE1 - len(channel) - 14)} on {channel}" if programme
+                 else f"{channel} is being recorded")
+        return (title, first, _fit(f"Watch {channel} now, or anything else {after}", _LINE2))
+    return (title, _fit(f"{len(recs)} recordings: " + ", ".join(r[0] for r in recs), _LINE1),
+            f"Watch those now, or anything else {after}")
 
 
 def unavailable(event, channel_name: str) -> tuple:

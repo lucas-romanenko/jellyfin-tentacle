@@ -2096,6 +2096,9 @@ class _RecordingAnswer(set):
         super().__init__(*args)
         self.phases: "dict[str, tuple]" = {}
         self.held: "set[str]" = set()      # counted only for a timer Jellyfin deleted while it records
+        # GuideNumber -> the programme's name (the timer's Name), for the
+        # viewer's "Live TV paused for a recording" picture (#915)
+        self.titles: "dict[str, str]" = {}
 
 
 _PHASE_ORDER = {"programme": 0, "pre": 1, "post": 2}
@@ -2124,6 +2127,13 @@ def _add_phase(phases: dict, number: str, phase: tuple) -> None:
         phases[number] = phase
 
 
+def _add_title(out: "_RecordingAnswer", number: str, timer: dict, now: "datetime") -> None:
+    """The programme name of the timer whose phase the channel took."""
+    name = (timer.get("Name") or "").strip()
+    if name and (number not in out.titles or out.phases.get(number) == _timer_phase(timer, now)):
+        out.titles[number] = name
+
+
 def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "set[str] | None":
     """GuideNumbers of the channels Jellyfin is recording, or None if it
     gave no usable answer. Blocking; run it off the event loop. Raises when
@@ -2150,6 +2160,7 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
                 _fired_channels[timer["Id"]] = (number, _parse_timer_date(timer.get("EndDate")))
             out.add(number)
             _add_phase(out.phases, number, _timer_phase(timer, now))
+            _add_title(out, number, timer, now)
         elif _timer_counts(timer, now):
             # Jellyfin opens the tuner stream BEFORE it marks the timer
             # InProgress, so the pull that starts a recording would be a
@@ -2158,6 +2169,7 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
             # as recording already.
             out.add(number)
             _add_phase(out.phases, number, _timer_phase(timer, now))
+            _add_title(out, number, timer, now)
     present = {t.get("Id") for t in items}
     active = None       # asked once per answer, and only when a timer is gone in its programme
     for tid, expiry in list(_fired_timers.items()):
@@ -2465,6 +2477,7 @@ def _recording_lookup_done(task):
         gone = (getattr(sids, "held", None) or set()) - running
         cache["sids"] = set(sids) - gone
         cache["phases"] = {k: v for k, v in (getattr(sids, "phases", None) or {}).items() if k not in gone}
+        cache["titles"] = {k: v for k, v in (getattr(sids, "titles", None) or {}).items() if k not in gone}
         cache["answer_issued_at"] = issued if issued is not None else now
         reserved_keys = {r["stream_key"] for r in _reserved_channels.values() if r.get("stream_key")}
         _stream_slots.sync_recordings(cache["sids"] | reserved_keys, issued_at=cache["answer_issued_at"],
@@ -6060,6 +6073,32 @@ def _joins_as_viewer(channel_id: int, recording_ids: set) -> bool:
     return lease is not None and lease.kind == "recording"
 
 
+def _protecting_recordings(db, provider_id, account) -> list:
+    """(channel name, programme title, programme end) of each recording
+    running on this provider account: what recording protection is holding
+    the connection for (#915)."""
+    titles = _recording_cache.get("titles") or {}
+    out, seen = [], set()
+    for lease in list(_stream_slots.leases.values()):
+        if lease.kind != "recording" or lease.preempted \
+                or not _one_account(lease.provider_id, lease.account, provider_id, account):
+            continue
+        cid = lease.channel_id
+        if cid is None and (lease.owner or "").startswith("channel:"):
+            try:
+                cid = int(lease.owner.split(":", 1)[1])
+            except ValueError:
+                cid = None
+        if cid in seen:
+            continue
+        seen.add(cid)
+        ch = db.get(LiveChannel, cid) if cid is not None else None
+        name = (ch.guide_name or ch.name) if ch is not None else None
+        out.append((name or "another channel", titles.get(lease.stream_key) if lease.stream_key else None,
+                    lease.programme_end))
+    return out
+
+
 async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.Future"):
     """Open the upstream for a channel this request is the first to ask for."""
     # Free the provider from the stream checker now, not after the recording
@@ -6115,6 +6154,17 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   phase=phase, fresh_since=open_began,
                                                   account=_account_key(ch_provider))
     except RecordingProtected:
+        if kind == "live":
+            # A viewer is told, on the player, which recording holds the
+            # connection and what can still be watched (#915). Only a viewer
+            # Jellyfin said is NOT a recording is ever refused here
+            # (acquire_lease), so a recording never saves this picture.
+            from services import livetv_slate
+            lines = livetv_slate.recording_protected(
+                _protecting_recordings(db, ch.provider_id if ch else None, _account_key(ch_provider)))
+            slate = await _nothing_on_response(channel_id, lines, "recording protection")
+            if slate is not None:
+                return slate
         raise _TunerRefusal(PROTECTED_REFUSAL_DETAIL)
     if lease is None:
         name = ch.name if ch else f"channel {channel_id}"
