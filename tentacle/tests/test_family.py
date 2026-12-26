@@ -504,6 +504,27 @@ class Requests(Case):
                           "you'll get a message when one's ready to watch."], said)
         co.assert_not_called()
 
+    def test_the_yes_for_a_film_that_came_in_while_the_request_waited(self):
+        # Someone else asked for it too and theirs was approved first: it said
+        # "downloading now; you'll get a message", and no message ever came.
+        here, now = "It's already in the library.", "It's downloading now"
+        for source, file, added, says in (("radarr", None, 0, here), ("radarr", None, 1, now),
+                                          ("provider_1", None, 0, now), ("provider_1", "/films/Dune.mkv", 0, here)):
+            with self.subTest(source=source, file=file, added=added):
+                for model in (mdb.Movie, mdb.MediaRequest, mdb.Notification):
+                    self.db.query(model).delete()
+                self.db.add(mdb.Movie(tmdb_id=1003596, title="Dune", source=source, radarr_path=file))
+                self.db.commit()
+                approvals.hold(self.db, self.ann, "movie", {"tmdb_ids": [1003596]}, tmdb_ids=[1003596])
+                answer = mock.Mock()
+                answer.as_response.return_value = {"added": added, "already_exists": 1 - added, "failed": 0}
+                with mock.patch("services.media_requests.request_movies", return_value=answer), \
+                        mock.patch("services.media_requests.coming_out", return_value=None):
+                    approvals.approve(self.db, self.db.query(mdb.MediaRequest).one().id, self.admin)
+                said = [n[2] for n in self._notes(self.ann) if "said yes" in n[2]]
+                self.assertEqual(1, len(said))
+                self.assertIn(says, said[0])
+
     def test_whether_a_title_is_out_yet(self):
         from services.media_requests import movie_coming_out, series_coming_out
         now = datetime(2026, 10, 23)
