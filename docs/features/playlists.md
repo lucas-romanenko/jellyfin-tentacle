@@ -31,7 +31,12 @@ Always available:
 
 - **Recently Added Movies** — Movies added in the last 30 days
 - **Recently Added TV** — Series with episodes added in the last 30 days
-- **Downloaded Movies** — All content from Radarr
+- **Downloaded Movies** / **Downloaded TV** — every film or show with a real
+  file on the server (not a stream): what Radarr/Sonarr downloaded, and files
+  that were there before, copied in by hand or not listed by Radarr/Sonarr. A
+  file only counts in a Jellyfin library that also holds a Radarr/Sonarr
+  download, so recordings and YouTube stay out. Titles Tentacle has no import
+  date for sort last in "Recently Added" order.
 
 ### Toggling
 
