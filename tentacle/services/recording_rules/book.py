@@ -636,6 +636,12 @@ def _reconcile(db: Session, timers: list, now: datetime, summary: dict, items: l
             # was recorded, and it is still on (or to come).
             journal(db, row, "scan", "lost", f"timer {row.jellyfin_timer_id} is gone and the channel never opened")
             row.state, row.reason, row.jellyfin_timer_id = "lost", "The channel didn't open; booking it again", None
+        elif row.stop > now and row.state == "recording" and _records_on(db, row):
+            # A guide refresh deletes the timer of a programme the guide has
+            # moved, also while it is on; Jellyfin records on to the end it
+            # began with. "Stopped" would also free its connection for
+            # another game in the plan.
+            continue
         elif row.stop <= now and (row.state == "recording" or _pulled(db, row, pre)):
             # (its channel pulled: kept as "recording", the pull list is lost
             # on a restart before the padded end)
@@ -695,6 +701,17 @@ def _pull_seen(db: Session, row: RecordingBooking, pre: timedelta) -> Optional[b
 
 def _pulled(db: Session, row: RecordingBooking, pre: timedelta) -> bool:
     return _pull_seen(db, row, pre) is True
+
+
+def _records_on(db: Session, row: RecordingBooking) -> bool:
+    """Tentacle's running pull of its channel is a recording: Jellyfin still
+    lists it as running (livetv._recording_stream_ids_from_jellyfin)."""
+    try:
+        from routers.livetv import _stream_slots
+        return any(_stream_slots.recording_now(f"channel:{i}") for i in _channel_ids_of(db, row.pool_key))
+    except Exception as e:   # never stop the scan over it
+        logger.debug(f"[Recordings] running pull check: {e}")
+        return False
 
 
 def _never_opened(db: Session, row: RecordingBooking, pre: timedelta) -> bool:
