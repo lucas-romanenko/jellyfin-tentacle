@@ -5856,7 +5856,7 @@ function renderActivity(data) {
       return `<div class="activity-card" data-morph-key="r:${escapeAttr(item.media_type || '')}:${escapeAttr(String(item.tmdb_id || 0))}:${escapeAttr(item.episode || '')}"${_actOpenAttrs(item)}>
         <div class="activity-poster">${poster}</div>
         <div class="activity-info">
-          ${_actTitle(item, escapeAttr(item.title) + (isShow && item.episode ? ' · ' + escapeAttr(_actSearchingLine(item)) : (item.episode ? ' · ' + escapeAttr(item.episode) : '')))}
+          ${_actTitle(item, escapeAttr(item.title) + (item.episode ? ' · ' + escapeAttr(item.episode) : ''))}
           <div class="activity-meta">${item.year || ''} · Ready to watch ${_actFor(item)}</div>
           ${hrs ? `<div class="activity-countdown" style="color:var(--green)">${hrs}</div>` : ''}
           ${_watchOk(item.jellyfin) ? `<div class="activity-actions">${watchButtons(item.jellyfin, 'btn btn-xs')}</div>` : ''}
