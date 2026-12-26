@@ -1940,8 +1940,16 @@ def _resort_by_db_date(items: list, config: dict, db: Session = None) -> list:
     # prefer downloaded_at whenever it is set; VOD has none, and falls back to
     # date_added, which for VOD is its .strm creation (its real arrival). Not
     # max(): a recent date_added must never override an old real download date.
-    def _effective(date_added, downloaded_at):
-        return downloaded_at or date_added
+    # In the Downloaded playlists a provider row without one is a file
+    # Radarr/Sonarr doesn't list (#1042): date_added is its stream's arrival,
+    # so a film copied in years ago went to the front when the provider listed
+    # it. No date: it sorts last.
+    from services.radarr import DOWNLOADED_MOVIES_TAG
+    from services.sonarr import DOWNLOADED_TV_TAG
+    downloads = bool({DOWNLOADED_MOVIES_TAG, DOWNLOADED_TV_TAG} & set(_build_query_params(config).get("tags") or []))
+
+    def _effective(date_added, downloaded_at, source):
+        return downloaded_at or (None if downloads and (source or "").startswith("provider") else date_added)
 
     media_types = config.get("MediaTypes", [])
     date_map = {}  # jellyfin_item_id -> effective date
@@ -1953,8 +1961,8 @@ def _resort_by_db_date(items: list, config: dict, db: Session = None) -> list:
         models.append(Series)
     for model in models:
         for row in db.query(model.jellyfin_item_id, model.tmdb_id, model.date_added,
-                            model.downloaded_at).all():
-            d = _effective(row.date_added, row.downloaded_at)
+                            model.downloaded_at, model.source).all():
+            d = _effective(row.date_added, row.downloaded_at, row.source)
             if not d:
                 continue
             if row.jellyfin_item_id:

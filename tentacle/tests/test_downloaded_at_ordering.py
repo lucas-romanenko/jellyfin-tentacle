@@ -164,6 +164,30 @@ class TestRecentlyAddedSortUsesTheMostRecentArrival(unittest.TestCase):
         self.assertEqual([i["Id"] for i in out], ["j11", "j10"],
                          "a fresh download must rank above an old one re-added to the DB recently")
 
+    def _order(self, tag):
+        """A film copied in by hand years ago (no download date) that the
+        provider listed yesterday, and two downloads."""
+        from models.database import Movie
+        from services.smartlists import _resort_by_db_date
+        db = _db()
+        now = datetime(2026, 12, 26, 12, 0)
+        db.add(Movie(tmdb_id=1, title="Copied in by hand", source="provider_1", date_added=now - timedelta(days=1)))
+        db.add(Movie(tmdb_id=2, title="Downloaded a week ago", source="radarr",
+                     date_added=now - timedelta(days=7), downloaded_at=now - timedelta(days=7)))
+        db.add(Movie(tmdb_id=3, title="Stream downloaded a month ago", source="provider_1",
+                     date_added=now - timedelta(days=90), downloaded_at=now - timedelta(days=30)))
+        db.commit()
+        items = [{"Id": f"j{n}", "Type": "Movie", "Path": f"/m/{n}.mkv", "ProviderIds": {"Tmdb": str(n)}} for n in (1, 2, 3)]
+        cfg = {"MediaTypes": ["Movie"], "Order": {"SortOptions": [{"SortBy": "DateCreated", "SortOrder": "Descending"}]},
+               "ExpressionSets": [{"Expressions": [{"MemberName": "Tags", "Operator": "Contains", "TargetValue": tag}]}]}
+        return [i["Id"] for i in _resort_by_db_date(items, cfg, db)]
+
+    def test_a_file_without_a_download_date_sorts_last_in_downloaded_movies(self):
+        self.assertEqual(["j2", "j3", "j1"], self._order("Downloaded Movies"))
+
+    def test_other_playlists_still_go_by_the_streams_arrival(self):
+        self.assertEqual(["j1", "j2", "j3"], self._order("Recently Added Movies"))
+
     def test_other_sorts_are_untouched(self):
         from services.smartlists import _resort_by_db_date
         db = _db()
