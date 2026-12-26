@@ -644,9 +644,17 @@ class SubtitleJob(Base):
     # household wants a language it didn't cover (`languages`).
     state = Column(String, nullable=False, default="queued", index=True)
     # Lower first: 0 someone is watching it and asked, 1 someone is watching
-    # it, 2 the rest of their season, 3 a title just added.
+    # it, 2 the rest of their season, 3 a title just added. Only what someone
+    # watches (`wanted`) is fetched from the subtitle site; the rest is read
+    # out of the file only.
     priority = Column(Integer, nullable=False, default=3)
     languages = Column(String, nullable=True)          # what it covered, "eng,fre"
+    # Languages someone watching it wants from the subtitle site (they play it
+    # with subtitles on and the file lacks them), and the ones already asked
+    # for there: only these are ever fetched, never the whole household's
+    # languages for every title (the site allows 5 downloads a day).
+    wanted = Column(String, nullable=True)             # "eng,fre"
+    fetched = Column(String, nullable=True)            # "eng"
     method = Column(String, nullable=True)             # file (local read) | stream (background read) | none
     bytes_read = Column(Integer, nullable=True)
     attempts = Column(Integer, default=0)

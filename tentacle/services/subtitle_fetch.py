@@ -1,11 +1,15 @@
 """Subtitles in a language the file doesn't carry, from a subtitle site.
 
-Through Jellyfin: its remote subtitle search asks the subtitle plugins it
-has (Open Subtitles) by the title's ids (IMDb/TMDB, season and episode), and
-hands over the file. Tentacle picks one, lines it up with the film's sound
-(services.subtitle_sync, from the speech pattern the extraction kept) and
-writes it beside the title like its own. "Subtitles wrong? Get another"
-(`another`) remembers the one that was wrong and takes the next.
+Tentacle asks OpenSubtitles.com itself (services/opensubtitles.py: its own
+app key, an admin's optional account under Server > Settings) by the
+title's ids (IMDb/TMDB, an episode by its show's id with season and
+episode). Where that can't answer (no app key in this build, the day's
+downloads used up) and the install has Jellyfin's Open Subtitles plugin,
+Jellyfin's remote subtitle search is used instead, as before. Tentacle picks
+one, lines it up with the film's sound (services.subtitle_sync, from the
+speech pattern the extraction kept) and writes it beside the title like its
+own. "Subtitles wrong? Get another" (`another`) remembers the one that was
+wrong and takes the next.
 """
 import asyncio
 import logging
@@ -13,13 +17,15 @@ from pathlib import Path
 from typing import Optional
 
 from models.database import SubtitleFile, SubtitleTried
-from services import watch_prefs
+from services import opensubtitles, watch_prefs
 from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
 
-def _search(db, item_id: str, lang: str) -> list:
+def _jellyfin_search(db, item_id: str, lang: str) -> list:
+    """Jellyfin's remote subtitle search: answers only where its Open
+    Subtitles plugin is installed and signed in."""
     import requests
     from services.subtitles import _jellyfin
     url, key = _jellyfin(db)
@@ -31,7 +37,40 @@ def _search(db, item_id: str, lang: str) -> list:
     return r.json() or []
 
 
+def _series(db, item: dict) -> Optional[dict]:
+    if item.get("Type") != "Episode" or not item.get("SeriesId"):
+        return None
+    from services.subtitles import jellyfin_items
+    found = jellyfin_items(db, [item["SeriesId"]])
+    return found[0] if found else None
+
+
+def _search(db, item: dict, lang: str, own_site: bool = True) -> list:
+    """The subtitles on offer: OpenSubtitles.com asked by Tentacle, else
+    (no app key, the day's downloads used up, the site failing) Jellyfin's
+    plugin where the install has one."""
+    if own_site and opensubtitles.available():
+        try:
+            return opensubtitles.search(db, item, lang, _series(db, item))
+        except Exception as e:
+            logger.info(f"[Subtitles] {item.get('Name')}: {opensubtitles.NAME} not asked ({type(e).__name__}); "
+                        f"Jellyfin's subtitle plugin, if it has one")
+    try:
+        return _jellyfin_search(db, item["Id"], lang)
+    except Exception as e:
+        logger.info(f"[Subtitles] {item.get('Name')}: Jellyfin's subtitle search failed ({type(e).__name__})")
+        return []
+
+
+def resting() -> bool:
+    """True while Tentacle's own site can't be asked for now (the day's
+    downloads used up): a language not fetched is asked for again later."""
+    return bool(opensubtitles.app_key()) and not opensubtitles.available()
+
+
 def _download(db, subtitle_id: str) -> bytes:
+    if subtitle_id.startswith("os:"):
+        return opensubtitles.download(db, subtitle_id)
     import requests
     from services.subtitles import _jellyfin
     url, key = _jellyfin(db)
@@ -75,7 +114,7 @@ async def fetch(db, item: dict, media: Path, lang: str, another: bool = False) -
     tried = {t.source_ref for t in db.query(SubtitleTried).filter(SubtitleTried.jellyfin_item_id == item_id,
                                                                     SubtitleTried.language == lang).all()}
     try:
-        results = await asyncio.to_thread(_search, db, item["Id"], lang)
+        results = await asyncio.to_thread(_search, db, item, lang)
     except Exception as e:
         logger.info(f"[Subtitles] {item.get('Name')}: the subtitle site search failed ({type(e).__name__})")
         return None
@@ -86,9 +125,23 @@ async def fetch(db, item: dict, media: Path, lang: str, another: bool = False) -
         return None
     speech_file = subtitle_sync.speech_path(item_id)
     speech = speech_file.read_bytes() if speech_file.exists() else b""
-    for choice in choices[:3]:
+    fell_back, tries = False, 0
+    while choices and tries < 3:      # at most 3 downloads per source: each may count against the day's allowance
+        choice = choices.pop(0)
+        tries += 1
         try:
             text = decode(await asyncio.to_thread(_download, db, str(choice["Id"])))
+        except opensubtitles.Unavailable as e:
+            logger.info(f"[Subtitles] {item.get('Name')}: {opensubtitles.NAME} gave none now ({e})")
+            if fell_back:
+                return None
+            fell_back = True        # once: Jellyfin's plugin, where the install has one
+            try:
+                more = await asyncio.to_thread(_search, db, item, lang, False)
+            except Exception:
+                more = []
+            choices, tries = rank(more, tried), 0
+            continue
         except Exception as e:
             logger.info(f"[Subtitles] {item.get('Name')}: subtitle {choice.get('Id')} not downloaded ({type(e).__name__})")
             continue

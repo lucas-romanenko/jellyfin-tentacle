@@ -115,7 +115,7 @@ async def playing(item_id: str, db: Session = Depends(get_db), user: TentacleUse
     """The plugin: someone started this title (its season's next episodes follow)."""
     await _theirs(db, user, item_id)
     try:
-        n = await asyncio.to_thread(subtitles.on_play, db, item_id)
+        n = await asyncio.to_thread(subtitles.on_play, db, item_id, user)
     except Exception as e:
         logger.info(f"[Subtitles] {item_id} not queued: {type(e).__name__}")
         n = 0

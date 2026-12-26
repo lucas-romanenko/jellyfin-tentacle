@@ -858,11 +858,26 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   `.strm` title removed (`media_files`) takes the subtitles beside it that
   have a `subtitle_files` row, unless a download shares the stem; anyone
   else's stay (test_wrong_match).
-- **A language the file lacks**: Jellyfin's remote subtitle search
-  (`/Items/{id}/RemoteSearch/Subtitles/{lang}`, the Open Subtitles plugin,
-  which needs a login even to search) and `/Providers/Subtitles/Subtitles/{id}`
-  for the file. Best first: SRT, not tried (`subtitle_tried`), not forced,
-  hash match, most downloaded; one that runs past the film's end is skipped.
+- **A language the file lacks**: only for the person watching, with subtitles
+  on, in their languages (`subtitles.wanted_languages`: mode always, or
+  foreign when the default sound track isn't one of theirs), recorded on the
+  job (`wanted`; `fetched` = asked already, so a replay doesn't ask again).
+  The season ahead, new downloads and Get-ready reads never fetch: a home
+  gets 5 downloads a day. Tentacle asks OpenSubtitles.com itself
+  (`services/opensubtitles.py`: its own app key `APP_KEY`, one per app as the
+  site's terms ask; an admin's optional account `opensubtitles_username` /
+  `opensubtitles_password` under Server > Settings > Services gives that
+  account's allowance). Search by IMDb/TMDB id (an episode by its show's id +
+  season/episode; params sorted, lower case), `POST /download {file_id}` ->
+  a link to the plain file. 406 (the day used up) rests the site until
+  `reset_time_utc`; meanwhile, and in a build with no app key, Jellyfin's
+  remote subtitle search (`/Items/{id}/RemoteSearch/Subtitles/{lang}`, its
+  Open Subtitles plugin, signed in) is used as before. The fetched text
+  says where it came from ("English from OpenSubtitles.com"): the site's
+  attribution, also on the Subtitles & skipping page. Best first: SRT, not
+  tried (`subtitle_tried`), not forced, not machine-translated, hash match,
+  most downloaded; one that runs past the film's end is skipped; at most 3
+  downloads per source.
   Lined up (`subtitle_sync.fit`): every shift within 90 s at 7 frame-rate
   ratios, scored by how much of the subtitle lands on speech (bit counts on
   ints), applied only when it beats the timing as it came by 8 points AND

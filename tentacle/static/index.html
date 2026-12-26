@@ -2976,6 +2976,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
               <label><input type="radio" name="wch-mode" value="always" onchange="wchSave({subtitle_mode: this.value})"> <span><b>Always</b></span></label>
               <label><input type="radio" name="wch-mode" value="foreign" onchange="wchSave({subtitle_mode: this.value})"> <span><b>Only when the sound isn&rsquo;t in my language</b></span></label>
             </div>
+            <p class="fam-hint">A title without them gets them when you play it. Subtitles provided by OpenSubtitles.com.</p>
           </div>
           <div class="card wch-card">
             <div class="mych-step-title">Skipping</div>
@@ -4041,6 +4042,19 @@ body.offline-mode .sidebar-footer button { display: none !important; }
                 <label class="form-label" for="logodev_api_key">Logo.dev API Key</label>
                 <input class="form-input mono" id="logodev_api_key" type="password" placeholder="pk_...">
                 <div class="form-hint">Optional. Enables streaming service logos on playlist artwork. Get a key at logo.dev</div>
+              </div>
+
+              <hr class="divider">
+              <div class="section-title">Subtitles</div>
+              <p class="form-hint" style="margin:-6px 0 14px">Subtitles a title doesn&rsquo;t have are fetched from OpenSubtitles.com with nothing to set up, only for the person watching and only in their languages. That is about 5 a day for your home; sign in to a free OpenSubtitles.com account for more.</p>
+              <div class="form-group">
+                <label class="form-label" for="opensubtitles_username">OpenSubtitles.com account <span style="color:var(--text3);font-size:12px">(optional)</span></label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input class="form-input" id="opensubtitles_username" type="text" autocomplete="off" placeholder="Username" style="flex:1;min-width:140px">
+                  <input class="form-input" id="opensubtitles_password" type="password" autocomplete="new-password" placeholder="Password" style="flex:1;min-width:140px">
+                  <button class="btn btn-secondary" onclick="testConnection('opensubtitles')">Test</button>
+                </div>
+                <div class="form-hint">Free at opensubtitles.com. With an account, your home gets that account&rsquo;s daily subtitles instead.</div>
               </div>
 
               <!-- Music services: shown only while the Music module is on -->

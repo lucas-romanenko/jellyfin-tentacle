@@ -51,7 +51,7 @@ SENSITIVE_KEYS = {"tmdb_bearer_token", "tmdb_api_key", "radarr_api_key", "sonarr
                   "jellyfin_api_key", "trakt_client_id", "mdblist_api_key", "vod_token_secret",
                   "youtube_api_key", "internal_secret", "webhook_secret",
                   "logodev_api_key", "pushover_app_token", "pushover_user_key",
-                  "qbittorrent_password", "webpush_private_key"} | MUSIC_SECRET_KEYS
+                  "qbittorrent_password", "webpush_private_key", "opensubtitles_password"} | MUSIC_SECRET_KEYS
 
 # Signing keys: session_secret signs the dashboard's session cookies,
 # vod_token_secret the .strm playback tokens, webpush_private_key the Web Push
@@ -63,7 +63,7 @@ NEVER_SERVED = {"session_secret", "vod_token_secret", "webpush_private_key"}
 # Passwords and shared secrets show no characters at all; API keys keep
 # their last four so the admin can tell which key is saved.
 PASSWORD_KEYS = {"navidrome_password", "music_webhook_secret", "internal_secret", "webhook_secret",
-                 "qbittorrent_password"}
+                 "qbittorrent_password", "opensubtitles_password"}
 
 
 def _shown(result: dict) -> dict:
@@ -92,6 +92,8 @@ class ConnectionTest(BaseModel):
     url: Optional[str] = None
     api_key: Optional[str] = None
     bearer_token: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
 
 
 @router.get("")
@@ -194,6 +196,9 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         if (get_setting(db, key, None) or "") != (value or ""):
             changed = True
         set_setting(db, key, value)
+    if {"opensubtitles_username", "opensubtitles_password"} & set(body.settings):
+        from services import opensubtitles
+        opensubtitles.forget_login()        # the next fetch signs in with what was saved
 
     if "youtube_proxy" in body.settings:
         from services.youtube import traffic
@@ -322,6 +327,17 @@ def _trigger_post_setup_scan():
 
 @router.post("/test")
 def test_connection(body: ConnectionTest, db: Session = Depends(get_db)):
+    if body.type == "opensubtitles":
+        from services import opensubtitles
+        login = None
+        if (body.username or "").strip() and body.password and not looks_masked(body.password):
+            login = (body.username.strip(), body.password)
+        try:
+            return {"success": True, "message": opensubtitles.check_login(db, login)}
+        except opensubtitles.Unavailable as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(400, f"OpenSubtitles.com didn't answer ({type(e).__name__})")
     if body.type == "tmdb":
         from services.tmdb import get_tmdb_token
         token = body.bearer_token if (body.bearer_token and not looks_masked(body.bearer_token)) else get_tmdb_token(db)

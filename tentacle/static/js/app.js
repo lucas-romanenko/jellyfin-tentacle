@@ -1680,7 +1680,7 @@ const SETTINGS_TEXT_FIELDS = [
   'sonarr_url', 'sonarr_api_key',
   'jellyfin_url', 'jellyfin_api_key', 'jellyfin_public_url', 'tentacle_public_url',
   'recently_added_days', 'tmdb_match_threshold',
-  'trakt_client_id', 'logodev_api_key',
+  'trakt_client_id', 'logodev_api_key', 'opensubtitles_username', 'opensubtitles_password',
   'pushover_app_token', 'pushover_user_key',
   'hybrid_series_layout',
   // Music
@@ -2134,6 +2134,10 @@ async function testConnection(type) {
   const configs = {
     tmdb: { bearer_token: document.getElementById('tmdb_bearer_token')?.value.trim() },
     mdblist: { api_key: document.getElementById('mdblist_api_key')?.value.trim() },
+    opensubtitles: {
+      username: document.getElementById('opensubtitles_username')?.value.trim(),
+      password: document.getElementById('opensubtitles_password')?.value
+    },
     radarr: {
       url: document.getElementById('radarr_url')?.value.trim(),
       api_key: document.getElementById('radarr_api_key')?.value.trim()
