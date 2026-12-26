@@ -67,9 +67,10 @@ class StillBounded(unittest.IsolatedAsyncioTestCase):
         # grace starts; the last one (15 s and its jitter) may start inside it.
         self.assertLessEqual(sum(slept), 1.2 + livetv._DENIED_GRACE + 15 * 1.2 + 0.1)
 
-    async def test_404_still_stops(self):
+    async def test_404_still_stops_a_viewer(self):
+        """A recording waits it out for a while: test_livetv_recording_denied_grace."""
         script = {PANEL: [_redirect(), _resp(404, PANEL)], TOKENIZED: [_live([A], then=_dropped())]}
-        body, log, slept = await _play(script, failure_budget=120, is_recording=lambda: True)
+        body, log, slept = await _play(script, failure_budget=120, is_recording=lambda: False)
         self.assertEqual(A, body)
         self.assertEqual(1, len(slept))
 

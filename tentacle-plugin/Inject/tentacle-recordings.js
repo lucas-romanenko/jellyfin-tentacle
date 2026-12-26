@@ -31,7 +31,8 @@
   'use strict';
 
   var POLL_MS = 30000;
-  var R = { active: false, tab: 0, container: null, poll: null, socket: null, seq: 0, items: {}, show: null, last: null, rowsY: 0 };
+  var R = { active: false, tab: 0, container: null, poll: null, socket: null, seq: 0, items: {}, show: null, last: null,
+    key: '', y: {}, fromRows: false };
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -51,6 +52,14 @@
     return t === 3 || t === 4 ? t : 0;
   }
 
+  // The show whose recordings are open is in the address (…?tab=3&show=Evening%20Show), so Back
+  // closes it, and a reload or the way back from the player finds it again.
+  function routeShow() {
+    var m = (location.hash || '').match(/[?&]show=([^&]+)/);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]) || null; } catch (e) { return null; }
+  }
+
   function fmtTime(t) { return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
   function dayOf(t) {
     var today = new Date(); today.setHours(0, 0, 0, 0);
@@ -67,25 +76,45 @@
   function onRoute() {
     var t = routeTab();
     if (!t) { deactivate(); return; }
-    activate(t);
+    activate(t, t === 3 ? routeShow() : null);
   }
 
-  function activate(tab) {
+  // Where each view was scrolled to, kept while people go to a show, the player or a details page and back.
+  function keepScroll() {
+    var body = R.container && R.container.querySelector('.tr-body');
+    if (body) R.y[R.key] = body.scrollTop;
+  }
+
+  function activate(tab, show) {
     if (window.TentacleStandAside && window.TentacleStandAside()) return; // TV layout: Jellyfin's pages
     ensureContainer();
-    var first = !R.active;
+    var first = !R.active, key = tab + '|' + (show || ''), changed = first || key !== R.key;
+    if (changed && !first) keepScroll();
+    var y = R.y[key];
     R.active = true;
     R.tab = tab;
+    R.show = show;
+    R.key = key;
+    if (!show) R.fromRows = false;
     document.body.classList.add('tentacle-recordings-active');
     R.container.style.display = 'flex';
     if (first || !R.container.firstChild) renderShell();
     else markTab();
+    if (changed) {
+      var body = R.container.querySelector('.tr-body');
+      // the list is here already (a show and back, the player and back): shown at once, then read again
+      if (tab === 3 && R.last && (!first || y !== undefined)) body.innerHTML = renderRecordings(R.last);
+      else if (!first) body.innerHTML = LOADING;
+      body.scrollTop = y || 0;
+    }
     load();
     if (!R.poll) R.poll = setInterval(function () { watchSocket(); if (!document.hidden) load(); }, POLL_MS);
     watchSocket();
   }
 
   function deactivate() {
+    if (!/^#\/?(video|details)\b/.test(location.hash)) { R.y = {}; R.fromRows = false; }
+    else if (R.active) keepScroll(); // they come back from there
     if (!R.active) return;
     R.active = false;
     document.body.classList.remove('tentacle-recordings-active');
@@ -103,7 +132,11 @@
       var sh = e.target.closest('[data-show],[data-shows-back]');
       if (sh && R.tab === 3) {
         e.preventDefault();
-        openShow(sh.hasAttribute('data-shows-back') ? null : sh.getAttribute('data-show'));
+        if (!sh.hasAttribute('data-shows-back')) {
+          R.fromRows = true;
+          location.hash = '#/livetv?tab=3&show=' + encodeURIComponent(sh.getAttribute('data-show'));
+        } else if (R.fromRows) history.back();
+        else location.hash = '#/livetv?tab=3';
         return;
       }
       var a = e.target.closest('[data-item]');
@@ -129,15 +162,7 @@
   var ICON_BACK = '<svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>';
   var ICON_TICK = '<svg viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
 
-  // A show card opens that show's recordings in place of the rows; Shows goes back (to where it was).
-  function openShow(title) {
-    var body = R.container.querySelector('.tr-body');
-    if (title) R.rowsY = body.scrollTop;
-    R.show = title || null;
-    if (!R.last) return;
-    body.innerHTML = renderRecordings(R.last);
-    body.scrollTop = R.show ? 0 : R.rowsY;
-  }
+  var LOADING = '<div class="tr-none">Loading…</div>';
 
   function renderShell() {
     R.container.innerHTML =
@@ -149,7 +174,7 @@
           '<a class="tr-seg" data-tab="4" href="#/livetv?tab=4">Scheduled</a>' +
         '</div>' +
       '</div>' +
-      '<div class="tr-body"><div class="tr-none">Loading…</div></div>';
+      '<div class="tr-body">' + LOADING + '</div>';
     markTab();
   }
 
@@ -187,9 +212,31 @@
       if (seq !== R.seq || !R.active || R.tab !== tab) return;
       var body = R.container.querySelector('.tr-body');
       var y = body.scrollTop;
+      // the page is read again every 30 s: what is open and where the keyboard is stay
+      var open = body.querySelector('.tr-preview[open]'), at = focusIn(body);
       body.innerHTML = html;
+      if (open && (open = body.querySelector('.tr-preview'))) open.open = true;
+      if (at) refocus(body, at);
       body.scrollTop = y;
     });
+  }
+
+  // The card, Shows button or folded list with the keyboard on it: [attribute, value, which of them].
+  function focusIn(body) {
+    var el = document.activeElement;
+    if (!el || !body.contains(el)) return null;
+    if (el.tagName === 'SUMMARY') return ['summary'];
+    var attr = ['data-item', 'data-show', 'data-shows-back'].filter(function (a) { return el.hasAttribute(a); })[0];
+    return attr ? [attr, el.getAttribute(attr), sameCards(body, attr, el.getAttribute(attr)).indexOf(el)] : null;
+  }
+  // a recording has a card in Recently recorded and one in its own row
+  function sameCards(body, attr, value) {
+    return Array.prototype.filter.call(body.querySelectorAll('[' + attr + ']'), function (e) { return e.getAttribute(attr) === value; });
+  }
+  function refocus(body, at) {
+    var same = at[0] === 'summary' ? body.querySelectorAll('summary') : sameCards(body, at[0], at[1]);
+    var el = same[at[2] || 0] || same[0];
+    if (el) el.focus({ preventScroll: true });
   }
 
   // Tentacle's list (its rules and Jellyfin's own timers); Jellyfin's timers alone
@@ -370,7 +417,7 @@
     var items = (r && r.Items) || [];
     if (!items.length) return '<div class="tr-none">No recordings yet. Record from the guide, or follow a team in Tentacle.</div>';
     var g = groupRecordings(items, Date.now());
-    var show = R.show && g.shows.filter(function (s) { return s.title === R.show; })[0];
+    var show = R.show && g.shows.filter(function (s) { return s.title.toLowerCase() === R.show.toLowerCase(); })[0];
     if (!show) R.show = null;
     if (show) {
       return '<div class="tr-showtop"><button class="tr-back tr-showback" data-shows-back title="Shows">' + ICON_BACK + '<span>Shows</span></button>' +

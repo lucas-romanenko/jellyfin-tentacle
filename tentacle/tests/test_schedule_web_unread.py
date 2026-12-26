@@ -21,7 +21,8 @@ def _function(name):
 
 
 HARNESS = r"""
-var ANSWERS = %s, body = { innerHTML: '', scrollTop: 0 };
+var ANSWERS = %s, body = { innerHTML: '', scrollTop: 0, querySelector: function () { return null; } };
+function focusIn() { return null; }
 var R = { seq: 0, tab: 4, active: true, items: {}, container: { querySelector: function () { return body; } } };
 function api() { return { getCurrentUserId: function () { return 'u1'; } }; }
 function apiGet(path) {
