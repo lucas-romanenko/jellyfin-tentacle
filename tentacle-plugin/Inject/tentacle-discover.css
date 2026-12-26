@@ -620,6 +620,11 @@
 .md-act-section-header svg {
   opacity: 0.5;
 }
+.md-act-section-note {
+  font-size: 13px;
+  color: rgba(200, 195, 220, 0.6);
+  margin: -6px 0 14px;
+}
 .md-act-section-count {
   font-size: 12px;
   background: rgba(139, 128, 255, 0.12);
