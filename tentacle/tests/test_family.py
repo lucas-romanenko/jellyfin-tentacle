@@ -454,6 +454,24 @@ class Requests(Case):
         approvals.hold(self.db, self.ann, "movie", {"tmdb_ids": [438631]}, tmdb_ids=[438631])
         self.assertEqual(1, self.db.query(mdb.MediaRequest).count())
 
+    def test_more_than_can_wait_is_said_not_lost(self):
+        # The 51st was dropped, and the person told "Sent to Lucas to approve".
+        def ask(*ids):
+            r = approvals.hold(self.db, self.ann, "movie", {"tmdb_ids": list(ids)}, tmdb_ids=list(ids))
+            return r["pending"], r["failed"], r["detail"]
+        full = "You have 50 requests waiting for Lucas, the most there can be."
+        self.assertEqual((48, 0), ask(*range(1, 49))[:2])
+        self.assertEqual((3, 2, "3 sent to Lucas to approve, 2 not sent. " + full), ask(1, 101, 102, 103, 104))
+        self.assertEqual((0, 1, f"Not sent. {full} Ask again when some are answered."), ask(105))
+        self.assertEqual((1, 0), ask(102)[:2])      # waiting already
+        self.assertEqual(50, self.db.query(mdb.MediaRequest).count())
+        from fastapi import HTTPException
+        from routers import music
+        with mock.patch.object(music, "_album_title", return_value="Abbey Road"), \
+                self.assertRaises(HTTPException) as e:
+            music.music_request(music.AlbumRequest(mbid="b" * 36), request=None, db=self.db, user=self.ann)
+        self.assertIn("Not sent.", e.exception.detail)
+
     def test_approve_runs_it_as_the_person(self):
         approvals.hold(self.db, self.ann, "series", {"tmdb_ids": [1399], "monitor": "pilot"}, tmdb_ids=[1399])
         row = self.db.query(mdb.MediaRequest).one()
