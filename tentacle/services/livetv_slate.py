@@ -106,15 +106,19 @@ def _fit(text: str, room: int) -> str:
 _LINE1, _LINE2 = 48, 56
 
 
-def recording_protected(recordings: list, tz=None) -> tuple:
+def recording_protected(recordings: list, tz=None, now: Optional[datetime] = None) -> tuple:
     """The slate when recording protection refused a viewer (#915): which
     recording holds the connection, until about when, and what can still be
     watched (a channel being recorded is shared at no cost). `recordings`:
     (channel name, programme title or None, programme end or None) of each
-    recording running on that provider account."""
+    recording running on that provider account. No time is promised when
+    an end is unknown or already past (a recording in its post-padding still
+    holds the connection)."""
     tz = tz or datetime.now().astimezone().tzinfo
+    now = now or datetime.now(timezone.utc)
     recs = [r for r in recordings if r and r[0]]
-    ends = [r[2] for r in recs if r[2] is not None]
+    ends = [r[2] if r[2] is None or r[2].tzinfo else r[2].replace(tzinfo=timezone.utc) for r in recs]
+    ends = ends if ends and all(e is not None and e > now for e in ends) else []
     title = "Live TV paused for a recording"
     if not recs:
         return (title, "A recording is using the provider connection",
@@ -163,7 +167,7 @@ async def _render(lines: tuple) -> Optional[bytes]:
             path = os.path.join(d, f"{i}.txt")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-            draws.append(f"drawtext=fontfile='{font}':textfile='{path}':fontsize={size}:fontcolor={color}"
+            draws.append(f"drawtext=fontfile='{font}':textfile='{path}':expansion=none:fontsize={size}:fontcolor={color}"
                          f":x=(w-text_w)/2:y=(h-text_h)/2+{dy}")
         args = [ffmpeg, "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", f"color=c=0x101418:s=1280x720:r=30:d={SECONDS}",

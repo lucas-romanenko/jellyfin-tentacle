@@ -2130,7 +2130,12 @@ def _add_phase(phases: dict, number: str, phase: tuple) -> None:
 def _add_title(out: "_RecordingAnswer", number: str, timer: dict, now: "datetime") -> None:
     """The programme name of the timer whose phase the channel took."""
     name = (timer.get("Name") or "").strip()
-    if name and (number not in out.titles or out.phases.get(number) == _timer_phase(timer, now)):
+    if out.phases.get(number) == _timer_phase(timer, now):
+        if name:
+            out.titles[number] = name
+        else:
+            out.titles.pop(number, None)
+    elif name and number not in out.titles:
         out.titles[number] = name
 
 
@@ -2460,6 +2465,7 @@ def _recording_lookup_done(task):
         cache["failures"] = cache.get("failures", 0) + 1
         cache["retry_at"] = now + min(60.0, _RECORDING_LOOKUP_TTL * 2 ** (cache["failures"] - 1))
         cache["phases"] = {}
+        cache["titles"] = {}
         _stream_slots.reset_phases()      # #300: no answer, every recording is inside its programme
         if cache["failures"] == 1:
             logger.warning(f"[LiveTV] Could not ask Jellyfin which channels are recording ({failure}); "
@@ -6154,11 +6160,12 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   phase=phase, fresh_since=open_began,
                                                   account=_account_key(ch_provider))
     except RecordingProtected:
-        if kind == "live":
+        if kind == "live" and _recording_answer_is_current(since=open_began):
             # A viewer is told, on the player, which recording holds the
-            # connection and what can still be watched (#915). Only a viewer
-            # Jellyfin said is NOT a recording is ever refused here
-            # (acquire_lease), so a recording never saves this picture.
+            # connection and what can still be watched (#915). Only when a
+            # Jellyfin answer issued after this open began says it is NOT a
+            # recording: one that opened just now could be taken for a viewer
+            # on an older answer, and must never save this picture.
             from services import livetv_slate
             lines = livetv_slate.recording_protected(
                 _protecting_recordings(db, ch.provider_id if ch else None, _account_key(ch_provider)))

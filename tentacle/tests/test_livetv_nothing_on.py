@@ -103,6 +103,10 @@ class Picture(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data and data[:1] == b"G" and len(data) % 188 == 0)
             self.assertIs(data, await S.picture(("ESPN+: Houston vs. #24 Baylor", "starts Friday at 8:00 PM")))
 
+    async def test_a_percent_sign_in_a_guide_title_still_renders(self):
+        with patch.object(S, "SECONDS", 2):
+            self.assertTrue(await S.picture(("Live TV paused for a recording", "Recording 100% Hockey %{pts} on TSN 4", "x")))
+
 
 class _Db(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -320,7 +324,7 @@ class RecordingProtection(_Db):
         self.recording = {8}
         rec = await self.slots.acquire_lease(0, 0, "recording", "channel:8", stream_key="208", provider_id=1)
         self.addCleanup(self.slots.release_lease, rec)
-        rec.programme_end = datetime(2026, 12, 27, 3, 15)       # naive UTC, as Jellyfin's timers
+        rec.programme_end = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)  # naive UTC, as Jellyfin's
         return rec
 
     async def test_a_viewer_is_told_which_recording_holds_the_connection(self):
@@ -339,6 +343,20 @@ class RecordingProtection(_Db):
         self.assertEqual(1, self.slots.protected_refusals, "still counted as a protection refusal")
         self.assertEqual(1, self.slots.active, "only the recording holds a connection")
 
+    async def test_on_an_older_answer_the_empty_refusal_stands(self):
+        """It may be a recording that opened just now: it must never save the picture."""
+        # Nothing runs when channel 9 opens, so its kind comes from the cached
+        # answer; a recording on 8 opens on the account during that lookup.
+        async def recording_ids(db, **kw):
+            await self.recording_on_8()
+            return {8}
+        with patch.object(livetv, "_recording_channel_ids", recording_ids), \
+                patch.object(livetv, "_recording_answer_is_current", lambda since=None: since is None):
+            with self.assertRaises(livetv._TunerRefusal):
+                await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual([], self.pictures)
+        self.assertEqual(1, self.slots.protected_refusals)
+
     async def test_without_ffmpeg_the_empty_refusal_stands(self):
         await self.recording_on_8()
 
@@ -353,27 +371,40 @@ class RecordingProtection(_Db):
 class ProtectionLines(unittest.TestCase):
     END = datetime(2026, 12, 27, 3, 15)     # 10:15 PM in Toronto (EST)
     EST = timezone(timedelta(hours=-5))
+    NOW = datetime(2026, 12, 27, 2, 0, tzinfo=timezone.utc)
+
+    def lines(self, recs, now=None):
+        return S.recording_protected(recs, self.EST, now or self.NOW)
 
     def test_one_recording(self):
         self.assertEqual(("Live TV paused for a recording", "Recording NHL Hockey on TSN 4",
                           "Watch TSN 4 now, or anything else after 10:15 PM"),
-                         S.recording_protected([("TSN 4", "NHL Hockey", self.END)], self.EST))
+                         self.lines([("TSN 4", "NHL Hockey", self.END)]))
 
     def test_no_title_or_end(self):
         self.assertEqual(("Live TV paused for a recording", "TSN 4 is being recorded",
                           "Watch TSN 4 now, or anything else when it ends"),
-                         S.recording_protected([("TSN 4", None, None)], self.EST))
+                         self.lines([("TSN 4", None, None)]))
 
     def test_two_recordings_take_the_later_end(self):
-        lines = S.recording_protected([("TSN 4", "A", self.END - timedelta(hours=1)), ("CBC", "B", self.END)], self.EST)
+        lines = self.lines([("TSN 4", "A", self.END - timedelta(minutes=30)), ("CBC", "B", self.END)])
         self.assertEqual("2 recordings: TSN 4, CBC", lines[1])
         self.assertEqual("Watch those now, or anything else after 10:15 PM", lines[2])
 
     def test_unknown_recording(self):
-        self.assertEqual(3, len(S.recording_protected([], self.EST)))
+        self.assertEqual(3, len(self.lines([])))
+
+    def test_no_time_once_the_programme_has_ended(self):
+        """In its post-padding a recording still holds the connection."""
+        lines = self.lines([("TSN 4", "NHL Hockey", self.END)], now=self.END.replace(tzinfo=timezone.utc) + timedelta(minutes=5))
+        self.assertEqual("Watch TSN 4 now, or anything else when it ends", lines[2])
+
+    def test_no_time_when_one_end_is_unknown(self):
+        lines = self.lines([("TSN 4", "A", self.END), ("CBC", "B", None)])
+        self.assertEqual("Watch those now, or anything else when they end", lines[2])
 
     def test_long_names_fit_the_picture(self):
-        lines = S.recording_protected([("C" * 60, "T" * 120, self.END)], self.EST)
+        lines = self.lines([("C" * 60, "T" * 120, self.END)])
         self.assertLessEqual(len(lines[1]), S._LINE1, lines)
         self.assertLessEqual(len(lines[2]), S._LINE2, lines)
 
