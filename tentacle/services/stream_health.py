@@ -205,8 +205,11 @@ def check_stream(db, media_type: str, kind: str, stream_id: int, url: str, provi
                     if data["info"]:
                         # Its length (and TMDB id), kept for the wrong-movie
                         # check: no request of its own (#309).
-                        from services.stream_evidence import record_vod_info
-                        record_vod_info(db, provider.id, str(stream_id), data["info"])
+                        try:
+                            from services.stream_evidence import record_vod_info
+                            record_vod_info(db, provider.id, str(stream_id), data["info"])
+                        except Exception as e:   # never changes this check's verdict
+                            logger.debug(f"[Stream health] length of vod {stream_id} not kept: {type(e).__name__}")
                     # Providers signal "unknown vod_id" with an empty info block.
                     if not data["info"] or listed_is_alive:
                         return bool(data["info"])
