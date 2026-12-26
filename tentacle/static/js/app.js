@@ -237,8 +237,10 @@ function renderHealthBadge() {
     badge.title = problem ? 'Problems on the Health page' : 'Things on the Health page that want a decision';
   }
   const clear = document.getElementById('health-all-clear');
-  const real = items.filter(a => a.problem).length;
-  if (clear) clear.style.display = (Object.keys(_healthAlerts).length >= 3 && !real) ? '' : 'none';
+  // It says Radarr, Sonarr, Jellyfin and the providers answer: only once all
+  // of them were asked, and never above a list of warnings or decisions.
+  const asked = ['arr', 'providers', 'jellyfin'].every(k => k in _healthAlerts);
+  if (clear) clear.style.display = asked && !total ? '' : 'none';
 }
 // The counts behind it, fetched once at sign-in (and again on the Health page).
 function loadHealthAlerts() {
@@ -523,8 +525,14 @@ function applyUserRole() {
 }
 
 async function doLogout() {
+  try {
+    const r = await fetch('/api/auth/logout', { method: 'POST' });
+    if (!r.ok) throw new Error();
+  } catch (e) {
+    toast('You are still signed in: Tentacle didn’t answer. Try again.', 'error');
+    return;
+  }
   stopAllPolling();
-  await fetch('/api/auth/logout', { method: 'POST' });
   state.currentUser = null;
   showLoginOverlay();
 }
@@ -539,7 +547,7 @@ function stopAllPolling() {
   if (state._runNowTimer) { clearInterval(state._runNowTimer); state._runNowTimer = null; }
   for (const fn of ['stopActivityPolling', 'stopDownloadPolling', 'stopHealthPolling',
                     'stopYouTubePolling', 'stopLivePolling', 'stopFamilyPolling',
-                    'stopLogStream', 'liveStop']) {
+                    'liveStop']) {
     if (typeof window[fn] === 'function') { try { window[fn](); } catch (_) {} }
   }
 }
@@ -876,7 +884,14 @@ async function api(url, options = {}) {
     merged.body = JSON.stringify(merged.body);
   }
   if (merged.method && merged.method !== 'GET' && typeof live !== 'undefined') live.lastWrite = Date.now();
-  const r = await fetch(url, merged);
+  let r;
+  try {
+    r = await fetch(url, merged);
+  } catch (e) {
+    // The browser's own words ("Failed to fetch", "Load failed") say nothing to a person
+    if (e.name === 'TypeError') e.message = 'Tentacle didn’t answer. Check your connection and try again.';
+    throw e;
+  }
   if (r.status === 401) {
     if (!state.sessionExpired) {
       state.sessionExpired = true;
@@ -889,7 +904,9 @@ async function api(url, options = {}) {
   }
   if (!r.ok) {
     const err = await r.json().catch(() => ({ detail: r.statusText }));
-    throw new Error(err.detail || 'Request failed');
+    // A refused form answers with a list, one entry per field
+    const why = Array.isArray(err.detail) ? err.detail.map(d => d.msg || String(d)).join('; ') : err.detail;
+    throw new Error(why || 'Request failed');
   }
   return r.json();
 }
@@ -1388,6 +1405,42 @@ function editProvider(id) {
   showModal('modal-add-provider');
 }
 
+// One save at a time per form: a second click while the first is on its way
+// would add the same thing twice. Returns null for that second click.
+const _savesRunning = new Set();
+async function saveOnce(key, send) {
+  if (_savesRunning.has(key)) return null;
+  _savesRunning.add(key);
+  try {
+    return (await send()) || {};
+  } finally {
+    _savesRunning.delete(key);
+  }
+}
+
+// A page whose first load failed: what, and Try again, in place of an empty
+// page. Without text the note goes away.
+function pageLoadNote(pageId, text, retry) {
+  const page = document.getElementById(pageId);
+  if (!page) return;
+  page.querySelector('.load-failed')?.remove();
+  // A spinner under the note would say it is still being tried
+  page.querySelectorAll('.loading-state').forEach(e => { e.style.display = text ? 'none' : ''; });
+  if (!text) return;
+  const box = document.createElement('div');
+  box.className = 'empty-state load-failed';
+  box.setAttribute('role', 'alert');
+  const p = document.createElement('p');
+  p.textContent = text;
+  const b = document.createElement('button');
+  b.className = 'btn btn-secondary btn-sm';
+  b.textContent = 'Try again';
+  b.onclick = () => { pageLoadNote(pageId); retry(); };
+  box.append(p, b);
+  const head = page.querySelector('.mych-head');
+  if (head) head.after(box); else page.prepend(box);
+}
+
 async function saveProvider() {
   const id = state.editingProviderId;
   const type = document.getElementById('p-type').value;
@@ -1421,11 +1474,12 @@ async function saveProvider() {
   try {
     let providerId = id;
     if (id) {
-      await api(`/api/providers/${id}`, { method: 'PUT', body });
+      if (!await saveOnce('provider', () => api(`/api/providers/${id}`, { method: 'PUT', body }))) return;
       toast('Provider updated');
     } else {
       if (!isM3u && !body.password) { toast('Password required', 'error'); return; }
-      const result = await api('/api/providers', { method: 'POST', body });
+      const result = await saveOnce('provider', () => api('/api/providers', { method: 'POST', body }));
+      if (!result) return;
       providerId = result.id;
       toast('Provider added — connecting...', 'info');
     }

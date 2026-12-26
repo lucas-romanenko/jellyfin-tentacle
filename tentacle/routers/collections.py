@@ -17,6 +17,7 @@ from services.artwork import generate_playlist_poster, _get_source_tag_from_rule
 _uploaded_artwork: dict[str, bool] = {}
 
 from routers.auth import require_admin
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/collections", tags=["collections"], dependencies=[Depends(require_admin)])
@@ -31,7 +32,7 @@ def upload_playlist_artwork(jellyfin_url: str, jellyfin_key: str, playlist_id: s
         r = requests.post(
             f"{jellyfin_url.rstrip('/')}/Items/{playlist_id}/Images/Primary",
             headers={
-                "X-Emby-Token": jellyfin_key,
+                **jf_headers(jellyfin_key),
                 "Content-Type": "image/png",
             },
             data=image_data,

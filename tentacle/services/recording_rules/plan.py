@@ -9,7 +9,9 @@ before an event channel's slot, a "Live:" listing before one without. A
 later listing of the same programme is a replay: skipped, unless the first
 showing can't be recorded (no connection free), then it's the later showing.
 A keyword rule groups listings by the programme itself (title and
-description) the same way.
+description) the same way, and a later showing of a "Live:" programme it
+recorded in the last MATCHUP_WINDOW is a replay too, once the first has
+left the guide.
 
 A rerun of a game is never recorded: a team rule's listing is checked
 against the team's real schedule (schedule.py: an old game, or none of
@@ -83,6 +85,10 @@ class Event:
     chosen: Optional[int] = 0            # index into options, None = nothing can be recorded
     state: str = "record"                # record | replay | waiting
     reason: str = ""
+    outranked: bool = False              # waiting for a higher-priority rule's recording
+    busy: list = field(default_factory=list)   # outranked: the windows in its way
+    limit: int = 0                       # outranked: its provider's Streams at once
+    off: bool = False                    # skipped by someone, or over: records nothing, takes no connection
 
     @property
     def best(self) -> Option:
@@ -106,6 +112,7 @@ class Recorded:
     channel_raw: str = ""
     from_event: bool = False
     category: str = ""
+    ok: bool = True                     # keyword rules: it surely recorded
 
 
 @dataclass
@@ -191,6 +198,23 @@ def _home_of(rule: Rule, a) -> Optional[bool]:
     return None
 
 
+def _plays_at(rule: Rule, a, lg: dict, schedule: S.Schedule) -> Optional[dict]:
+    """The team whose arena this listing of the league is from, when the
+    rule's team plays there at that time; None otherwise."""
+    away = {g.opponent for g in schedule.games if g.home is False and abs(a.start - g.start) <= TEAM_WINDOW}
+    if not away:
+        return None
+    lst = _listing(a)
+    text = lst.text()
+    around = text + M.fold(a.category) + M.fold(a.channel_raw)
+    host = M.venue_team(text, lg)
+    if host is None or host["id"] not in away or M.league_context(around, lg) is None:
+        return None
+    if M.excluded(lst, lg) or M.other_league(around, lg) or M.any_of(text, rule.excludes):
+        return None
+    return host
+
+
 def _rank(o: Option):
     a = o.airing
     return (a.from_event, not M.is_live_title(a.title), a.start, a.number)
@@ -267,6 +291,22 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
                         host["id"] == rule.team, opponents=list(opponents))
                     break
 
+    # An away game whose listing names only the arena ("Live: NHL Hockey",
+    # "From Lenovo Center in Raleigh.") when no other listing names the team:
+    # the team's schedule has it playing in that arena then.
+    if rule.kind == "team" and schedule is not None:
+        lg = LG.league(rule.league) or {}
+        for a in airings:
+            if (a.pool_key, a.start) in found or a.stop <= now or a.minutes < shortest:
+                continue
+            if rule.channels and a.pool_key not in rule.channels:
+                continue
+            host = _plays_at(rule, a, lg, schedule)
+            if host is not None:
+                found[(a.pool_key, a.start)] = Option(
+                    a, f"the schedule: at the {host.get('short') or host['name']} then", False,
+                    opponents=[host["id"]])
+
     options, reruns = [], []
     for o in sorted(found.values(), key=lambda o: (o.airing.start, o.airing.number)):
         why_not = rerun(rule, o, schedule)
@@ -329,7 +369,44 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
         events.append(ev)
     if rule.kind == "team" and rule.skip_replays and rule.league not in _SERIES_LEAGUES:
         events = _same_matchup(rule, events, recorded, schedule, now, reruns)
+    if rule.kind == "keywords" and rule.skip_replays and recorded:
+        events = _replays_of_recorded(events, recorded, reruns)
     return RulePlan(rule, events, (reruns + near)[:40], reruns)
+
+
+def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
+    """A keyword rule's events left once a replay of a programme it recorded
+    is taken out (to `reruns`), for a first showing that has left the guide
+    (#917). A listing without "Live:" is a replay when the rule's last
+    booking of the same programme (title without "Live:", and description)
+    REPLAY_AFTER to MATCHUP_WINDOW before it surely recorded, and a "Live:"
+    showing of it is among those bookings. The last one decides: a game
+    that stopped early, waited or failed gets its replay as the second
+    chance (a tournament's games share one title and description), and once
+    that replay has recorded, the next is a replay again. A listing with no
+    description ("NHL Hockey") or a guide that never writes "Live:" can't
+    tell a replay from the next game, so those still record; and a listing
+    the rule booked already (a second chance) isn't undone."""
+    out = set()
+    for ev in events if recorded else ():
+        if ev.state == "replay" or any(M.is_live_title(o.airing.title) for o in ev.options):
+            continue
+        ids = {M.identity(o.airing.title, o.airing.description) for o in ev.options
+               if M.fold(o.airing.description).strip()}
+        if not ids:
+            continue
+        mine = [r for r in recorded if M.identity(r.title, r.description) in ids]
+        if any(abs(r.start - o.airing.start) <= GAME_WINDOW for r in mine for o in ev.options):
+            continue    # booked already, maybe moved a little since
+        start = ev.best.airing.start
+        last = [r for r in mine if REPLAY_AFTER <= start - r.start <= MATCHUP_WINDOW]
+        prev = max(last, key=lambda r: r.start) if last else None
+        if prev is not None and prev.ok and any(M.is_live_title(r.title) for r in last):
+            where = f" on {prev.channel_raw}" if prev.channel_raw else ""
+            why = f"a replay of {prev.start:%a} {prev.start.day} {prev.start:%b %H:%M} UTC{where}"
+            reruns.extend(NearMiss(o.airing, why) for o in ev.options)
+            out.add(id(ev))
+    return [e for e in events if id(e) not in out]
 
 
 def _exempt(rule: Rule, listings: list) -> bool:
@@ -381,22 +458,33 @@ def _same_matchup(rule: Rule, events: list, recorded: tuple, schedule: Optional[
 
 @dataclass
 class Window:
-    """A recording that holds a provider connection: padded start to padded end."""
+    """A recording that holds a provider connection: padded start to padded
+    end. `end` is its programme's end: in its after-padding it gives the
+    connection to a recording whose programme starts (#300)."""
     provider_id: Optional[int]
     pool_key: str
     start: datetime
     stop: datetime
     title: str
+    priority: Optional[int] = None      # the rule's, for a rule's recording (None: set elsewhere)
+    event: Optional["Event"] = None     # the game itself (None: set elsewhere)
+    end: Optional[datetime] = None      # the programme's end (None: the padded end)
 
 
-def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str) -> list:
+def _in_use(windows: list, provider_id, start: datetime, stop: datetime, pool_key: str,
+            end: Optional[datetime] = None) -> list:
     """Other channels this provider is recording during [start, stop) (two
-    recordings of one channel share one stream)."""
+    recordings of one channel share one stream). `end`: this one's programme
+    end. Two recordings clash only when each starts (padding included)
+    before the other's programme ends: one in its after-padding is stopped
+    for one opening then (#300, livetv's phases). Not earlier: while a
+    programme runs the newcomer's opens are refused, and Jellyfin drops a
+    timer after about ten refused tries."""
     seen, out = set(), []
     for w in windows:
         if w.provider_id != provider_id or w.pool_key == pool_key or w.pool_key in seen:
             continue
-        if w.start < stop and start < w.stop:
+        if w.start < (end or stop) and start < (w.end or w.stop):
             seen.add(w.pool_key)
             out.append(w)
     return out
@@ -419,18 +507,23 @@ def fit(plans: list, held: list, limit_of) -> list:
             replays.setdefault(id(e.replay_of), []).append(e)
     decided = set()
     for e in events:
-        if e.state == "replay" or id(e) in decided:
-            continue   # a skipped replay, or decided with its first showing below
+        if e.state == "replay" or e.off or id(e) in decided:
+            continue   # a skipped replay, not recorded any more, or decided with its first showing below
         choice = _first_fitting(e, windows, limit_of)
         if choice is not None:
-            e.chosen = choice
+            e.chosen, e.outranked = choice, False
             windows.append(_window(e, e.options[choice]))
             if e.state == "waiting":
                 e.state = "record"
             continue
-        busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key)
+        busy = _in_use(windows, e.best.airing.provider_id, *_padded(e, e.best), e.best.airing.pool_key,
+                       e.best.airing.stop)
         e.chosen, e.state = None, "waiting"
-        e.reason = _busy_reason(limit_of(e.best.airing.provider_id), busy)
+        e.busy, e.limit = busy, limit_of(e.best.airing.provider_id)
+        e.reason = _busy_reason(e.limit, busy)
+        # a better rule's game has the connection: a timer this rule set
+        # earlier gives way (book._give_way), or the first to start would win
+        e.outranked = any(w.priority is not None and w.priority > e.rule.priority for w in busy)
         # its later showing, when there is one
         for r in replays.get(id(e.best), ()):
             if r.rule is not e.rule:
@@ -452,7 +545,8 @@ def _padded(e: Event, o: Option) -> tuple:
 
 def _window(e: Event, o: Option) -> Window:
     s, t = _padded(e, o)
-    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title)
+    return Window(o.airing.provider_id, o.airing.pool_key, s, t, o.airing.title, e.rule.priority, e,
+                  o.airing.stop)
 
 
 def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:
@@ -461,7 +555,7 @@ def _first_fitting(e: Event, windows: list, limit_of) -> Optional[int]:
         if not limit or o.airing.provider_id is None:
             return i
         s, t = _padded(e, o)
-        if len(_in_use(windows, o.airing.provider_id, s, t, o.airing.pool_key)) < limit:
+        if len(_in_use(windows, o.airing.provider_id, s, t, o.airing.pool_key, o.airing.stop)) < limit:
             return i
     return None
 

@@ -8,7 +8,8 @@ list (`recording_sizes`) for the Recordings page's total and its "what would
 go" preview.
 
 - Recordings = Jellyfin's video items whose path is under its recordings
-  folders (`/System/Configuration/livetv`), in the libraries that hold them;
+  folders (`/System/Configuration/livetv`), in the libraries that hold them
+  (in a folder that is also a Movies or Shows library's: only .ts files);
   size = the item's MediaSources size, recorded = its DateCreated. Jellyfin's
   items, so library and disk stay in step: deleting goes through Jellyfin
   (DELETE /Items/{id}), which removes the file and the item.
@@ -110,6 +111,24 @@ def _under(path: str, roots: list) -> bool:
     return any(p.startswith(r.replace("\\", "/") + "/") for r in roots)
 
 
+def _library_paths(jf, roots: list) -> list:
+    """Folders of someone's own Movies or Shows library that Jellyfin records
+    into (its Movie / Series recording path may be the library's folder): the
+    films next to the recordings aren't recordings. Not a library Jellyfin
+    made for its recordings (MediaLocationsCreated)."""
+    cfg = jf.get("/System/Configuration/livetv") or {}
+    made = {(p or "").rstrip("/\\") for p in cfg.get("MediaLocationsCreated") or []}
+    locs = {(loc or "").rstrip("/\\") for lib in jf.get("/Library/VirtualFolders") or []
+            if (lib.get("CollectionType") or "").lower() in ("movies", "tvshows") for loc in lib.get("Locations") or []}
+    return sorted(loc for loc in locs if loc and loc not in made and (loc in roots or _under(loc, roots)))
+
+
+def _is_recording(path: str, roots: list, library: list) -> bool:
+    """Under the recordings folders; in a folder shared with a Movies or Shows
+    library only what Jellyfin records, MPEG-TS files."""
+    return _under(path, roots) and (not _under(path, library) or path.lower().endswith(".ts"))
+
+
 def _users_marks(jf, ids: set) -> tuple:
     """({item id: [names whose favourite]}, {item id: [names part-way through]})
     over every Jellyfin user, for the recordings and their folders."""
@@ -155,6 +174,7 @@ def read(db: Session, jf, now: datetime) -> list:
     """Every recording, with why it's kept. Raises Unreadable."""
     try:
         roots = _recording_paths(jf)
+        library = _library_paths(jf, roots)
         libs, _ = J.recordings_libraries(jf, any_library=True)
         videos, folders = {}, {}
         for lib in libs:
@@ -173,7 +193,7 @@ def read(db: Session, jf, now: datetime) -> list:
         path = it.get("Path")
         if not path:
             raise Unreadable(f"“{it.get('Name') or iid}” has no path")
-        if not _under(path, roots):
+        if not _is_recording(path, roots, library):
             continue        # another library's video next to the recordings: not one
         if not _ID.match(iid):
             raise Unreadable(f"“{it.get('Name') or iid}” has an odd id")
@@ -301,7 +321,8 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None) -> dict:
                 if now_item is None:
                     gone.add(r.item_id)
                     continue
-                if not _under(now_item.get("Path"), _recording_paths(jf)):
+                roots = _recording_paths(jf)
+                if not _is_recording(now_item.get("Path") or "", roots, _library_paths(jf, roots)):
                     error = f"“{r.name}” is no longer in the recordings folder: stopped"
                     break
                 jf.delete_item(r.item_id)

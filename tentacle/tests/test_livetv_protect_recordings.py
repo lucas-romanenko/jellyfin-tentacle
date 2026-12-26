@@ -528,7 +528,7 @@ class BackgroundWork(unittest.TestCase):
                 self.live = self.live_after
         self.ends_after, self.live_after = None, False
         livetv = _livetv()
-        fake_slots = types.SimpleNamespace(recording_active=lambda: self.recording)
+        fake_slots = types.SimpleNamespace(recording_active=lambda *a, **k: self.recording)
         for p in (mock.patch.object(pa, "live_streams_active", lambda: self.live),
                   mock.patch.object(livetv, "_stream_slots", fake_slots),
                   mock.patch.object(pa.time, "sleep", fake_sleep),
@@ -596,12 +596,12 @@ class BackgroundWork(unittest.TestCase):
         calls = {"n": 0}
         real = self.pa.recording_protected
 
-        def flips(db):
+        def flips(db, provider=None):
             calls["n"] += 1
             if calls["n"] == 3:
                 self.recording = True       # starts during the wait
                 self.ends_after = len(self.slept) + 5
-            return real(db)
+            return real(db, provider)
         with mock.patch.object(self.pa, "recording_protected", flips):
             self.live_after = False
             pause()
@@ -636,12 +636,12 @@ class BackgroundWork(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         livetv_src = (root / "routers" / "livetv.py").read_text()
         for what in ("A channel group sync", "A channel sync", "An EPG sync"):
-            self.assertIn(f'refuse_while_recording(db, "{what}")', livetv_src)
+            self.assertIn(f'refuse_while_recording(db, "{what}", db.get(Provider, provider_id))', livetv_src)
         self.assertIn("recording protection is on — not downloading the guide now", livetv_src)
         providers_src = (root / "routers" / "providers.py").read_text()
         for what in ("Testing the provider", "Fetching the provider's categories", "A sync preview",
                      "Testing the provider's addresses"):
-            self.assertIn(f'refuse_while_recording(db, "{what}")', providers_src)
+            self.assertIn(f'refuse_while_recording(db, "{what}", p)', providers_src)
         self.assertIn('refuse_while_recording(db, "A stream check")', (root / "routers" / "health.py").read_text())
         radarr_src = (root / "routers" / "radarr.py").read_text()
         for what in ("A provider migration preview", "A provider migration"):
@@ -726,7 +726,7 @@ class ProtectedWaitIsWallTimePerRun(unittest.TestCase):
     def test_three_concurrent_waiters_count_one_second(self):
         import threading, time as _t
         release = threading.Event()
-        with mock.patch.object(self.pa, "recording_protected", lambda db: not release.is_set()):
+        with mock.patch.object(self.pa, "recording_protected", lambda db, provider=None: not release.is_set()):
             ts = [threading.Thread(target=self.pa.wait_for_recordings, args=(None, "sync"),
                                    kwargs={"poll_seconds": 0.02, "run_id": 5}) for _ in range(3)]
             t0 = _t.monotonic()
@@ -756,7 +756,7 @@ class ProtectedWaitIsWallTimePerRun(unittest.TestCase):
         db.add_all([stuck, waiter])
         db.commit()
         release = threading.Event()
-        with mock.patch.object(self.pa, "recording_protected", lambda d: not release.is_set()):
+        with mock.patch.object(self.pa, "recording_protected", lambda d, provider=None: not release.is_set()):
             t = threading.Thread(target=self.pa.wait_for_recordings, args=(None, "sync"),
                                  kwargs={"poll_seconds": 0.02, "run_id": waiter.id})
             t.start()
@@ -785,7 +785,7 @@ class ButtonsRefuse(unittest.TestCase):
         db.add(Provider(name="P", server_url="http://provider.test", username="u", password="p"))
         set_setting(db, "livetv_protect_recordings", "true")
         db.commit()
-        fake_slots = types.SimpleNamespace(recording_active=lambda: True)
+        fake_slots = types.SimpleNamespace(recording_active=lambda *a, **k: True)
         with mock.patch.object(livetv, "_stream_slots", fake_slots), \
                 mock.patch("requests.get", side_effect=AssertionError("provider contacted")), \
                 mock.patch("requests.Session.get", side_effect=AssertionError("provider contacted")):

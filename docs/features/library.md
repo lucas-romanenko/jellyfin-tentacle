@@ -104,6 +104,7 @@ Instead of resolving each duplicate by hand, Tentacle can resolve them for you. 
     - the torrent is still seeding (connect qBittorrent on the card; Tentacle only reads it, and you can limit it to torrents with one tag),
     - nobody has watched the download yet, so a better copy isn't removed before it's been watched,
     - the download has episodes the stream doesn't have.
+    - the film was downloaded before your provider offered it, so Tentacle never wrote its stream copy (Keep VOD needs one; resolve it yourself).
 
 The rule runs every 15 minutes. It never opens a provider stream: whether a stream plays comes from what Tentacle already knows (stream checks and provider status). A show with episodes that exist only as streams never loses them, in either mode.
 

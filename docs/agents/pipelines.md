@@ -50,7 +50,10 @@ waits its turn for the scan) is queued and runs after it in the same thread,
 never dropped; queued events make one pass, Download outranking MovieAdded
 (#380). A quality upgrade (`isUpgrade`, Radarr and Sonarr) gets the pass
 but no second "ready to watch"; a bad copy being replaced still gets "A new
-copy of ... is ready to watch".
+copy of ... is ready to watch". A title Jellyfin hasn't listed when the
+webhook gives up gets its message from `services/late_imports.py`, once it is
+there (stored as `late_notice:*`, so a restart keeps it; after 3 hours it goes
+out anyway).
 
 **Radarr deletes a movie** (MovieDelete): DB record and `DownloadRequest`s
 removed (its duplicates too, unless Keep VOD is resolving the title or one
@@ -440,7 +443,14 @@ read that row.
   other remake stays with the film whose `.strm` plays it (#627). A film met this
   sync whose `.strm` plays a stream of this provider no longer listed
   anywhere (a complete fetch, Xtream only) is pointed at its current
-  stream in place (#263). Episodes: a file whose episode id no listing of
+  stream in place (#263). A provider that renumbers its films within the
+  ids it already used (#1069): when the stream a film's `.strm` plays is
+  listed as another film of ours with another title, and the film is
+  listed under exactly one other stream, `_follow_renumbered_movies()`
+  marks it (`Movie.renumbered_to/_since`); a complete sync at least
+  `PRUNE_MIN_AGE` later that finds the same moves the `.strm` in place
+  (films may trade ids in one run); any complete sync that doesn't clears
+  the mark. One provider answer never moves a file. Episodes: a file whose episode id no listing of
   the show offers at its SxxEyy (replaced, or renumbered to another SxxEyy)
   gets the id listed there now. `_EpisodeSlots` collects every listing of
   the show (one show can sit under several series ids, e.g. an EN and a DE

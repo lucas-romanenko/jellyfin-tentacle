@@ -39,7 +39,7 @@ def _check_webhook_auth(request: Request, db: Session) -> None:
         )
         return
     provided = request.headers.get("X-Tentacle-Secret") or request.query_params.get("secret") or ""
-    if not (provided and hmac.compare_digest(provided, secret)):
+    if not (provided and hmac.compare_digest(provided.encode(), secret.encode())):
         logger.warning("[Sonarr webhook] Rejected webhook with missing/invalid secret")
         raise HTTPException(401, "Invalid or missing webhook secret")
 
@@ -211,6 +211,9 @@ def sonarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
         episodes = []
     episodes = [e for e in episodes if isinstance(e, dict)]
     logger.info(f"[Sonarr webhook] {event_type} for '{title}' (tmdb:{tmdb_id})")
+    if event_type == "Download":
+        from routers.activity import download_arrived
+        download_arrived("sonarr")
 
     # EpisodeFileDelete with upgrade reason — file is being replaced, ignore
     if event_type == "EpisodeFileDelete":
@@ -313,9 +316,8 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
     ready-to-watch notification (not for quality upgrades only: notify=False,
     unless a bad copy is being replaced). True when the series is in Jellyfin
     and its notification step ran: ready to watch (services.download_readiness)."""
-    import time
     from models.database import get_setting
-    from services.jellyfin import JellyfinService
+    from services.jellyfin import JellyfinService, wait_for_title
     try:
         if not tmdb_id:
             logger.warning(f"[Sonarr webhook] No TMDB ID for '{title}' — scan completed but cannot tag")
@@ -376,6 +378,7 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
         # configured or the series had no tags, and the NameError that followed
         # skipped the plugin notify below.)
         jf_item = None
+        late = False    # Jellyfin doesn't have it: services.late_imports goes on looking
         jf_url = get_setting(db, "jellyfin_url")
         jf_key = get_setting(db, "jellyfin_api_key")
         jf_uid = get_setting(db, "jellyfin_user_id", "")
@@ -401,7 +404,9 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                         f"[Sonarr webhook] '{title}' not in Jellyfin yet, "
                         f"retrying in {wait}s (attempt {attempt + 1}/{max_attempts})"
                     )
-                    time.sleep(wait)
+                    jf_item = wait_for_title(jf, wait, tmdb_id, "Series", title=series_title, prefer_name=folder)
+                    if jf_item:
+                        break
                     if attempt == 1:
                         try:
                             jf.scan_library_without_cancelling()
@@ -442,10 +447,10 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                     f"[Sonarr webhook] '{title}' (tmdb:{tmdb_id}) not found in Jellyfin "
                     f"after {max_attempts} attempts — still looking while Jellyfin scans"
                 )
-                if event_type == "Download":
-                    late_imports.wait_for("series", tmdb_id, title)
+                late = event_type == "Download"
 
         # Add item directly to matching playlists — no Jellyfin tag query needed
+        again = False
         try:
             if jf_item:
                 from services.smartlists import add_item_to_matching_playlists
@@ -453,6 +458,9 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                     db, jf_item["Id"], list(db_series.tags or []), "series", jf_item=jf_item
                 )
                 logger.info(f"[Sonarr webhook] Added '{title}' to {result.get('added_to', 0)} playlist(s)")
+                again = event_type == "Download" and result.get("again", False)
+                if result.get("no_episodes"):   # nothing to play yet: the message waits too
+                    late = event_type == "Download"
             else:
                 logger.info(f"[Sonarr webhook] Skipping playlist update for '{title}' (not in Jellyfin yet)")
 
@@ -465,7 +473,6 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
         # Per-user download notification
         if event_type == "Download":
             try:
-                from models.database import DownloadRequest, create_notification
                 # Build episode label for the message
                 ep_label = ""
                 if episode_count > 1:
@@ -486,42 +493,18 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                 if not notify and not replaced:
                     # Only quality upgrades: the user already has these episodes.
                     logger.info(f"[Sonarr webhook] '{db_series.title}' quality upgrade: nobody notified again")
+                elif late:
+                    late_imports.tell_when_there(db, "series", tmdb_id, db_series.title, notif_msg)
                 else:
-                    # Notify the requester
-                    notified_user_ids = set()
-                    dr = db.query(DownloadRequest).filter(
-                        DownloadRequest.tmdb_id == tmdb_id,
-                        DownloadRequest.media_type == "series"
-                    ).first()
-                    if dr:
-                        create_notification(
-                            db, user_id=dr.user_id, tmdb_id=tmdb_id, media_type="series",
-                            title=db_series.title, message=notif_msg,
-                            poster_path=db_series.poster_path,
-                            jellyfin_item_id=db_series.jellyfin_item_id,
-                        )
-                        notified_user_ids.add(dr.user_id)
-
-                    # Also notify users who follow this series (auto-monitored downloads)
-                    if db_series.sonarr_monitored:
-                        from routers.library import _get_followers_for_series
-                        follower_ids = _get_followers_for_series(db, tmdb_id)
-                        for uid in follower_ids:
-                            if uid not in notified_user_ids:
-                                create_notification(
-                                    db, user_id=uid, tmdb_id=tmdb_id, media_type="series",
-                                    title=db_series.title, message=notif_msg,
-                                    poster_path=db_series.poster_path,
-                                    jellyfin_item_id=db_series.jellyfin_item_id,
-                                )
-                                notified_user_ids.add(uid)
-                    if dr:
-                        from models.database import tell_admins_ready
-                        tell_admins_ready(db, dr.user_id, tmdb_id, "series", db_series.title, notif_msg,
-                                          db_series.poster_path, db_series.jellyfin_item_id,
-                                          already=notified_user_ids)
+                    # Everyone who asked for the show (#959; a monitored show's
+                    # followers are its requesters), then the admins once.
+                    from models.database import notify_requesters
+                    notify_requesters(db, tmdb_id, "series", db_series.title, notif_msg,
+                                      db_series.poster_path, db_series.jellyfin_item_id)
             except Exception as e:
                 logger.warning(f"[Sonarr webhook] Notification creation failed: {e}")
+        if late or again:    # after the message is stored: the next look may find it
+            late_imports.wait_for("series", tmdb_id, title)
         ready = bool(jf_item)
 
         # Activity log

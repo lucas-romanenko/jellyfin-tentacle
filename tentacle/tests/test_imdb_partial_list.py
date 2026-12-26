@@ -178,6 +178,19 @@ class TestALaterPageFails(_ListCase):
         self.db.refresh(self.lst)
         self.assertIn("Only the first 2 items", self.lst.last_fetch_note or "")
 
+    def test_an_empty_page_after_a_page_that_promised_more(self):
+        for total, left in ((999, 4), (2, 2)):      # 2: IMDb's own count says page 1 was everything
+            with self.subTest(total=total):
+                empty = _gql_page([])
+                empty["data"]["list"]["items"]["total"] = total
+                pages = iter([_Resp(200, _gql_page([("tt0000101", "Movie One", "movie"),
+                                                    ("tt0000201", "Show One", "tvSeries")], next_cursor="c1")),
+                              _Resp(200, empty)])
+                self._run_fetch(lambda *a, **k: next(pages))
+                self.assertEqual(left, len(self._stored()))
+                self.db.refresh(self.lst)
+                self.assertEqual(left == 4, "Only the first 2 items" in (self.lst.last_fetch_note or ""))
+
     def test_a_complete_read_still_replaces_the_list(self):
         """No regression: a full GraphQL answer is authoritative, removals and all."""
         from models.database import Series

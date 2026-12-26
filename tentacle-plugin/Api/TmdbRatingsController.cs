@@ -1,3 +1,4 @@
+using System.Net;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -34,6 +35,11 @@ public class TentacleTmdbController : ControllerBase
     private static DateTime _tokenCacheExpiry = DateTime.MinValue;
     private static readonly SemaphoreSlim _tokenLock = new(1, 1);
 
+    // After a failed read, don't ask the backend again for a moment: every request
+    // would wait out the 10 s timeout in turn behind _tokenLock.
+    private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(15);
+    private static DateTime _retryAfter = DateTime.MinValue;
+
     public TentacleTmdbController(
         IHttpClientFactory httpClientFactory,
         ILogger<TentacleTmdbController> logger)
@@ -43,14 +49,14 @@ public class TentacleTmdbController : ControllerBase
     }
 
     /// <summary>
-    /// Clear cached token and rating data.
+    /// Ask Tentacle for the token again. The ratings stay: no playlist or settings
+    /// change alters them.
     /// </summary>
-    public static void ClearCache()
+    public static void ClearSettingsCache()
     {
-        _cachedToken = null;
+        // Not the token itself: it is what is used while the backend can't be read.
         _tokenCacheExpiry = DateTime.MinValue;
-        _episodeCache.Clear();
-        _seasonCache.Clear();
+        _retryAfter = DateTime.MinValue;
     }
 
     /// <summary>
@@ -121,7 +127,7 @@ public class TentacleTmdbController : ControllerBase
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             });
 
-            _episodeCache[cacheKey] = (resultJson, DateTime.UtcNow);
+            Keep(_episodeCache, cacheKey, resultJson);
             return Content(resultJson, "application/json");
         }
         catch (Exception ex)
@@ -206,7 +212,7 @@ public class TentacleTmdbController : ControllerBase
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             });
 
-            _seasonCache[cacheKey] = (resultJson, DateTime.UtcNow);
+            Keep(_seasonCache, cacheKey, resultJson);
             return Content(resultJson, "application/json");
         }
         catch (Exception ex)
@@ -237,6 +243,17 @@ public class TentacleTmdbController : ControllerBase
         }
     }
 
+    private static void Keep(ConcurrentDictionary<string, (string Data, DateTime CachedAt)> cache, string key, string json)
+    {
+        // Nothing else empties it: past this many, start over.
+        if (cache.Count >= 5000)
+        {
+            cache.Clear();
+        }
+
+        cache[key] = (json, DateTime.UtcNow);
+    }
+
     /// <summary>
     /// Fetch the TMDB token from the Tentacle backend settings.
     /// Cached for 10 minutes. Checks tmdb_bearer_token first, then tmdb_api_key.
@@ -262,6 +279,11 @@ public class TentacleTmdbController : ControllerBase
             {
                 _logger.LogWarning("[Tentacle TMDB] TentacleUrl not configured");
                 return null;
+            }
+
+            if (DateTime.UtcNow < _retryAfter)
+            {
+                return _cachedToken;
             }
 
             var client = _httpClientFactory.CreateClient();
@@ -290,12 +312,20 @@ public class TentacleTmdbController : ControllerBase
             }
 
             _logger.LogDebug("[Tentacle TMDB] No TMDB token found in settings");
+            _cachedToken = null;
+            return null;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            // This caller's token was refused: nothing about the TMDB token, so nobody else waits for it.
+            _logger.LogWarning("[Tentacle TMDB] Tentacle refused the caller's token: {Status}", (int)ex.StatusCode!);
             return null;
         }
         catch (Exception ex)
         {
             _logger.LogWarning("[Tentacle TMDB] Failed to fetch token from settings: {Error}", ex.Message);
-            return null;
+            _retryAfter = DateTime.UtcNow.Add(RetryAfterFailure);
+            return _cachedToken;
         }
         finally
         {

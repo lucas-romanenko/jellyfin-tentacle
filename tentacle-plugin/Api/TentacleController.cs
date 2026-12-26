@@ -4,6 +4,7 @@ using System.Linq;
 using System.Globalization;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Tentacle.HomeScreen;
+using Jellyfin.Plugin.Tentacle.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
@@ -86,7 +87,7 @@ public class TentacleController : ControllerBase
     /// <summary>
     /// Full refresh: clears caches and broadcasts a library-changed event.
     /// Called by Tentacle server after every sync.
-    /// Requires Jellyfin API key auth (X-Emby-Token header).
+    /// Requires Jellyfin API key auth (Authorization: MediaBrowser Token="..." header).
     /// With <paramref name="userId"/> (a save of that user's home or toolbar) it clears
     /// only the home caches, for that user, and tells only that user's clients; ratings,
     /// TMDB and Discover stay cached and nobody else reloads.
@@ -126,7 +127,9 @@ public class TentacleController : ControllerBase
         const int playlistCount = 0;
 
         // Step 2: Clear caches. A home save only needs the user's home config (and their
-        // cached row contents); the 7-day ratings, TMDB and Discover caches stay.
+        // cached row contents); the Discover cache stays. The MDBList and TMDB ratings stay
+        // either way: this runs at every playlist change, a hundred times a day on a busy
+        // install, and each MDBList rating read again counts against the key's daily limit.
         if (homeOnly)
         {
             _homeScreenManager.ClearCache(userId);
@@ -138,8 +141,7 @@ public class TentacleController : ControllerBase
             TentacleHomeController.ClearSectionCache();
             TentacleDiscoverController.ClearCache();
             TentacleMdbListController.ClearSettingsCache();
-            Services.MdbListCacheService.Clear();
-            TentacleTmdbController.ClearCache();
+            TentacleTmdbController.ClearSettingsCache();
             TentacleConfigController.ClearCache();
         }
 
@@ -752,10 +754,8 @@ public class TentacleController : ControllerBase
     [Authorize(Policy = "RequiresElevation")]
     public async Task<ActionResult> GetHomeConfig([FromQuery] Guid userId)
     {
-        var req = HttpContext.Request;
-        var apiKey = req.Query["api_key"].FirstOrDefault()
-                     ?? req.Headers["X-Emby-Token"].FirstOrDefault()
-                     ?? "";
+        // Any form Jellyfin let the caller in with, the Authorization header included (Jellyfin 12, #1013)
+        var apiKey = PluginKeysClient.ExtractToken(HttpContext.Request);
         var config = await _homeScreenManager.GetHomeConfigAsync(userId, apiKey, HttpContext.RequestAborted).ConfigureAwait(false);
         if (config == null)
         {

@@ -456,7 +456,7 @@
   function authHeaders() {
     var a = api();
     var t = a && typeof a.accessToken === 'function' ? a.accessToken() : '';
-    return t ? { 'X-Emby-Token': t } : {};
+    return t ? { 'Authorization': 'MediaBrowser Token="' + t + '"' } : {};
   }
 
   // ── Route detection ────────────────────────────────────────────────
@@ -476,6 +476,11 @@
   function activate(force) {
     if (!force && window.TentacleStandAside && window.TentacleStandAside()) return; // TV layout — native page renders
     if (G.active) return;
+    if (!api()) { // page (re)loaded here, Jellyfin still connecting: starting now would leave it blank
+      clearTimeout(G.waitApi);
+      G.waitApi = setTimeout(function () { if (isGuidePage()) activate(); }, 200);
+      return;
+    }
     G.active = true;
     document.body.classList.add('tentacle-livetv-active');
     ensureContainer();

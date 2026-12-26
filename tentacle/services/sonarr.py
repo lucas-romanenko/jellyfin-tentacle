@@ -44,6 +44,10 @@ DOWNLOADED_TV_TAG = "Downloaded TV"
 SETUP_WAIT_SECONDS = 180
 PICK_DONE_SECONDS = 220
 
+# (Sonarr's address, episode id) -> when search_episodes() last asked for it.
+SEARCHED_LATELY_SECONDS = 600
+_searched: dict = {}
+
 # How far back a scan reads Sonarr's import history for download dates: the
 # first one after a start a year, the next ones from the last read on, with a
 # day of overlap.
@@ -545,10 +549,21 @@ class SonarrService:
                 json={"name": "EpisodeSearch", "episodeIds": episode_ids},
                 timeout=timeout,
             )
+            if r.status_code < 400:
+                now = time.monotonic()
+                for old in [k for k, at in _searched.items() if now - at > SEARCHED_LATELY_SECONDS]:
+                    _searched.pop(old, None)
+                _searched.update({(self.url, i): now for i in episode_ids})
             return r.status_code < 400
         except Exception as e:
             logger.warning(f"Sonarr: failed to trigger episode search: {e}")
             return False
+
+    def searched_lately(self, episode_id: int) -> bool:
+        """Whether search_episodes() asked for this one minutes ago: that
+        search may still be running."""
+        at = _searched.get((self.url, episode_id))
+        return at is not None and time.monotonic() - at < SEARCHED_LATELY_SECONDS
 
     def search_series(self, series_id: int) -> bool:
         """Ask Sonarr to search for every monitored episode of a series."""
@@ -787,7 +802,7 @@ def _scan_sonarr_library(db: Session) -> dict:
 
     sonarr = SonarrService(sonarr_url, sonarr_key)
 
-    from services.tmdb import get_tmdb_token
+    from services.tmdb import for_scan, get_tmdb_token
     bearer_token = get_tmdb_token(db)
     data_dir = get_setting(db, "data_dir", "/data")
     tmdb = TMDBService(bearer_token, data_dir) if bearer_token else None
@@ -855,10 +870,10 @@ def _scan_sonarr_library(db: Session) -> dict:
         if not tmdb_id and tmdb:
             sonarr_tvdb_id = show.get("tvdbId") or 0
             if sonarr_tvdb_id:
-                tmdb_id = tmdb.find_by_tvdb_id(sonarr_tvdb_id) or 0
+                tmdb_id = for_scan(tmdb, tmdb.find_by_tvdb_id, sonarr_tvdb_id) or 0
                 lookup_failed = tmdb.lookup_failed()
             if not tmdb_id and title:
-                details = tmdb.search_series(title, year)
+                details = for_scan(tmdb, tmdb.search_series, title, year)
                 lookup_failed = lookup_failed or tmdb.lookup_failed()
                 if details:
                     tmdb_id = details.get("tmdb_id", 0)
@@ -938,7 +953,7 @@ def _scan_sonarr_library(db: Session) -> dict:
                 stats["duplicates"] += 1
             # Backfill TMDB metadata if missing
             if tmdb and not existing.poster_path:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     existing.overview = details.get("overview") or existing.overview
                     existing.rating = details.get("rating") or existing.rating
@@ -951,7 +966,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             # Detect streaming service from TMDB studios
             if tmdb and not existing.source_tag:
                 if not details:
-                    details = tmdb.get_series_details(tmdb_id)
+                    details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     detected = detect_source_tag_from_studios(details.get("studios") or [])
                     if detected:
@@ -1001,7 +1016,7 @@ def _scan_sonarr_library(db: Session) -> dict:
             )
             # Fetch full TMDB metadata for new series
             if tmdb:
-                details = tmdb.get_series_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_series_details, tmdb_id)
                 if details:
                     new_series.title = details.get("title") or title
                     new_series.year = details.get("year") or year
@@ -1188,16 +1203,13 @@ def _scan_sonarr_library(db: Session) -> dict:
                     tags.append(lt)
 
             # Attribution: tag with the user who requested the download
-            dl_req = db.query(DownloadRequest).filter(
-                DownloadRequest.tmdb_id == tmdb_id,
-                DownloadRequest.media_type == "series",
-            ).first()
-            if dl_req:
-                req_user = db.query(TentacleUser).filter(TentacleUser.id == dl_req.user_id).first()
-                if req_user:
-                    user_tag = f"{req_user.display_name}'s Downloads"
-                    if user_tag not in tags:
-                        tags.append(user_tag)
+            # (everyone who asked for it, #959)
+            for (req_name,) in db.query(TentacleUser.display_name).join(
+                    DownloadRequest, DownloadRequest.user_id == TentacleUser.id).filter(
+                    DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == "series").all():
+                user_tag = f"{req_name}'s Downloads"
+                if user_tag not in tags:
+                    tags.append(user_tag)
 
             # The source tag as the refresh keeps it ("Netflix" -> "Netflix TV",
             # plus "Netflix Recently Added TV" while recent)

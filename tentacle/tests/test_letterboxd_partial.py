@@ -112,6 +112,22 @@ class TestLetterboxdPartial(unittest.TestCase):
         self.assertEqual(self._stored(), [1, 2, 3])
         self.assertEqual(self._tagged(), [1, 2, 3])
 
+    def test_an_address_with_a_query_is_read_to_its_end(self):
+        asked = []
+        def pages(url):     # like the site: a page number counts in the path only
+            asked.append(url)
+            if "/film/" in url:
+                return _film(int(url.rstrip("/").rsplit("-", 1)[1]))
+            return _list_page(["film-3"]) if "/page/2/" in url.split("?")[0] else _list_page(["film-1", "film-2"], 2)
+        for tail in ("?utm_source=share", "/?utm_source=share#films", "/"):
+            with self.subTest(tail):
+                self.lst.url = URL + tail
+                self.db.commit()
+                asked.clear()
+                self._fetch(pages)
+                self.assertEqual([1, 2, 3], self._stored())
+                self.assertEqual([f"{URL}/page/1/", f"{URL}/page/2/"], asked[:2])
+
     def test_a_complete_read_still_removes_films(self):
         def pages(url):
             if "/page/1/" in url:

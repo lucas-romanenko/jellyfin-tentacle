@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Jellyfin.Plugin.Tentacle.Services;
@@ -27,6 +28,17 @@ public class TentacleMdbListController : ControllerBase
     private static DateTime _apiKeyCacheExpiry = DateTime.MinValue;
     private static readonly SemaphoreSlim _apiKeyLock = new(1, 1);
 
+    // After a failed read, don't ask the backend again for a moment: a home page asks
+    // for one rating per card, and each would wait out the 10 s timeout in turn
+    // behind _apiKeyLock (the same rule as TentacleConfigController).
+    private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(15);
+    private static DateTime _retryAfter = DateTime.MinValue;
+
+    // MDBList said the key's daily requests are used up: every further request is
+    // refused too, so none is sent for a while.
+    private static readonly TimeSpan RetryAfterLimit = TimeSpan.FromMinutes(10);
+    private static DateTime _limitedUntil = DateTime.MinValue;
+
     public TentacleMdbListController(
         IHttpClientFactory httpClientFactory,
         ILogger<TentacleMdbListController> logger)
@@ -37,8 +49,9 @@ public class TentacleMdbListController : ControllerBase
 
     public static void ClearSettingsCache()
     {
-        _cachedApiKey = null;
+        // Not the key itself: it is what is used while the backend can't be read.
         _apiKeyCacheExpiry = DateTime.MinValue;
+        _retryAfter = DateTime.MinValue;
     }
 
     /// <summary>
@@ -80,6 +93,11 @@ public class TentacleMdbListController : ControllerBase
             return Ok(new { success = false, error = "No MDBList API key configured", ratings = Array.Empty<object>() });
         }
 
+        if (DateTime.UtcNow < _limitedUntil)
+        {
+            return Ok(new { success = false, error = "MDBList rate limit reached", ratings = Array.Empty<object>() });
+        }
+
         try
         {
             var client = _httpClientFactory.CreateClient();
@@ -91,6 +109,7 @@ public class TentacleMdbListController : ControllerBase
 
             if ((int)response.StatusCode == 429)
             {
+                _limitedUntil = DateTime.UtcNow.Add(RetryAfterLimit);
                 return Ok(new { success = false, error = "MDBList rate limit reached", ratings = Array.Empty<object>() });
             }
 
@@ -149,6 +168,8 @@ public class TentacleMdbListController : ControllerBase
             var tentacleUrl = Plugin.Instance?.Configuration?.TentacleUrl?.TrimEnd('/');
             if (string.IsNullOrEmpty(tentacleUrl)) return null;
 
+            if (DateTime.UtcNow < _retryAfter) return _cachedApiKey;
+
             var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(10);
             var response = await PluginKeysClient.GetSecuredStringAsync(client, $"{tentacleUrl}/api/settings/plugin-keys", HttpContext.Request);
@@ -159,17 +180,28 @@ public class TentacleMdbListController : ControllerBase
                 var key = el.GetString();
                 if (!string.IsNullOrEmpty(key))
                 {
+                    if (key != _cachedApiKey) _limitedUntil = DateTime.MinValue;
                     _cachedApiKey = key;
                     _apiKeyCacheExpiry = DateTime.UtcNow.Add(SettingsCacheDuration);
                     return key;
                 }
             }
+
+            // Tentacle answered that there is none (it was removed).
+            _cachedApiKey = null;
+            return null;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            // This caller's token was refused: nothing about the key, so nobody else waits for it.
+            _logger.LogWarning("[Tentacle MdbList] Tentacle refused the caller's token: {Status}", (int)ex.StatusCode!);
             return null;
         }
         catch (Exception ex)
         {
             _logger.LogWarning("[Tentacle MdbList] Failed to get API key: {Error}", ex.Message);
-            return null;
+            _retryAfter = DateTime.UtcNow.Add(RetryAfterFailure);
+            return _cachedApiKey;
         }
         finally
         {

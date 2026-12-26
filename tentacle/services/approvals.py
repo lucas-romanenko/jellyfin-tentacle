@@ -88,12 +88,14 @@ def _details(db: Session, kind: str, tmdb_id: Optional[int]) -> dict:
         return {}
 
 
-def _held_response(db: Session, count: int) -> dict:
+def _held_response(db: Session, count: int, left_out: int = 0) -> dict:
     who = approver_name(db)
-    return {
-        "added": 0, "already_exists": 0, "failed": 0, "pending": count,
-        "detail": f"Sent to {who} to approve. You'll see it in Activity.",
-    }
+    detail = f"Sent to {who} to approve. You'll see it in Activity."
+    if left_out:
+        full = f"You have {MAX_PENDING_PER_USER} requests waiting for {who}, the most there can be."
+        detail = (f"{count} sent to {who} to approve, {left_out} not sent. {full}" if count
+                  else f"Not sent. {full} Ask again when some are answered.")
+    return {"added": 0, "already_exists": 0, "failed": left_out, "pending": count, "detail": detail}
 
 
 def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
@@ -108,7 +110,7 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
     ids += [("tvdb", int(t)) for t in (tvdb_ids or []) if _int(t)]
     if kind == "album":
         ids = [("mbid", payload.get("mbid"))]
-    new = []
+    new, left_out = [], 0
     for id_kind, value in ids:
         q = db.query(MediaRequest).filter(MediaRequest.user_id == user.id, MediaRequest.kind == kind,
                                           MediaRequest.status == "pending")
@@ -121,7 +123,8 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
         if q.first():
             continue
         if waiting + len(new) >= MAX_PENDING_PER_USER:
-            break
+            left_out += 1
+            continue
         one = dict(payload)
         if id_kind == "tmdb":
             one["tmdb_ids"], one["tvdb_ids"] = [value], []
@@ -145,7 +148,7 @@ def hold(db: Session, user: TentacleUser, kind: str, payload: dict, *,
         _tell_admins_new(db, user, row)
     if new:
         _live(user.id)
-    return _held_response(db, max(1, len(ids)))
+    return _held_response(db, max(1, len(ids)) - left_out, left_out)
 
 
 def _int(v) -> bool:
@@ -253,7 +256,7 @@ def _replay(db: Session, row: MediaRequest, admin_name: str):
             db, body.get("tmdb_ids") or [], user_id=row.user_id, via=via,
             quality_profile_override=body.get("quality_profile_override"),
             legacy_profile_id=body.get("quality_profile_id"),
-            already_owned=downloaded, want_release_date=True, asked_at=row.created_at)
+            already_owned=downloaded, want_release_date=True, asked_at=row.created_at, join=True)
         return out.as_response()
     if row.kind == "series":
         def downloaded(tmdb_id):
@@ -267,7 +270,8 @@ def _replay(db: Session, row: MediaRequest, admin_name: str):
             monitor=body.get("monitor") or "all",
             season_folder=body.get("season_folder") if body.get("season_folder") is not None else True,
             selected_episodes=body.get("selected_episodes"), monitor_new=body.get("monitor_new") or False,
-            already_owned=downloaded, asked_at=row.created_at)
+            already_owned=downloaded, asked_at=row.created_at, join=True,
+            add_to_existing=True)
         return out.as_response()
     return media_requests.request_album(db, body.get("mbid") or "", user_id=row.user_id, via=via,
                                         choice=body.get("choice"))
@@ -316,10 +320,22 @@ def approve(db: Session, request_id: int, admin: TentacleUser) -> dict:
     if ok:
         logger.info(f"[Requests] {admin.display_name} approved '{row.title}' for user {row.user_id}")
         _answered(db, row.id)
-        _tell_owner(db, row, yes_message(db, row, admin.display_name))
+        there = not outcome.get("added") and (outcome.get("in_library") or _film_downloaded(db, row))
+        _tell_owner(db, row, f"{admin.display_name} said yes. It's already in the library." if there
+                    else yes_message(db, row, admin.display_name, told=not outcome.get("no_message")))
     else:
         logger.warning(f"[Requests] Approved '{row.title}' but it wasn't added: {row.note}")
     return {"ok": ok, "status": row.status, "detail": row.note or "", "outcome": outcome}
+
+
+def _film_downloaded(db: Session, row: MediaRequest) -> bool:
+    """The film came in while its request waited (someone else asked for it
+    too): nothing downloads now, and no "ready to watch" message will follow.
+    A show says so itself, by the episodes asked for (RequestOutcome)."""
+    if row.kind != "movie" or not row.tmdb_id:
+        return False
+    have = db.query(Movie).filter(Movie.tmdb_id == row.tmdb_id).first()
+    return have is not None and bool(have.source == "radarr" or have.radarr_path)   # a VOD row can hold Radarr's file
 
 
 def _day(iso: str) -> str:
@@ -327,14 +343,16 @@ def _day(iso: str) -> str:
     return f"{d.day} {d:%B %Y}"
 
 
-def yes_message(db: Session, row: MediaRequest, admin_name: str) -> str:
+def yes_message(db: Session, row: MediaRequest, admin_name: str, told: bool = True) -> str:
     """What the person hears when their request is approved: "downloading now"
     only when it can be (Sony check, 23 Oct 2026: it said so for films out in
-    2026-12 and 2027-12)."""
+    2026-12 and 2027-12). `told` False: a title added in Radarr/Sonarr itself,
+    which has no requester, so no message is promised."""
     yes = f"{admin_name} said yes."
-    ready = "you'll get a message when it's ready to watch."
+    ready = "you'll get a message when it's ready to watch." if told else "it'll be in the library when it's ready."
     if row.kind == "series" and json.loads(row.payload or "{}").get("monitor") == "future":
-        return f"{yes} New episodes will download as they come out; you'll get a message when one's ready to watch."
+        return f"{yes} New episodes will download as they come out" + (
+            "; you'll get a message when one's ready to watch." if told else ".")
     title_id = row.tmdb_id or (-row.tvdb_id if row.kind == "series" and row.tvdb_id else 0)
     if row.kind in ("movie", "series") and title_id:
         from services import media_requests

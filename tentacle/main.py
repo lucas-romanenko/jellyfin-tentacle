@@ -6,6 +6,7 @@ FastAPI app with all routers
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import MutableHeaders
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -202,6 +203,7 @@ def _run_scheduled_sync():
         # of the job runs for a long while yet: report them as finishing (#159).
         _after_sync["nightly"] = nightly_started
         pause.run_id = None     # later waits (discovery) belong to no sync run
+        pause.provider = None   # ... and to no one provider: they wait for a recording on any (#923)
 
         # One Jellyfin library scan for both, the pipeline's below: a scan each
         # cancelled and restarted Jellyfin's, and the Sonarr tag push timed out.
@@ -627,6 +629,13 @@ def reschedule_music_reconcile(time_str: str = None) -> bool:
     return True
 
 
+def _schedule_memory(scheduler) -> None:
+    """Memory that finished threads freed goes back to the system (services/memory.py)."""
+    from services import memory
+    scheduler.add_job(memory.give_back, IntervalTrigger(minutes=memory.EVERY_MINUTES), id="memory",
+                      replace_existing=True, max_instances=1, coalesce=True)
+
+
 def schedule_once(fn, delay_seconds: int, job_id: str) -> None:
     """Run fn once, delay_seconds from now (replacing a pending run with the same id)."""
     from datetime import datetime, timedelta
@@ -815,6 +824,8 @@ def setup_scheduler(db):
         coalesce=True,
     )
     logger.info("Release checks for searching titles scheduled: every 10 min")
+
+    _schedule_memory(scheduler)
 
     # Stream health: daily rotating-batch probe of VOD streams + recheck of
     # known-bad entries (auto-clears recovered streams).
@@ -1088,6 +1099,14 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             db.rollback()
             logger.warning(f"Download history backfill failed: {e}")
+
+        # "Ready to watch" messages that waited for Jellyfin when Tentacle stopped
+        try:
+            from services import late_imports
+            late_imports.resume(db)
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"Waiting downloads not picked up: {e}")
 
         # Everyone but admins locks after a few wrong passwords (Jellyfin's
         # default never does), once Jellyfin answers
@@ -1476,6 +1495,21 @@ async def _tmdb_unreachable(request: Request, exc: TMDBConnectionError):
     logger.warning(f"{request.method} {request.url.path}: {exc}")
     return JSONResponse(status_code=503, content={"detail": "TMDB could not be reached. Try again later."})
 
+
+@app.exception_handler(RequestValidationError)
+async def _refused_body(request: Request, exc: RequestValidationError):
+    # FastAPI's own answer repeats the refused value. NaN, Infinity or half an
+    # emoji can't be written as JSON, so that 422 became a 500 with a traceback.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"type": e["type"], "loc": [str(p).encode("utf-8", "replace").decode() if isinstance(p, str) else p
+                                    for p in e["loc"]], "msg": e["msg"]} for e in exc.errors()]})
+
+@app.exception_handler(UnicodeEncodeError)
+async def _half_a_character(request: Request, exc: UnicodeEncodeError):
+    # Half an emoji ("\\ud83d") inside a free-form body: nothing can store it.
+    if exc.reason == "surrogates not allowed":
+        return JSONResponse(status_code=400, content={"detail": "The text contains a broken character"})
+    return await global_exception_handler(request, exc)
 
 @app.exception_handler(OverflowError)
 async def _id_out_of_range(request: Request, exc: OverflowError):

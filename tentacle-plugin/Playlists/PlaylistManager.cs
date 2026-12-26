@@ -346,7 +346,8 @@ public class PlaylistManager
         var toAdd = newItemIds.Except(currentItems).ToArray();
         if (toAdd.Length > 0)
         {
-            await _playlistManager.AddItemToPlaylistAsync(
+            await Services.JellyfinCompat.AddItemToPlaylistAsync(
+                _playlistManager,
                 playlist.Id,
                 toAdd,
                 userId);
@@ -371,7 +372,7 @@ public class PlaylistManager
     private Guid? GetDefaultUserId()
     {
         // Use the first admin user, or first user
-        var users = _userManager.Users;
+        var users = Services.JellyfinCompat.GetUsers(_userManager).ToList();
         var admin = users.FirstOrDefault(u =>
             u.Permissions.Any(p => p.Kind == PermissionKind.IsAdministrator && p.Value));
         var user = admin ?? users.FirstOrDefault();

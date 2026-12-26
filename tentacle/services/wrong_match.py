@@ -279,8 +279,7 @@ def check_runtime_mismatches(db: Session) -> dict:
         if path and not path.endswith(".strm"):
             continue
         src = strm_source(item)
-        ticks = ((src or {}).get("RunTimeTicks")) or 0
-        actual = round(ticks / 600_000_000) if ticks else 0
+        actual = measured_minutes(src)
         runtime, title = expected[tmdb_id]
         if not actual or not runtime:
             continue
@@ -408,6 +407,16 @@ def strm_source(item: dict) -> Optional[dict]:
     return None if len(sources) > 1 else (sources[0] if sources else None)
 
 
+def measured_minutes(src: Optional[dict]) -> int:
+    """The stream's real length, 0 while Jellyfin hasn't probed it. An
+    unplayed .strm carries the matched film's own TMDB length (the plugin's
+    ShortcutRuntimePatch, #1031), which says nothing about the stream; only a
+    probe also lists the file's audio and video."""
+    if not any(s.get("Type") in ("Audio", "Video") for s in (src or {}).get("MediaStreams") or []):
+        return 0
+    return round((src.get("RunTimeTicks") or 0) / 600_000_000)
+
+
 def probe_info(db: Session, row: Movie) -> dict:
     """What Jellyfin's probe learned about the stream, if it has been played:
     its real length in minutes and the languages of its audio tracks."""
@@ -421,14 +430,13 @@ def probe_info(db: Session, row: Movie) -> dict:
             return empty
         item = jf.get_item_by_id(found["Id"]) or {}
         src = strm_source(item) or {}
-        ticks = src.get("RunTimeTicks") or 0
         langs = []
         for s in (src.get("MediaStreams") or []):
             if s.get("Type") == "Audio":
                 code = language_code(s.get("Language"))
                 if code and code not in langs:
                     langs.append(code)
-        return {"minutes": round(ticks / 600_000_000) or None, "audio_languages": langs}
+        return {"minutes": measured_minutes(src) or None, "audio_languages": langs}
     except Exception as e:
         logger.debug(f"[WrongMatch] No probe for tmdb:{row.tmdb_id}: {e}")
         return empty

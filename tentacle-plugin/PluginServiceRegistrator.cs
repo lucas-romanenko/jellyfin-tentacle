@@ -38,6 +38,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<HomeScreenManager>();
         serviceCollection.AddSingleton<PlaylistManager>();
         serviceCollection.AddSingleton<IHostedService, LibraryDeleteHandler>();
+        // Home rows: which show an episode belongs to, so a TV row doesn't read every episode
+        serviceCollection.AddSingleton<IHostedService, PlaylistTitles>();
         // Live TV per person: tags on channels and programmes, new users' blocked tags
         serviceCollection.AddSingleton<IHostedService, LiveTvIsolation>();
         serviceCollection.AddSingleton<IHostedService, TimerCancelForwarder>();
@@ -68,6 +70,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<SubtitleCallerFilter>());
         serviceCollection.AddSingleton<IHostedService, VodSubtitleExtractionPatch>();
         serviceCollection.AddSingleton<IHostedService, VodProbeOncePatch>();
+        // A provider film or episode (.strm) keeps its .nfo/TMDB length until
+        // its first play's probe measures it (#1031)
+        serviceCollection.AddSingleton<IHostedService, ShortcutRuntimePatch>();
 
         // Jellyfin's Download of a provider's title (.strm) sends the video,
         // pulled through Tentacle as a download that gives way to viewers

@@ -37,7 +37,7 @@ class TimerGoneInPaddingBeforeAScanSawItRecording(unittest.TestCase):
         self.pulled_from(at(22, 55))              # the padded start
         self.jf.timers.clear()                    # the guide refresh drops the ended programme's timer
         self.scan(now=at(1, 45, 25))              # programme ended 01:30, padding to 02:30
-        self.assertEqual("booked", self.rows()[0].state)
+        self.assertEqual("recording", self.rows()[0].state)   # kept: the pull list doesn't outlive a restart
         self.assertNotEqual("Stopped before its end in Jellyfin", self.rows()[0].reason)
         self.scan(now=at(2, 31, 25))
         self.assertEqual(("ended", "Recorded"), (self.rows()[0].state, self.rows()[0].reason))
@@ -48,6 +48,36 @@ class TimerGoneInPaddingBeforeAScanSawItRecording(unittest.TestCase):
         self.jf.timers.clear()
         self.scan(now=at(1, 45, 25))
         self.assertEqual(("ended", "Stopped before its end in Jellyfin"),
+                         (self.rows()[0].state, self.rows()[0].reason))
+
+    def test_a_restart_in_the_padding_keeps_it_recorded(self):
+        self.scan()
+        self.pulled_from(at(22, 55))
+        self.jf.timers.clear()
+        self.scan(now=at(1, 45, 25))
+        self.slots.pull_starts.clear()            # Tentacle restarted
+        self.scan(now=at(2, 31, 25))
+        self.assertEqual(("ended", "Recorded"), (self.rows()[0].state, self.rows()[0].reason))
+
+    def test_a_running_timer_called_new_is_kept_recording(self):
+        # #1035: Jellyfin says "New" while it records; the pull says it runs,
+        # and the row keeps it through a restart
+        self.scan()
+        self.pulled_from(at(22, 55))
+        self.scan(now=at(23, 10))
+        self.assertEqual("recording", self.rows()[0].state)
+        self.slots.pull_starts.clear()            # Tentacle restarted
+        self.jf.timers.clear()
+        self.scan(now=at(2, 31, 25))
+        self.assertEqual(("ended", "Recorded"), (self.rows()[0].state, self.rows()[0].reason))
+
+    def test_first_seen_gone_after_its_padding_with_no_pull_isnt_called_recorded(self):
+        # #917: Jellyfin unreachable throughout, then its timer gone: nothing
+        # says it ran, so a keyword rule's replay of it still records
+        self.scan()
+        self.jf.timers.clear()
+        self.scan(now=at(2, 31, 25))
+        self.assertEqual(("ended", "Ended; Tentacle didn't see it record"),
                          (self.rows()[0].state, self.rows()[0].reason))
 
     def test_deleted_while_the_programme_is_on_still_stopped_it(self):

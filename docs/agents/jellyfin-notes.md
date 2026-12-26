@@ -5,6 +5,15 @@ The code wins where they differ.
 
 ## Jellyfin
 
+- **How to send a key or token (#1013)**: Jellyfin 12 turns legacy
+  authorization off by default, and then answers 401 to the `X-Emby-Token`
+  header and the `?api_key=` query. Only `Authorization: MediaBrowser
+  Token="<t>"` and `?ApiKey=<t>` work on both 10.11 and 12 (measured on fresh
+  12.4 and 10.11.11). Server code uses `services/jellyfin_auth.jf_headers()` (Authorization, plus X-Emby-Token for 10.11 behind a redirect: requests drops Authorization on a cross-host redirect)
+  for every call to Jellyfin (`test_jellyfin_12_auth` fails on any other
+  `X-Emby-Token` in tentacle/ or in the plugin's web code); a URL that must
+  carry the token uses `ApiKey=`. Tentacle's OWN routes still take `?api_key=`
+  from the plugin and the TV app: that's Tentacle's API, not Jellyfin's.
 - **Tags on downloaded files**: NFO `<tag>`s work for `.strm` only; `.mkv`
   and other real video files need the API (`services/jellyfin.py`
   `set_item_tags`):
@@ -124,6 +133,8 @@ The code wins where they differ.
   `/Repositories` for each plugin with it on and not disabled. The new
   version is listed with Status `Restart` and runs only after Jellyfin
   restarts. A plugin installed by hand (no catalogue listed) is never updated.
+- A video's length (`RunTimeTicks`) comes only from ffprobe: `MetadataService.MergeBaseItemData` (10.11) keeps a length from metadata (the .nfo's `<runtime>`, TMDB) only for items that are neither audio nor video, so a .strm had no length until its first play's probe. The plugin's `ShortcutRuntimePatch` keeps it for .strm videos (#1031).
+- `item.UpdateToRepositoryAsync(reason)` with `ImageUpdate` or higher (`MetadataDownload`, `MetadataEdit`) also opens every image of the item again for its size and blurhash (`LibraryManager.UpdateImagesAsync`), and from `MetadataDownload` up runs the metadata savers (.nfo files). To save one field on many items, use `None` (10.11.8: 1.2 s instead of 9.2 s for 300 films with 4 images).
 
 ### Live TV per person (proven on 10.11.8, Oct 2026)
 
@@ -153,6 +164,14 @@ same tags hide non-kids channels from kids on one lineup.
   everyone with Live TV. Recording needs `EnableLiveTvManagement`.
   Recordings are one library; a tag on a recording item hides it like a
   channel (survives scans; recording NFOs are locked).
+- A guide refresh (`RefreshTimers`) deletes a timer whose programme isn't in
+  the guide any more: it ended, was dropped, or moved (a programme's id is
+  its channel and start). That includes a timer that is InProgress: the
+  recording runs on to the padded end it began with, and
+  `/LiveTv/Recordings?IsInProgress=true&UserId=` still lists it with its
+  `TimerId`; a cancelled one isn't listed. `livetv` tells the two apart that
+  way (`_jellyfin_active_timer_ids`). A rename or another end keeps the timer.
+  (10.11.8, throwaway Jellyfin, 25 Dec 2026)
 - A recording in progress is an item of Type `Recording` from its first
   seconds: `/Items?Ids=` finds it, the library's recursive `/Items`
   listing doesn't, `/LiveTv/Recordings?IsInProgress=true` lists it only
@@ -303,6 +322,15 @@ same tags hide non-kids channels from kids on one lineup.
   server (`POST /api/settings/test-webhook`) to avoid mixed-content errors.
 - **IMDb lists** from the *arr APIs often carry only `ImdbId`: resolve with
   TMDB `/find/{imdb_id}` (`TMDBService.find_by_imdb_id()`) before enriching.
+- **IMDb GraphQL** (`graphql.imdb.com`) answers 403 since about 10 Dec 2026
+  unless the request carries `x-imdb-client-name: imdb-web-next` (what IMDb's
+  own pages send; `_imdb_gql()` in `routers/lists.py`, #1045). A private or
+  missing list comes back 200 with `errors[].extensions.code` FORBIDDEN or
+  RESOURCE_NOT_FOUND. Watchlists: `predefinedList(classType: WATCH_LIST,
+  userId: "ur…")`; there is no RATINGS class. Newer profile addresses
+  (`/user/p.…/`) resolve with `userProfile(input: {profileId}) { userId }`. Radarr's list service
+  (`radarrapi.servarr.com/v1/list/imdb/…`) answers 503 for every list since
+  then (Radarr/Radarr#12262).
 - **Settings for Radarr/Sonarr** in Tentacle: use the Docker network address
   when both run in Docker (`http://radarr:7878`), never `localhost`.
 

@@ -43,6 +43,7 @@ from typing import Optional
 
 from models.database import SessionLocal, SubtitleFile, SubtitleJob, get_setting
 from services import watch_prefs
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def jellyfin_items(db, ids: list) -> list:
         return []
     r = requests.get(f"{url}/Items", params={
         "Ids": ",".join(ids), "Fields": "Path,MediaSources,MediaStreams,ParentId,SeasonId,SeriesId",
-        "EnableImages": "false", "EnableUserData": "false"}, headers={"X-Emby-Token": key}, timeout=20)
+        "EnableImages": "false", "EnableUserData": "false"}, headers=jf_headers(key), timeout=20)
     r.raise_for_status()
     return r.json().get("Items") or []
 
@@ -309,7 +310,7 @@ def visible_to(db, user, item_id: str) -> bool:
         return False
     r = requests.get(f"{url}/Items", params={"Ids": item_id, "userId": uid, "EnableImages": "false",
                                              "EnableUserData": "false"},
-                     headers={"X-Emby-Token": key}, timeout=20)
+                     headers=jf_headers(key), timeout=20)
     r.raise_for_status()
     if not (r.json().get("Items") or []):
         return False
@@ -383,7 +384,7 @@ def on_play(db, item_id: str) -> int:
         url, key = _jellyfin(db)
         try:
             r = requests.get(f"{url}/Shows/{item['SeriesId']}/Episodes", params={"SeasonId": item["SeasonId"], "Fields": "Path"},
-                             headers={"X-Emby-Token": key}, timeout=20)
+                             headers=jf_headers(key), timeout=20)
             r.raise_for_status()
             eps = r.json().get("Items") or []
         except Exception as e:
@@ -593,31 +594,45 @@ def tell_jellyfin(db, item_id: str) -> None:
     try:
         requests.post(f"{url}/Items/{item_id}/Refresh", params={
             "metadataRefreshMode": "Default", "imageRefreshMode": "None",
-            "replaceAllMetadata": "false", "replaceAllImages": "false"}, headers={"X-Emby-Token": key}, timeout=20)
+            "replaceAllMetadata": "false", "replaceAllImages": "false"}, headers=jf_headers(key), timeout=20)
     except Exception as e:
         logger.info(f"[Subtitles] Jellyfin not told about {item_id}: {type(e).__name__}")
 
 
 # ── the worker ──────────────────────────────────────────────────────────────
 
-async def _worker() -> None:
-    global _wake
-    _wake = asyncio.Event()
+def _requeue_cut() -> None:
+    """A read cut by a restart starts over."""
     db = SessionLocal()
     try:
-        # A read cut by a restart starts over.
         for job in db.query(SubtitleJob).filter(SubtitleJob.state == "running").all():
             job.state = "queued"
         db.commit()
     finally:
         db.close()
+
+
+async def _worker() -> None:
+    global _wake
+    _wake = asyncio.Event()
+    started = False
     while True:
-        db = SessionLocal()
+        # The queue itself can't be read for a moment (the connection pool
+        # used up, a lock, a full disk): looked at again, the worker goes on.
         try:
-            job = _next_job(db)
-            job_id = job.id if job is not None else None
-        finally:
-            db.close()
+            if not started:
+                _requeue_cut()
+                started = True
+            db = SessionLocal()
+            try:
+                job = _next_job(db)
+                job_id = job.id if job is not None else None
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"[Subtitles] the queue couldn't be read, trying again: {type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+            continue
         if job_id is None:
             _wake.clear()
             try:
@@ -740,7 +755,7 @@ def queue_added(db) -> int:
     r = requests.get(f"{url}/Items", params={
         "IncludeItemTypes": "Movie,Episode", "Recursive": "true", "SortBy": "DateCreated", "SortOrder": "Descending",
         "Fields": "Path,DateCreated,Status", "Limit": 200, "EnableImages": "false", "EnableUserData": "false"},
-        headers={"X-Emby-Token": key}, timeout=30)
+        headers=jf_headers(key), timeout=30)
     r.raise_for_status()
     n = 0
     for item in r.json().get("Items") or []:

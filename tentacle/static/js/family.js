@@ -439,7 +439,7 @@ function famRenderServer() {
     </div>
     <div class="form-group">
       <div class="form-label">Quality away from home</div>
-      <select class="form-input" id="signin-away" style="max-width:260px" onchange="famSaveServer({away_quality: parseInt(this.value, 10)})">
+      <select class="form-input" id="signin-away" aria-label="Quality away from home" style="max-width:260px" onchange="famSaveServer({away_quality: parseInt(this.value, 10)})">
         ${known ? '' : `<option value="${d.away_quality}" selected>${(d.away_quality / 1e6).toFixed(1)} Mbps (set in Jellyfin)</option>`}
         ${d.choices.map(c => `<option value="${c.bps}"${c.bps === d.away_quality ? ' selected' : ''}>${escHtml(c.name)}</option>`).join('')}
       </select>

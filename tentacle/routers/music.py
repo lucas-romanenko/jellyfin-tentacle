@@ -314,8 +314,11 @@ def music_request(body: AlbumRequest, request: Request, db: Session = Depends(ge
     choice = {"release_id": body.release_id} if body.release_id else ({"tracks": body.tracks} if body.tracks else None)
     from services import approvals
     if approvals.needs_approval(user):
-        return approvals.hold(db, user, "album", {"mbid": body.mbid, "choice": choice},
+        held = approvals.hold(db, user, "album", {"mbid": body.mbid, "choice": choice},
                               title=_album_title(db, body.mbid))
+        if not held["pending"]:
+            raise HTTPException(409, held["detail"])
+        return held
     try:
         return request_album(db, body.mbid, user_id=user.id if user else None, via=_via(request), choice=choice)
     except RequestRefused as e:
@@ -530,7 +533,7 @@ def import_detail(import_id: int, db: Session = Depends(get_db), user: TentacleU
 
 
 class ImportRequest(BaseModel):
-    mbids: list
+    mbids: list[str]
 
 
 @webhook_router.post("/imports/{import_id}/request")

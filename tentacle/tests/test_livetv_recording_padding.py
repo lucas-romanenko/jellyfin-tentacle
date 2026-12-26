@@ -68,7 +68,8 @@ class Phases(unittest.TestCase):
                 "StartDate": _fmt(now - timedelta(minutes=30)), "EndDate": _fmt(now + timedelta(minutes=30)),
                 "PostPaddingSeconds": 5400}
         self.assertEqual({"8"}, self._lookup([game]))
-        self.assertEqual(set(), self._lookup([]))
+        with mock.patch.object(self.livetv, "_jellyfin_active_timer_ids", lambda u, k: set()):
+            self.assertEqual(set(), self._lookup([]))
         self.assertEqual({}, self.livetv._fired_timers)
 
     def test_each_recording_is_in_its_programme_or_its_padding(self):

@@ -88,7 +88,7 @@ class DeleteAuth(unittest.TestCase):
         self.assertEqual((0, 0), self._still_there())
         url, headers = self.confirms[0]
         self.assertEqual("http://jf:8096/Tentacle/Deletions/movie/603/Confirm", url)
-        self.assertEqual("server-key", headers["X-Emby-Token"])
+        self.assertEqual('MediaBrowser Token="server-key"', headers["Authorization"])
 
     def test_the_internal_secret_is_accepted(self):
         r = self.client.delete("/api/library/item/movie/603", headers={"X-Tentacle-Secret": "s3cret"})

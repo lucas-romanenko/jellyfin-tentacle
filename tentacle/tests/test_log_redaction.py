@@ -148,6 +148,14 @@ class TestLogRedaction(unittest.TestCase):
                 self.assertNotIn("Hunter2pw", c.text)
                 self.assertIn("type=m3u_plus", c.text)
 
+    def test_jellyfin_authorization_header(self):
+        # What Tentacle sends Jellyfin since #1013, should it ever be logged.
+        with _Capture("services.offline_convert") as c:
+            logging.getLogger("services.offline_convert").info(
+                "ffmpeg %s", '-headers Authorization: MediaBrowser Token="Hunter2pw"\r\n -i x')
+        self.assertNotIn("Hunter2pw", c.text)
+        self.assertIn('Token="***"', c.text)
+
     def test_uvicorn_access_log_keeps_its_argument_shape(self):
         # uvicorn's AccessFormatter unpacks record.args into five names, so the
         # path is redacted in place rather than the message being flattened.

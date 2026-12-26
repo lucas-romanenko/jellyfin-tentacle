@@ -7,13 +7,14 @@ import threading
 import requests
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from typing import Optional
 from models.database import get_db, get_setting, Movie, Series, ListItem, DownloadRequest, TentacleUser, Duplicate, log_deletion
 from routers.auth import get_user_from_request, require_admin
@@ -21,6 +22,7 @@ from services.media_files import delete_movie_files, delete_series_files
 from services.cleaner import clean_list_title
 from services.logstream import library_event_generator, emit_library_event
 from services.tmdb import TMDBService
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -116,91 +118,97 @@ def get_library_items(
         movies_q = movies_q.filter(Movie.title.ilike(f"%{search}%"))
         series_q = series_q.filter(Series.title.ilike(f"%{search}%"))
 
-    # Build combined result
+    # What the order needs of every title; the titles themselves only for the
+    # page asked for (a big library is tens of thousands of rows).
     items = []
-
+    by = {"title_asc": "title", "title_desc": "title", "rating": "rating",
+          "year_desc": "year", "year_asc": "year"}.get(sort, "date_added")
     if not media_type or media_type == "movie":
-        movies = movies_q.order_by(Movie.date_added.desc()).all()
-        for m in movies:
-            items.append({
-                "tmdb_id": m.tmdb_id,
-                "title": m.title,
-                "year": m.year,
-                "poster_path": m.poster_path,
-                "rating": m.rating,
-                "genres": m.genres,
-                "source": m.source,
-                "source_tag": m.source_tag,
-                "tags": m.tags,
-                "media_type": "movie",
-                "date_added": m.date_added,
-            })
-
+        items += [("movie", *r) for r in movies_q.order_by(Movie.date_added.desc())
+                  .with_entities(Movie.id, Movie.tmdb_id, getattr(Movie, by)).all()]
     if not media_type or media_type == "series":
-        series = series_q.order_by(Series.date_added.desc()).all()
-        for s in series:
-            items.append({
-                "tmdb_id": s.tmdb_id,
-                "title": s.title,
-                "year": s.year,
-                "poster_path": s.poster_path,
-                "genres": s.genres,
-                "source": s.source,
-                "source_tag": s.source_tag,
-                "tags": s.tags,
-                "media_type": "series",
-                "date_added": s.date_added,
-                "following": s.sonarr_monitored or False,
-            })
+        # No rating: this page shows none for a series, so it sorts as 0
+        items += [("series", *r[:2], None if by == "rating" else r[2])
+                  for r in series_q.order_by(Series.date_added.desc())
+                  .with_entities(Series.id, Series.tmdb_id, getattr(Series, by)).all()]
 
     # Sort
-    if sort == "title_asc":
-        items.sort(key=lambda x: (x.get("title") or "").lower())
-    elif sort == "title_desc":
-        items.sort(key=lambda x: (x.get("title") or "").lower(), reverse=True)
-    elif sort == "rating":
-        items.sort(key=lambda x: x.get("rating") or 0, reverse=True)
-    elif sort == "year_desc":
-        items.sort(key=lambda x: x.get("year") or "", reverse=True)
-    elif sort == "year_asc":
-        items.sort(key=lambda x: x.get("year") or "")
+    if by == "title":
+        items.sort(key=lambda x: (x[3] or "").lower(), reverse=sort == "title_desc")
+    elif by == "rating":
+        items.sort(key=lambda x: x[3] or 0, reverse=True)
+    elif by == "year":
+        items.sort(key=lambda x: x[3] or "", reverse=sort == "year_desc")
     else:
-        items.sort(key=lambda x: x.get("date_added") or "", reverse=True)
+        items.sort(key=lambda x: x[3] or datetime.min, reverse=True)
 
     # Source tag breakdown (respects media_type + source filters, ignores source_tag + search)
     breakdown = {}
     if not media_type or media_type == "movie":
-        m_q = db.query(Movie.source_tag)
+        m_q = db.query(Movie.source_tag, func.count())
         if source == "vod":
             m_q = m_q.filter(Movie.source.like("provider_%"))
         elif source == "radarr":
             m_q = m_q.filter(Movie.source == "radarr")
-        for (tag,) in m_q.all():
+        for tag, n in m_q.group_by(Movie.source_tag).order_by(func.min(Movie.id)):
             if tag:
-                breakdown[tag] = breakdown.get(tag, 0) + 1
+                breakdown[tag] = breakdown.get(tag, 0) + n
     if not media_type or media_type == "series":
-        s_q = db.query(Series.source_tag)
+        s_q = db.query(Series.source_tag, func.count())
         if source == "vod":
             s_q = s_q.filter(Series.source.like("provider_%"))
         elif source == "radarr":
             s_q = s_q.filter(Series.source.in_(["radarr", "sonarr"]))
-        for (tag,) in s_q.all():
+        for tag, n in s_q.group_by(Series.source_tag).order_by(func.min(Series.id)):
             if tag:
-                breakdown[tag] = breakdown.get(tag, 0) + 1
+                breakdown[tag] = breakdown.get(tag, 0) + n
 
     if _sees_only_some(db, user):
         # A kids profile or a few libraries (People): only what Jellyfin lets
         # this person open, and no per-source counts that would hint at the rest.
         from services.family import visible_titles
         allowed = visible_titles(db, user)
-        items = [i for i in items if (i["media_type"], i["tmdb_id"]) in allowed]
+        items = [i for i in items if (i[0], i[2]) in allowed]
         breakdown = {}
 
     total = len(items)
     from services import watch_links
-    paginated = watch_links.linker(db, request, user).attach(items[offset:offset + limit])
+    paginated = watch_links.linker(db, request, user).attach(_library_page(db, items[offset:offset + limit]))
 
     return {"total": total, "items": paginated, "source_breakdown": breakdown}
+
+
+def _library_page(db, rows: list) -> list:
+    """The titles of these (media type, row id, ...) in their order."""
+    found = {}
+    for kind, model in (("movie", Movie), ("series", Series)):
+        ids = [r[1] for r in rows if r[0] == kind]
+        for k in range(0, len(ids), 500):
+            for t in db.query(model).filter(model.id.in_(ids[k:k + 500])):
+                found[(kind, t.id)] = t
+    items = []
+    for kind, row_id, *_ in rows:
+        t = found.get((kind, row_id))
+        if t is None:       # deleted since
+            continue
+        item = {
+            "tmdb_id": t.tmdb_id,
+            "title": t.title,
+            "year": t.year,
+            "poster_path": t.poster_path,
+            "genres": t.genres,
+            "source": t.source,
+            "source_tag": t.source_tag,
+            "tags": t.tags,
+            "media_type": kind,
+            "date_added": t.date_added,
+        }
+        if kind == "movie":
+            item["rating"] = t.rating
+        else:
+            item["following"] = t.sonarr_monitored or False
+        items.append(item)
+    return items
 
 
 def _get_list_items(list_id: int, search: Optional[str], sort: Optional[str],
@@ -385,7 +393,8 @@ def get_item_detail(
                 DownloadRequest.media_type == media_type,
                 DownloadRequest.user_id == user.id,
             ).first()
-            result["can_delete"] = bool(has_request)
+            from models.database import others_who_asked
+            result["can_delete"] = bool(has_request) and not others_who_asked(db, user, tmdb_id, media_type)
 
     # ▶ Play / Open in Jellyfin (services/watch_links.py)
     from services import watch_links
@@ -538,7 +547,7 @@ def _deletion_authorised(request: Request, db: Session, media_type: str, tmdb_id
         return False
     try:
         r = requests.post(f"{jf_url.rstrip('/')}/Tentacle/Deletions/{media_type}/{tmdb_id}/Confirm",
-                          headers={"X-Emby-Token": jf_key}, timeout=5)
+                          headers=jf_headers(jf_key), timeout=5)
         return r.status_code == 200
     except Exception as e:
         logger.warning(f"[Library] Could not ask Jellyfin to confirm a deletion: {e}")
@@ -717,6 +726,12 @@ def delete_download(
         ).first()
         if not has_request:
             raise HTTPException(403, "You can only delete content you requested")
+        from models.database import acts_for_everyone_refusal
+        refusal = acts_for_everyone_refusal(db, user, tmdb_id, media_type)
+        if refusal:
+            # Someone else asked for it too (#959): the files stay for them.
+            # Refused rather than "deleted" (every client reads a 2xx as gone).
+            raise HTTPException(409, refusal)
 
     # Check item exists in Tentacle DB
     model = Movie if media_type == "movie" else Series
@@ -1157,6 +1172,10 @@ def replace_copy(media_type: str, tmdb_id: int, body: ReplaceCopyBody, db: Sessi
             DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type,
             DownloadRequest.user_id == user.id).first():
         raise HTTPException(403, "You can only replace content you requested")
+    from models.database import acts_for_everyone_refusal
+    refusal = acts_for_everyone_refusal(db, user, tmdb_id, media_type)
+    if refusal:
+        raise HTTPException(409, refusal)
     try:
         if media_type == "movie":
             result = replace_movie(db, tmdb_id, user_name=user.display_name)

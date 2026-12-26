@@ -114,8 +114,20 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   rules (custom playlists), home layout. Per-user files:
   `/data/smartlists/{jellyfin_user_id}/`, `/data/home-configs/{jellyfin_user_id}.json`.
 - `DownloadRequest` (tmdb_id, media_type, user_id) records who asked for a
-  download; non-admins may delete only what they requested. One per title,
-  deleted when the download goes. `DownloadHistory` (services/download_history.py)
+  download; non-admins may delete only what they requested. One per person
+  per title (#959; `uq_download_request` is tmdb_id + media_type + user_id):
+  someone who asks for a title another person already asked for becomes a
+  requester too when Radarr/Sonarr answer "already exists" (`join=True`:
+  Discover, the TV app, approved requests; never a list's auto-add; never for
+  a title nobody asked for in Tentacle, nor one already downloaded), so it shows in
+  their Activity and `notify_requesters` tells each of them when it's ready.
+  Radarr/Sonarr still get one add. A non-admin's Activity remove drops only
+  their own row while others remain (`drop_own_interest`); the last one
+  removes the title as before. What acts on the title for everyone (delete
+  the download, replace a bad copy, pick a release, stop looking for
+  episodes) is refused (409, `acts_for_everyone_refusal`) for a non-admin
+  while someone else asked for it too, and `can_delete`/`can_replace` say
+  false then. All rows go when the download goes. `DownloadHistory` (services/download_history.py)
   keeps every download sent for a person (`media_requests.record_download_request`:
   straight away, `via` "approved by X" with the day asked, or a list), never
   deleted with the title, for the admins' Requests → Downloads
@@ -331,7 +343,10 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   guard above holds (#800, user data, tombstone); Deletion Log reason
   `duplicates-rule`, `Duplicate.resolved_by = "rule"` + `resolved_why`.
   Stream first never contacts a provider: "plays" = not known-bad, provider
-  state ok, .strm on disk. More changes than `duplicates_rule_cap` (10) in
+  state ok, .strm on disk; a film Radarr had first (Radarr's row, no .strm:
+  sync never writes one) = skip, never Keep Downloaded, whose tombstone
+  would keep the stream out for good (#911); rule resolutions made that way
+  before go back to pending (every run except in download first). More changes than `duplicates_rule_cap` (10) in
   one run: nothing changes, summary state "held" until POST
   `/rule/run {confirm: n}` with n >= the changes. Summary JSON in
   `duplicates_rule_last`. Prefer-download list = `prefer_download` on
@@ -355,6 +370,9 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   record and releases its download (pipelines.md "Sonarr deletes a series").
 - **Unaired episodes** are left out of counts (Sonarr `airDateUtc`): "7/7
   +1 upcoming", not "7/8".
+- **Memory** (`services/memory.py`): glibc keeps what short threads freed in
+  per-thread pools; `give_back()` returns it to the system every 10 minutes
+  (`malloc_trim`; a live install held 2.2 GB that way).
 
 ## Playlists
 
@@ -764,6 +782,11 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   kills one with no progress for `STALL_S` (5 min) while nobody watches or
   records, and `_ffmpeg_until_made` starts it again from the start, at most
   3 times, then says it couldn't get it ready.
+- **Half a film**: ffmpeg ends without an error when its source breaks for
+  good, so `_ends_short` compares how far it got with the title's length (30 s
+  or 2%); a short one is started again like a stuck one, and kept only when
+  it ends at the same place twice. An MKV is read with `-fflags +ignidx`, not
+  `-seekable 0`: that made ffmpeg get the start of the file after a break.
 - **Background Fetch** (Chrome): only a page may start one (a service
   worker gets "not allowed in service worker environments"), so a push
   marks the record `waiting` and shows the message; the page started from
@@ -1575,19 +1598,21 @@ User docs: `docs/features/live-tv.md`.
   else `NAME (id)`). Matching by name alone crashed the sync or moved an
   enabled group to the other category.
 - A failed guide download keeps the old guide, so it is retried
-  (`run_guide_top_up`, every 5 min, #709): a failed sync (nightly, manual or
-  a retry: 403, timeout, a bad or partial feed) again after 5, 15, 30 min,
-  then hourly until one works, one download each, longer when the provider
-  sends Retry-After (6 h at most), hourly while provider health finds its
-  server refusing. A guide that worked is synced again when it (the median
-  enabled channel's last programme, not the latest) ends within
-  12 h (at most every 6 h). The record (`livetv_guide_top_up_<pid>`) survives
-  a restart. It waits for VOD syncs, the nightly job until its guide step,
-  and protected recordings. A guide failing 6 h or run out is an admin alert
-  (`admin_alerts._seen_guides`) and a line on the dashboard's provider
-  banner. Feeds often reach only a day ahead, and a provider that refuses the
-  account for a while after the nightly VOD sync's burst refused the 07:00
-  UTC download night after night.
+  (`run_guide_top_up`, every 5 min, #709): a failed sync (nightly, manual or a
+  retry: 403, timeout, a bad or partial feed) again after 5, 15, 30 min, then
+  hourly until one works, one download each, longer when the provider sends
+  Retry-After (6 h at most), hourly while provider health finds its server
+  refusing. A guide that worked is synced again when it (the median enabled
+  channel's last programme, not the latest) ends within 12 h (at most every 6
+  h). The record (`livetv_guide_top_up_<pid>`) survives a restart. It waits for
+  VOD syncs, the nightly job until its guide step, protected recordings and a
+  booked recording starting within 15 min. One that worked refreshes Jellyfin's
+  guide as the nightly does (a new listing provider): Jellyfin reads the file
+  it downloaded for the same provider again for an hour. A guide failing 6 h or
+  run out is an admin alert (`admin_alerts._seen_guides`) and a line on the
+  dashboard's provider banner. Feeds often reach only a day ahead, and a
+  provider that refuses the account for a while after the nightly VOD sync's
+  burst refused the 07:00 UTC download night after night.
 - After an EPG sync Tentacle deletes and re-adds its XMLTV listing provider
   in Jellyfin, then runs RefreshGuide: re-POSTing a listing provider with
   the same id does *not* remap new channels. `services/jellyfin_guide.py`
@@ -1800,6 +1825,16 @@ schedule or score service: games are found in the guide Tentacle serves.
   gives connections by priority then start, against each provider's
   `provider_stream_limit` and the windows of timers Tentacle didn't make;
   a first showing that can't fit takes its replay; else `waiting` with why.
+  A timer a rule booked earlier gives way when a higher-priority rule's game
+  takes its connection later (`Event.outranked`, `book._give_way`: cancelled
+  before it starts, row `waiting`), once that game is set in Jellyfin; an
+  equal or lower one keeps it (#1074). A game someone skipped or stopped
+  takes no connection (`book._set_aside`).
+  Two windows clash only when each one's padded start is before the other's
+  programme end (`Window.end`): a recording in its after-padding gives its
+  connection to one whose programme starts (#300), so a game starting in
+  another's after-padding is booked (#1074). One whose pre-padding starts
+  inside the other's programme still waits (its opens would be refused).
   Reruns (`plan.rerun`, unless the rule records replays): a team listing is
   checked against the team's real games (`schedule.py`, no key, per team
   every 6 h, kept in `DATA_DIR/team_logos/schedule-*.json`; ESPN's team
@@ -1828,6 +1863,29 @@ schedule or score service: games are found in the guide Tentacle serves.
   near misses with the reason; a `booked` one is cancelled by the scan.
   Source unreachable: the last copy, else no schedule (plans as before);
   CFL and IIHF have none (the recorded matchup covers them).
+  Keyword replays of a recording (`plan._replays_of_recorded`, Skip replays
+  on, #917): a keyword listing without `Live:` (non-empty description) is a
+  replay once the first showing has left the guide when the rule's last
+  booking of the same programme (identity) 1 h to 4 days before surely
+  recorded (`book.surely_recorded`: booked, recording, covered, or `ended`
+  "Recorded" / "Recorded by Jellyfin (set there)") and a `Live:` booking of
+  it is among those. The last one decides: stopped early, "Ended; Tentacle
+  didn't see it record" or not recorded (a keyword rule's waiting/failed/
+  lost row whose time passed is kept as `failed` "Not recorded: ...", not
+  deleted) makes the replay the second chance; once that recorded, the next
+  is a replay again. A listing with a booking of the same programme within
+  45 min (booked already, maybe moved) is never undone by it. A skipped
+  showing counts as decided (its replay is skipped too); previews don't
+  count (their rows go once the listing leaves the guide). Seen recording is
+  kept on the row: a booking whose channel is pulled while Jellyfin calls it
+  "New" (#1035) or after its timer went in the padding is set `recording`
+  (the pull list is memory only); one that goes from booked to ended whose
+  channel surely never opened gets "Ended; Tentacle didn't see it record" (History: amber
+  "Ended", `recorded: false`; null for rows not ended). A kept "Not
+  recorded" row doesn't make the next day's event slot stale. `run_scan` also runs for recording/covered
+  rows. Not caught: a guide that never writes `Live:`, no description, a
+  renamed programme ("EuroCup: A - B" then "European Cup: A - B"; that
+  needs the title parsed as a game).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =
@@ -2009,7 +2067,7 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   off). Off: deletes only images whose tag is still the stored one.
   Title folders (Jellyfin makes a Folder for 2+ files): the newest child's
   picture, or the league card when it is a game; follows the newest while
-  still Tentacle's. The key is only ever in the `X-Emby-Token` header.
+  still Tentacle's. The key is only ever in the `Authorization: MediaBrowser Token="…"` header.
 
 ## After a recording (`services/recording_check.py`, #869)
 

@@ -20,7 +20,7 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// changes them. Per item: a stream and a download of one episode are two
 /// items, each with its own times.
 /// </summary>
-public sealed class SegmentProvider : IMediaSegmentProvider
+public class SegmentProvider : IMediaSegmentProvider
 {
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly ILogger<SegmentProvider> _logger;
@@ -43,6 +43,13 @@ public sealed class SegmentProvider : IMediaSegmentProvider
     /// never in films (services/segments.py on_play), so asking for every film
     /// is a wasted call each (#1016).</summary>
     public ValueTask<bool> Supports(BaseItem item) => ValueTask.FromResult(item is Episode);
+
+    /// <summary>Jellyfin 12 added this to IMediaSegmentProvider (#1013); without
+    /// it the plugin fails to load there ("does not have an implementation").
+    /// Public and virtual so the runtime maps it onto the interface even though
+    /// the plugin is built against 10.11, where the member doesn't exist.
+    /// Tentacle keeps no extracted data in Jellyfin: nothing to clean up.</summary>
+    public virtual Task CleanupExtractedData(Guid itemId, CancellationToken cancellationToken) => Task.CompletedTask;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(MediaSegmentGenerationRequest request, CancellationToken cancellationToken)

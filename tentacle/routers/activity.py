@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser
+from models.database import get_db, get_setting, Movie, Series, DownloadRequest, TentacleUser, drop_own_interest, names_text, acts_for_everyone_refusal
 from routers.auth import get_user_from_request
 from services.download_health import classify_queue_item, get_stall_state
 
@@ -51,6 +51,7 @@ UNRELEASED_TTL = 60
 # take the whole pool, and every route failed until the read ended (#1020).
 _WANTED_WAIT = 5.0
 SEARCHING_LIMIT = 20
+UNRELEASED_LIMIT = 20   # Upcoming's first page; requests past it are always listed (#958)
 # Queue ids seen on the previous poll. When one disappears a download finished
 # (or was removed), so the wanted lists are re-read rather than showing that
 # title as "searching" again until the cache expires.
@@ -879,7 +880,7 @@ def _fetch_wanted(db: Session) -> dict:
     with _shown_lock:
         for sid in [k for k, (at, _) in _shown_ids.items() if now - at > SHOWN_IDS_KEEP]:
             _shown_ids.pop(sid, None)
-    result = {"unreleased": unreleased[:20], "searching": searching[:SEARCHING_LIMIT],
+    result = {"unreleased": unreleased[:UNRELEASED_LIMIT], "searching": searching[:SEARCHING_LIMIT],
               "_missing_ids": missing_ids,
               # Whole lists, un-enriched, for a non-admin's own titles: the
               # library-wide first 20 can hold none of theirs.
@@ -930,6 +931,13 @@ def invalidate_wanted_cache(app: Optional[str] = None) -> None:
     _unreleased_cache["data"] = None
     _unreleased_cache["ts"] = 0
     _unreleased_cache["gen"] = _unreleased_cache.get("gen", 0) + 1
+
+
+def download_arrived(app: str) -> None:
+    """Radarr or Sonarr imported a download: re-read what it still wants. The
+    queue only tells when the page was open while the download was in it; else
+    a title already in the library stayed "searching" until the lists ran out."""
+    invalidate_wanted_cache(app)
 
 
 def _note_queue(downloads: list) -> None:
@@ -1079,14 +1087,23 @@ def get_activity(request: Request, db: Session = Depends(get_db),
     all_requests = db.query(DownloadRequest, TentacleUser.display_name).join(
         TentacleUser, DownloadRequest.user_id == TentacleUser.id
     ).all()
-    requester_map: dict[tuple, str] = {}
-    requester_ids: dict[tuple, int] = {}
+    # Several people can ask for one title (#959): names in the order they
+    # asked, and every requester's id.
+    requester_names: dict[tuple, list] = {}
+    requester_ids: dict[tuple, set] = {}
     user_requests: set[tuple] = set()
-    for dr, display_name in all_requests:
-        requester_map[(dr.media_type, dr.tmdb_id)] = display_name
-        requester_ids[(dr.media_type, dr.tmdb_id)] = dr.user_id
+    for dr, display_name in sorted(all_requests, key=lambda r: (r[0].created_at or datetime.min, r[0].id)):
+        k = (dr.media_type, dr.tmdb_id)
+        requester_names.setdefault(k, []).append(display_name)
+        requester_ids.setdefault(k, set()).add(dr.user_id)
         if user and dr.user_id == user.id:
-            user_requests.add((dr.media_type, dr.tmdb_id))
+            user_requests.add(k)
+    requester_map = {k: ", ".join(v) for k, v in requester_names.items()}
+
+    def not_others(key: tuple) -> bool:
+        # The admin's own, or nobody in Tentacle asked (added in Radarr/Sonarr).
+        ids = requester_ids.get(key)
+        return not ids or (user is not None and user.id in ids)
 
     def req_key(item: dict) -> tuple:
         return ("series" if item.get("media_type") == "series" else "movie", item.get("tmdb_id"))
@@ -1103,6 +1120,34 @@ def get_activity(request: Request, db: Session = Depends(get_db),
                         and item["tvdb_id"] in downloading_tvdb_ids))
 
     unreleased = [u for u in unreleased if not _is_downloading(u)]
+    if "_unreleased_all" in wanted:
+        # Upcoming is the first UNRELEASED_LIMIT by date that this viewer may
+        # see, plus every later one someone they see asked for in Tentacle:
+        # the cap never hides a request (#958). Picked from the whole list,
+        # so other people's titles can't push theirs out.
+        from models.database import sees_others_downloads as _sees_others
+        if user and user.is_admin and _sees_others(user):
+            visible, asked = (lambda u: True), set(requester_ids)
+        elif user and user.is_admin:
+            visible = lambda u: not_others(req_key(u))  # noqa: E731
+            asked = user_requests
+        else:
+            visible = lambda u: req_key(u) in user_requests  # noqa: E731
+            asked = user_requests
+        pool = [u for u in wanted["_unreleased_all"] if visible(u) and not _is_downloading(u)]
+        unreleased = [dict(u) for k, u in enumerate(pool) if k < UNRELEASED_LIMIT or req_key(u) in asked]
+        # Posters: reuse the cached first page's, look up only the rest.
+        posters = {(u.get("media_type"), u.get("tmdb_id"), u.get("tvdb_id")): u.get("poster_path")
+                   for u in wanted["unreleased"]}
+        missing = []
+        for u in unreleased:
+            key = (u.get("media_type"), u.get("tmdb_id"), u.get("tvdb_id"))
+            if key in posters:
+                u.pop("radarr_poster", None); u.pop("sonarr_poster", None)
+                u["poster_path"] = posters[key]
+            else:
+                missing.append(u)
+        _enrich_posters(db, missing)
 
     # Same for searching: the moment a grab lands in the queue it is a download.
     # For a show, that episode is: the rest of its card is still being looked
@@ -1148,7 +1193,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # An admin who turned other people's downloads off: their own, and
         # what nobody in Tentacle asked for (added in Radarr/Sonarr directly).
         def theirs(item: dict) -> bool:
-            return requester_ids.get(req_key(item), user.id) == user.id
+            return not_others(req_key(item))
         downloads = [d for d in downloads if theirs(d)]
         unreleased = [u for u in unreleased if theirs(u)]
         searching = [x for x in searching if theirs(x)]
@@ -1158,10 +1203,6 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # Non-admin: only show items they requested — picked from the whole
         # lists, then capped, so an admin's backlog can't push them out.
         downloads = [d for d in downloads if req_key(d) in user_requests]
-        if "_unreleased_all" in wanted:
-            unreleased = [dict(u) for u in wanted["_unreleased_all"]
-                          if req_key(u) in user_requests and not _is_downloading(u)][:20]
-            _enrich_posters(db, unreleased)
         if "_searching_all" in wanted:
             searching = [s for s in (_still_searching(dict(x)) for x in wanted["_searching_all"]
                                      if req_key(x) in user_requests) if s is not None]
@@ -1183,8 +1224,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         # when it's someone else's ("for Sam"; absent on their own).
         for item in (*downloads, *unreleased, *searching, *recently_downloaded):
             item["requested_by"] = requester_map.get(req_key(item))
-            owner = requester_ids.get(req_key(item))
-            if owner is not None and owner != user.id:
+            if not not_others(req_key(item)):
                 item["for"] = requester_map.get(req_key(item))
 
     # Why each title is still searching (the last release check, if any) and
@@ -1202,12 +1242,11 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         sees_all = sees_others_downloads(user)
         coming_up = [dict(c) for c in arr_insight.coming_up(db)
                      if c.get("tmdb_id") not in unreleased_series
-                     and ((is_admin and (sees_all or requester_ids.get(req_key(c), user.id) == user.id))
+                     and ((is_admin and (sees_all or not_others(req_key(c))))
                           or req_key(c) in user_requests)]
         if is_admin:
             for c in coming_up:
-                owner = requester_ids.get(req_key(c))
-                if owner is not None and owner != user.id:
+                if not not_others(req_key(c)):
                     c["for"] = requester_map.get(req_key(c))
         _enrich_posters(db, coming_up)
     except Exception as e:
@@ -1389,6 +1428,9 @@ def grab_release(title: ArrTitle, db: Session = Depends(get_db),
     """Download one release from a check — including one the profile rejected."""
     if not _can_manage(db, user, title):
         raise HTTPException(403, "You can only manage titles you requested")
+    refusal = acts_for_everyone_refusal(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if refusal:
+        raise HTTPException(409, refusal)
     if not title.guid or title.indexer_id is None:
         raise HTTPException(400, "Which release? (guid and indexer_id)")
     from services import arr_insight
@@ -1417,6 +1459,9 @@ def stop_missing(title: ArrTitle, db: Session = Depends(get_db),
         raise HTTPException(400, "Only shows have episodes to stop looking for")
     if not _can_manage(db, user, title):
         raise HTTPException(403, "You can only manage titles you requested")
+    refusal = acts_for_everyone_refusal(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if refusal:
+        raise HTTPException(409, refusal)
     svc, rec = _find_arr_record(db, title, strict=not user.is_admin)
     name = rec.get("title", "")
     missing = _missing_aired(svc.get_episodes(rec["id"]))
@@ -1514,6 +1559,18 @@ def remove_from_arr(title: ArrTitle, request: Request, db: Session = Depends(get
 
     model = Movie if title.media_type == "movie" else Series
     row = db.query(model).filter(model.tmdb_id == title.tmdb_id).first() if title.tmdb_id else None
+    others = drop_own_interest(db, user, title.tmdb_id, title.media_type) if title.tmdb_id else None
+    if others is not None:
+        # Someone else asked for it too (#959): only this person's request
+        # goes; Radarr/Sonarr keep looking for the others.
+        name = (getattr(row, "title", None) or "This title") if row is not None else "This title"
+        _after_arr_change(title)
+        from services import live_updates
+        live_updates.tell_clients("activity", user_ids=[user.id])   # their own other screens
+        who = names_text(others)
+        logger.info(f"Activity: {user.display_name} dropped their request for '{name}'; kept for {who}")
+        return {"ok": True, "title": name, "files_deleted": False, "kept_for_others": True,
+                "message": f"{name} is off your list. It stays for {who}, who asked for it too"}
     if title.media_type == "series" and not title.delete_downloaded:
         on_disk = _series_files_on_disk(db, title, row, strict=not user.is_admin)
         if on_disk:

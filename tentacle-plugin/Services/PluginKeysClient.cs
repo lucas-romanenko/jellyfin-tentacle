@@ -32,12 +32,14 @@ public static class PluginKeysClient
 
     /// <summary>
     /// Pulls the Jellyfin access token off the (already Jellyfin-authenticated) inbound
-    /// request — from ?api_key=, the X-Emby-Token / X-MediaBrowser-Token headers, or the
+    /// request — from ?api_key= or ?ApiKey=, the X-Emby-Token / X-MediaBrowser-Token headers, or the
     /// Authorization / X-Emby-Authorization header's Token="..." field.
     /// </summary>
     public static string ExtractToken(HttpRequest req)
     {
         var token = req.Query["api_key"].FirstOrDefault();
+        if (string.IsNullOrEmpty(token))
+            token = req.Query["ApiKey"].FirstOrDefault();   // the query form Jellyfin 12 takes (#1013)
         if (string.IsNullOrEmpty(token))
             token = req.Headers["X-Emby-Token"].FirstOrDefault();
         if (string.IsNullOrEmpty(token))

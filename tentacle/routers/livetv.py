@@ -60,6 +60,7 @@ from models.database import (
 from routers.auth import get_user_from_request, require_admin, require_internal_or_admin
 from services.ssrf import LookupFailed, check_url, is_safe_url, lan_origin_guard, refusal_text
 from urllib.parse import urljoin, urlsplit
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -268,6 +269,17 @@ _SPLICE_HOLD_BYTES = 32 * 1024 * 1024   # the most of a replay held: half a clie
 _SPLICE_HOLD_SECONDS = 30.0             # the longest the output pauses for one
 _SPLICE_DECIDE_PACKETS = 2048           # the first frame start must come within this
 _SPLICE_INDEX_MAX = 16384               # frame starts remembered (minutes of a channel)
+# #949: a re-dial the panel sends to another edge group replays the same
+# frames muxed again on that group's clock (PTS/DTS and PCR a constant offset
+# away, its own continuity counters), so no packet is byte-identical and the
+# join above never proves. Such a replay is joined on its frames instead: at
+# least _SPLICE_PROOF_FRAMES frame starts whose ES bytes were sent, all at one
+# offset. Then a frame sent whole is dropped, the rest goes out on the clock
+# already sent, its counters continued. Anything less goes out as it came.
+_SPLICE_PROOF_FRAMES = 8
+_SPLICE_PROOF_PACKETS = 4 * 2048        # the proof must come within this
+_SPLICE_FRAMES_MAX = 16384              # frames remembered for it (~3.5 min of video + audio; replays reach ~20 s)
+_TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
 
 def _ts_frame_start(pkt) -> bool:
@@ -280,6 +292,45 @@ def _ts_frame_start(pkt) -> bool:
     return (i + 13 <= 188 and pkt[i:i + 3] == b"\x00\x00\x01"
             and (0xC0 <= pkt[i + 3] <= 0xEF or pkt[i + 3] == 0xBD)
             and pkt[i + 6] & 0xC0 == 0x80 and bool(pkt[i + 7] & 0x80))
+
+
+def _ts_read(b, at: int) -> int:
+    return (((b[at] >> 1) & 7) << 30 | b[at + 1] << 22 | (b[at + 2] >> 1) << 15
+            | b[at + 3] << 7 | b[at + 4] >> 1)
+
+
+def _ts_write(b, at: int, v: int) -> None:
+    b[at] = (b[at] & 0xF0) | ((v >> 29) & 0x0E) | 1
+    b[at + 1], b[at + 2] = (v >> 22) & 0xFF, ((v >> 14) & 0xFE) | 1
+    b[at + 3], b[at + 4] = (v >> 7) & 0xFF, ((v << 1) & 0xFE) | 1
+
+
+def _frame_info(pkt):
+    """A frame start's PID, decode time (DTS, else PTS), the hash of the ES
+    bytes after its PES header (None when too few to tell frames apart) and
+    where the PES header begins; None when its timestamps don't fit the packet."""
+    i = 4 + (1 + pkt[4] if pkt[3] & 0x20 else 0)
+    at = i + 14 if pkt[i + 7] & 0x40 else i + 9
+    if at + 5 > 188:
+        return None
+    es = bytes(pkt[i + 9 + pkt[i + 8]:188])
+    return (((pkt[1] & 0x1F) << 8 | pkt[2]), _ts_read(pkt, at),
+            hash(es) if len(es) >= 16 else None, i)
+
+
+def _ts_after(a: int, b: int) -> bool:
+    """Decode time a is later than b (33-bit timestamps that wrap)."""
+    return 0 < (a - b) % _TS_WRAP < _TS_WRAP // 2
+
+
+def _es_bytes(pkt) -> bytes:
+    """The ES bytes a packet carries (after its PES header when it has one)."""
+    if not pkt[3] & 0x10:
+        return b""
+    j = 4 + (1 + pkt[4] if pkt[3] & 0x20 else 0)
+    if pkt[1] & 0x40 and pkt[j:j + 3] == b"\x00\x00\x01" and j + 9 <= 188:
+        j += 9 + pkt[j + 8]
+    return bytes(pkt[j:188])
 
 
 class _ReplaySplicer:
@@ -297,7 +348,9 @@ class _ReplaySplicer:
     ends before the join point after all it held was proven so is dropped
     too (#609). Anything else (a first frame never sent: a real gap or no
     replay; a replay that differs, is too large or too slow; a break before
-    anything was proven) releases what was held."""
+    anything was proven) releases what was held -- or, when what was held
+    may be the same frames on another clock, first tries to join it on
+    those (#949, _prove)."""
 
     def __init__(self, channel_id: int, health: dict):
         self.channel_id, self.health = channel_id, health
@@ -309,18 +362,69 @@ class _ReplaySplicer:
         self._breaks = deque([0])       # where a connection not joined began in the output
         self._hold = None               # the re-dialled connection's bytes while it is judged
         self._carried = 0.0             # outages of replays dropped unjoined, until one joins (#609)
+        # #949: what a join on frames needs to know about what went out.
+        self._cc: dict = {}             # PID -> its last continuity counter sent
+        # (PID, decode time) -> (sent whole: the next frame on its PID went out after it, its ES hash)
+        self._frames: dict = {}
+        self._payloads: dict = {}       # (PID, hash of its ES bytes) -> [decode time or None: more than one, frames]
+        self._frame_order = deque()     # ((PID, time), (PID, hash)), oldest first
+        self._last_frame: dict = {}     # PID -> its frame sent last in this unbroken output
+        self._frame_pids: set = set()   # PIDs that carry frames (their counters are continued)
+        self._es: dict = {}             # PID -> [hash, length] of the ES bytes sent of its last frame (to tell a torn one)
+        self._map = None                # a joined connection's clock offset and per-PID state
+        self._proving = self._tried = False
 
     def sent(self, data: bytes) -> None:
         """Whole packets that went out, in order."""
         base, ring, size = self.sent_total, self._ring, len(self._ring)
         p = base // 188
+        cc, frames, payloads, last, es = self._cc, self._frames, self._payloads, self._last_frame, self._es
         for i in range(0, len(data) - 187, 188):
             key = data[i:i + 188]
             ring[p % size] = hash(key)
             p += 1
-            if data[i + 1] & 0x40 and _ts_frame_start(key):
+            pid = (key[1] & 0x1F) << 8 | key[2]
+            if key[3] & 0x10:
+                cc[pid] = key[3] & 0x0F
+            fs = data[i + 1] & 0x40 and _ts_frame_start(key)
+            info = fs and _frame_info(key)
+            if info:
                 self._index[key] = base + i
                 self._order.append((base + i, key))
+                pid, t, h, _ = info
+                self._frame_pids.add(pid)
+                prev = last.get(pid)
+                if prev in frames:
+                    frames[prev] = (True, frames[prev][1])
+                last[pid] = (pid, t)
+                first = _es_bytes(key)
+                es[pid] = [hashlib.blake2b(first, digest_size=16), len(first)]
+                frames[(pid, t)] = (False, h)
+                pk = (pid, h) if h is not None else None
+                if pk is not None:
+                    seen = payloads.get(pk)
+                    if seen is None:
+                        payloads[pk] = [t, 1]
+                    else:
+                        seen[1] += 1
+                        if seen[0] != t:
+                            seen[0] = None
+                self._frame_order.append(((pid, t), pk))
+            elif fs:                    # timestamps past the packet's end: #368's index only
+                self._index[key] = base + i
+                self._order.append((base + i, key))
+                es.pop(pid, None)       # its open frame can't be told any more
+            elif pid in es:
+                more = _es_bytes(key)
+                es[pid][0].update(more)
+                es[pid][1] += len(more)
+        while len(self._frame_order) > _SPLICE_FRAMES_MAX:
+            fk, pk = self._frame_order.popleft()
+            frames.pop(fk, None)
+            if pk is not None and pk in payloads:
+                payloads[pk][1] -= 1
+                if not payloads[pk][1]:
+                    del payloads[pk]
         self.sent_total += len(data)
         # Older than a hold could reach back to: never a join point again.
         floor = self.sent_total - _SPLICE_HOLD_BYTES
@@ -336,12 +440,19 @@ class _ReplaySplicer:
         self._hold, self._scan, self._first, self._join = bytearray(), 0, None, None
         self._checked = 0               # held packets found equal to the ones sent there
         self._since, self._outage = now, outage
+        self._map, self._proving, self._tried = None, False, False
 
     def feed(self, piece: bytes, now: float) -> bytes:
         """The connection's next bytes; returns what goes out now."""
+        if self._map is not None:
+            return self._mapped(piece)
         if self._hold is None:
             return piece
         self._hold += piece
+        if self._proving:
+            if now - self._since > _SPLICE_HOLD_SECONDS:
+                return self._release(f"no join point within {_SPLICE_HOLD_SECONDS:.0f}s")
+            return self._prove()
         hold = self._hold
         if hold[:1] != b"G":
             return self._release("not MPEG-TS")
@@ -355,19 +466,19 @@ class _ReplaySplicer:
             sent_at = self._index.get(bytes(hold[n:n + 188]))
             if self._first is None:
                 if sent_at is None:
-                    return self._release("it starts with a frame not sent before: a gap, or no replay")
+                    return self._release("it starts with a frame not sent before: a gap, or no replay", frames=True)
                 # What came before that frame (tables, the end of the previous
                 # frame) is dropped too: it must have gone out right before it,
                 # not be cut off by an earlier connection's start (and below,
                 # be the very packets sent there).
                 if any(sent_at - n < b <= sent_at for b in self._breaks):
-                    return self._release("what precedes its first frame was not sent")
+                    return self._release("what precedes its first frame was not sent", frames=True)
                 self._first = (n, sent_at)
                 self._join = n + self.sent_total - sent_at
                 if self._join > _SPLICE_HOLD_BYTES:
-                    return self._release(f"a replay of {self._join / 1e6:.0f} MB is too large to hold")
+                    return self._release(f"a replay of {self._join / 1e6:.0f} MB is too large to hold", frames=True)
             elif sent_at != self._first[1] + n - self._first[0]:
-                return self._release("its frames are not where they were sent")
+                return self._release("its frames are not where they were sent", frames=True)
         if self._join is not None:
             # Every packet dropped must be the one sent at that place (#520):
             # held packet k was output packet sent_total/188 - join/188 + k.
@@ -377,7 +488,7 @@ class _ReplaySplicer:
             upto = min(len(hold), self._join) // 188
             for k in range(self._checked, upto):
                 if hash(bytes(hold[k * 188:k * 188 + 188])) != ring[(at + k) % size]:
-                    return self._release("the bytes before the join point differ")
+                    return self._release("the bytes before the join point differ", frames=True)
             self._checked = upto
         if self._join is not None and len(hold) >= self._join:
             out = bytes(hold[self._join:])
@@ -398,9 +509,16 @@ class _ReplaySplicer:
         """The connection ended while it was being judged. A proven replay
         (first frame sent, every whole packet the one sent there) brought
         nothing new: dropped (#609). Anything else goes out."""
+        if self._map is not None:
+            # A frame still held to its end: sent, it may be one repeat.
+            out = bytearray()
+            for pid in list(self._map["held"]):
+                self._settle(pid, out, ended=True)
+            self._map = None
+            return bytes(out)
         if self._hold is None:
             return b""
-        if self._join is None or self._checked != len(self._hold) // 188:
+        if self._proving or self._join is None or self._checked != len(self._hold) // 188:
             return self._release("the connection ended before the join point")
         # Its torn last packet never goes out either: only whole packets do.
         skipped, self._hold = self._checked * 188, None
@@ -412,7 +530,172 @@ class _ReplaySplicer:
                     f"{skipped / 1e6:.1f} MB the provider sent again skipped")
         return b""
 
-    def _release(self, why: str) -> bytes:
+    def _prove(self) -> bytes:
+        """#949: is what is held frames already sent, muxed on another clock?
+        Each frame start whose ES bytes were sent gives the offset between the
+        two clocks; _SPLICE_PROOF_FRAMES of them at one offset join it, two
+        offsets or none in time release it as it came."""
+        hold = self._hold
+        while self._scan + 188 <= len(hold):
+            n = self._scan
+            self._scan += 188
+            pkt = hold[n:n + 188]
+            if not (pkt[1] & 0x40 and _ts_frame_start(pkt)):
+                continue
+            info = _frame_info(pkt)
+            if not info:
+                continue
+            pid, t, h, _ = info
+            seen = self._payloads.get((pid, h)) if h is not None else None
+            sent_t = seen[0] if seen else None
+            if sent_t is None:
+                self._unmatched += 1
+                if self._unmatched >= 2 * max(_SPLICE_PROOF_FRAMES, self._matches):
+                    return self._release(self._why)     # mostly new frames: a gap, not a replay
+                continue
+            off = (sent_t - t) % _TS_WRAP
+            if self._off is None:
+                self._off = off
+            elif off != self._off:
+                return self._release("its frames match ones sent at other offsets")
+            self._matches += 1
+            if self._matches >= _SPLICE_PROOF_FRAMES:
+                return self._join_frames()
+        if len(hold) >= _SPLICE_PROOF_PACKETS * 188:
+            return self._release(self._why)
+        return b""
+
+    def _join_frames(self) -> bytes:
+        held, self._hold, self._proving = bytes(self._hold), None, False
+        # The frame each PID had open when the last connection broke may be
+        # torn: its copy here is dropped only if its ES bytes are the ones that went out.
+        self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"",
+                     "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
+                              for pid, k in self._last_frame.items()},
+                     "held": {}, "held_at": {}, "count": 0,
+                     # PIDs whose clock stepped back on this connection (a loop):
+                     # nothing more is dropped on them.
+                     "done": set(), "seen": {}}
+        self._last_frame.clear()
+        self.health["replays_joined"] += 1
+        out = self._mapped(held)
+        self.health["_covered_seconds"] = (self.health.get("_covered_seconds", 0.0)
+                                           + self._outage + self._carried)
+        self._carried = 0.0
+        shift = self._off if self._off < _TS_WRAP // 2 else self._off - _TS_WRAP
+        # Most of the replay is still to come: its frames are dropped as they
+        # arrive (_mapped), and counted in replay_bytes_skipped then.
+        logger.info(f"[LiveTV] Raw stream for channel {self.channel_id}: rejoined on its frames "
+                    f"(the same frames {shift / 90000:+.3f}s away on this connection's clock); "
+                    f"the frames already sent are dropped as they come")
+        return out
+
+    def _mapped(self, piece: bytes) -> bytes:
+        """A connection joined on its frames: frames sent whole are dropped,
+        the rest goes out on the clock already sent, its counters continued."""
+        m = self._map
+        data = m["rest"] + piece
+        whole = len(data) - len(data) % 188
+        m["rest"] = data[whole:]
+        off, keep, held, opened = m["off"], m["keep"], m["held"], m["open"]
+        out = bytearray()
+        for n in range(0, whole, 188):
+            p = bytearray(data[n:n + 188])
+            if p[0] != 0x47:
+                out += p
+                continue
+            pid = (p[1] & 0x1F) << 8 | p[2]
+            if p[1] & 0x40 and pid in held:
+                self._settle(pid, out)
+            start = p[1] & 0x40 and _ts_frame_start(p) and _frame_info(p)
+            if start:
+                _, t, h, i = start
+                key = (pid, (t + off) % _TS_WRAP)
+                # Dropped only if this very frame went out whole: same time
+                # and same ES bytes (a clock that steps back later must not
+                # make new frames look sent).
+                went_whole, sent_h = self._frames.get(key, (False, None))
+                keep[pid] = not (went_whole and h is not None and h == sent_h)
+                # A frame is dropped only if this PID sent this decode time
+                # with these ES bytes. On one connection decode times only go
+                # forward, so it can meet them again only if its clock steps
+                # back: the provider loops (a slate restarted with the same
+                # timestamps). That is new output, not the replay: from there
+                # nothing more is dropped on the PID.
+                done, seen = m["done"], m["seen"]
+                if pid not in done and pid in seen and not _ts_after(key[1], seen[pid]):
+                    done.add(pid)
+                if pid in done:
+                    keep[pid] = True
+                seen[pid] = key[1]
+                if opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
+                    held[pid] = []      # the frame that may be torn: held to its end
+                    m["held_at"][pid] = m["count"]
+            elif p[1] & 0x40:
+                keep[pid] = True
+            if not keep.get(pid, True):
+                self._skipped(188)
+                continue
+            if off:
+                if start:
+                    _ts_write(p, i + 9, (_ts_read(p, i + 9) + off) % _TS_WRAP)
+                    if p[i + 7] & 0x40:
+                        _ts_write(p, i + 14, (_ts_read(p, i + 14) + off) % _TS_WRAP)
+                if p[3] & 0x20 and p[4] >= 7 and p[5] & 0x10:
+                    base = (p[6] << 25 | p[7] << 17 | p[8] << 9 | p[9] << 1 | p[10] >> 7)
+                    base = (base + off) % _TS_WRAP
+                    p[6], p[7], p[8], p[9] = base >> 25, (base >> 17) & 0xFF, (base >> 9) & 0xFF, (base >> 1) & 0xFF
+                    p[10] = (p[10] & 0x7F) | ((base & 1) << 7)
+            m["count"] += 1
+            if pid in held:
+                held[pid].append(p)
+            else:
+                self._emit(p, pid, out)
+            if m["held_at"]:
+                for other in [q for q, at in m["held_at"].items() if m["count"] - at > _SPLICE_PROOF_PACKETS]:
+                    self._settle(other, out, ended=True)    # its PID went quiet: out as it is
+        return bytes(out)
+
+    def _settle(self, pid: int, out: bytearray, ended: bool = False) -> None:
+        """The frame that may have been torn is complete here: dropped if its
+        ES bytes are the ones that went out of it (it was sent whole), else
+        sent again whole (a repeat of one frame, never a loss)."""
+        pkts = self._map["held"].pop(pid)
+        self._map["held_at"].pop(pid, None)
+        key, sent_es = self._map["open"].pop(pid)
+        held_es = b"".join(_es_bytes(p) for p in pkts)
+        if (not ended and sent_es is not None and len(held_es) == sent_es[1]
+                and hashlib.blake2b(held_es, digest_size=16).digest() == sent_es[0]):
+            self._frames[key] = (True, self._frames.get(key, (False, None))[1])   # it went out whole after all
+            self._skipped(188 * len(pkts))
+            return
+        for p in pkts:
+            self._emit(p, pid, out)
+
+    def _skipped(self, n: int) -> None:
+        """Bytes of a replay joined on its frames dropped: counted as they go,
+        since most of them arrive after the join."""
+        self.health["replay_bytes_skipped"] += n
+
+    def _emit(self, p: bytearray, pid: int, out: bytearray) -> None:
+        if p[3] & 0x10 and pid in self._frame_pids:
+            ccs = self._map["cc"]
+            cc = ccs.get(pid)
+            if cc is None:
+                last = self._cc.get(pid)
+                cc = (last + 1) & 0x0F if last is not None else p[3] & 0x0F
+            p[3] = (p[3] & 0xF0) | cc
+            ccs[pid] = (cc + 1) & 0x0F
+        out += p
+
+    def _release(self, why: str, frames: bool = False) -> bytes:
+        if frames and not self._tried:
+            # #949: maybe the same frames on another clock.
+            self._tried, self._proving, self._why = True, True, why
+            self._scan, self._off, self._matches, self._unmatched = 0, None, 0, 0
+            return self._prove()
+        self._proving = False
+        self._last_frame.clear()        # the frame each PID had open may be torn
         out, self._hold = bytes(self._hold), None
         self._carried = 0.0             # the waits before it were not covered
         self._breaks.append(self.sent_total)
@@ -759,7 +1042,8 @@ _HANDOVER_WAIT_SECONDS = 20.0
 # nightly sync) put a running HLS recording into a 509 storm of 30 s to
 # 3 min. A connection limit cannot express that -- "2" still lets a film
 # open next to a recording. With protection on, while a recording is being
-# pulled:
+# pulled -- on that recording's account only (#923: the same server host and
+# username, else the same provider row; another account is left alone):
 #   * a NEW upstream for a viewer ("live") or a film ("vod") is refused
 #     with 503 -- except a viewer of a channel that is already being pulled,
 #     who attaches to that pull (_SharedUpstream) and costs the provider
@@ -790,8 +1074,23 @@ class RecordingProtected(Exception):
 # seconds must not flood the log); the rest are counted.
 _PROTECT_LOG_EVERY = 60.0
 PROTECTED_REFUSAL_DETAIL = ("A recording is running and recording protection is on "
-                            "(livetv_protect_recordings): no other provider connection is opened "
-                            "until it ends. Channels already being recorded can still be watched.")
+                            "(livetv_protect_recordings): no other connection is opened on its "
+                            "provider account until it ends. Channels already being recorded can "
+                            "still be watched.")
+
+
+def _one_account(pid_a, account_a, pid_b, account_b) -> bool:
+    """Two pulls are on one provider account, for recording protection
+    (#923): the same provider row, or the same (server host, username). The
+    row first: after a switch to a backup address, or an edited one, a running
+    recording still carries the host it opened with. A pull that names no
+    provider counts as on every account (protection then reaches as far as it
+    always did)."""
+    if (pid_a is None and account_a is None) or (pid_b is None and account_b is None):
+        return True
+    if pid_a is not None and pid_a == pid_b:
+        return True
+    return account_a is not None and account_a == account_b
 
 
 class _Lease:
@@ -870,9 +1169,14 @@ class _StreamSlots:
     def active(self) -> int:
         return len(self.leases)
 
-    def recording_active(self) -> bool:
-        """A recording is being pulled right now. Safe from worker threads."""
-        return any(l.kind == "recording" and not l.preempted for l in list(self.leases.values()))
+    def recording_active(self, provider_id: "int | None" = None, account: "tuple | None" = None) -> bool:
+        """A recording is being pulled right now -- on this provider account
+        when one is given (#923: protection holds only the account that
+        records), on any account when not. Safe from worker threads."""
+        everywhere = provider_id is None and account is None
+        return any(l.kind == "recording" and not l.preempted
+                   and (everywhere or _one_account(l.provider_id, l.account, provider_id, account))
+                   for l in list(self.leases.values()))
 
     def set_protect(self, on: bool) -> None:
         """Apply the current setting. Turned on while a recording runs, it
@@ -890,21 +1194,29 @@ class _StreamSlots:
         if now - self._protect_logged_at >= _PROTECT_LOG_EVERY:
             more = f" ({self._protect_unlogged} more refused since the last message)" if self._protect_unlogged else ""
             logger.warning(f"[LiveTV] Recording protection: refused {kind} '{owner}' — a recording is "
-                           f"running, so no other provider connection is opened until it ends{more}")
+                           f"running on its account, so no other connection is opened there until it ends{more}")
             self._protect_logged_at, self._protect_unlogged = now, 0
         else:
             self._protect_unlogged += 1
         raise RecordingProtected(kind, owner)
 
-    def _protect_victims(self, films_only: bool, live_before: "float | None" = None) -> "list[_Lease]":
-        """Take every running viewer and film pull off the books (recording
-        protection). `films_only` when it is not certain which live pulls are
-        recordings: a film never is. `live_before`: only live pulls that were
-        already running then -- a lookup answer issued at that time cannot
-        know about a pull (maybe a recording) that opened after it."""
+    def _protect_victims(self, films_only: bool, live_before: "float | None" = None,
+                         accounts: "list[tuple] | None" = None) -> "list[_Lease]":
+        """Take the running viewer and film pulls on a recording's account off
+        the books (recording protection). `accounts`: the (provider_id,
+        account) pairs recording -- by default every running recording's
+        (#923: another account's viewers are left alone). `films_only` when
+        it is not certain which live pulls are recordings: a film never is.
+        `live_before`: only live pulls that were already running then -- a
+        lookup answer issued at that time cannot know about a pull (maybe a
+        recording) that opened after it."""
+        if accounts is None:
+            accounts = [(l.provider_id, l.account) for l in self.leases.values()
+                        if l.kind == "recording" and not l.preempted]
         victims = [l for l in self.leases.values()
                    if l.kind != "recording" and not l.preempted
-                   and (l.kind in _FILM_KINDS or (not films_only and (live_before is None or l.started < live_before)))]
+                   and (l.kind in _FILM_KINDS or (not films_only and (live_before is None or l.started < live_before)))
+                   and any(_one_account(l.provider_id, l.account, pid, acct) for pid, acct in accounts)]
         for victim in victims:
             victim.preempted = True
             self.leases.pop(victim.id, None)
@@ -913,17 +1225,24 @@ class _StreamSlots:
         return victims
 
     async def _clear_and_grant(self, kind: str, owner: "str | None", stream_key: "str | None",
-                               films_only: bool) -> "_Lease | None":
+                               films_only: bool, limit: int = 0, provider_id: "int | None" = None,
+                               provider_limit: int = 0, account: "tuple | None" = None) -> "_Lease | None":
         """A recording under protection: stop every viewer and film pull and
         take a slot in the same step, before anything is awaited -- so a
         waiter woken while the victims stop finds a recording running (and
-        is refused), never a free slot. None when there was nothing to stop
-        (the ordinary path decides then). Every victim freed a slot, so the
-        count never goes over the limit."""
-        victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"))
+        is refused), never a free slot. None when there was nothing to stop,
+        or when that left no room on this recording's own account: the slots
+        freed may be another provider's (#704), and its own may be held by a
+        recording. The ordinary path decides then."""
+        victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"),
+                                        accounts=[(provider_id, account)])
         if not victims:
             return None
-        lease = self._grant(kind, owner, stream_key)
+        if not self._fits(limit, provider_id, provider_limit):
+            await self._stop_victims(victims, owner)
+            self._wake()
+            return None
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         try:
             await self._stop_victims(victims, owner)
         except asyncio.CancelledError:
@@ -978,9 +1297,10 @@ class _StreamSlots:
         task.add_done_callback(self._enforcing.discard)
 
     def _grant(self, kind: str, owner: "str | None", stream_key: "str | None" = None,
-               provider_id: "int | None" = None) -> _Lease:
+               provider_id: "int | None" = None, account: "tuple | None" = None) -> _Lease:
         lease = _Lease(self._next_id, kind, owner, stream_key)
         lease.provider_id = provider_id
+        lease.account = account
         self._next_id += 1
         self.leases[lease.id] = lease
         if owner:
@@ -1005,6 +1325,11 @@ class _StreamSlots:
         if any(l.owner == owner and not l.preempted for l in list(self.leases.values())):
             return True
         return any(t >= since for t in list(self.pull_starts.get(owner, ())))
+
+    def recording_now(self, owner: str) -> bool:
+        """This owner's running pull is a recording. Safe from worker threads."""
+        return any(l.owner == owner and l.kind == "recording" and not l.preempted
+                   for l in list(self.leases.values()))
 
     # Several providers (#704): each account carries its own number of
     # streams (provider_limit), within the overall ceiling (limit). A pull
@@ -1044,7 +1369,7 @@ class _StreamSlots:
             out.append(max(movable, key=lambda l: (l.priority, l.started)))
 
     async def _grant_clear(self, kind: str, owner: "str | None", stream_key: "str | None",
-                           provider_id, cap: "int | None") -> _Lease:
+                           provider_id, cap: "int | None", account: "tuple | None" = None) -> _Lease:
         """Grant a slot after stopping the unattended pulls in its way (#996),
         in one step before anything is awaited (as _clear_and_grant), then
         close their connections before the caller opens its own."""
@@ -1053,7 +1378,7 @@ class _StreamSlots:
         for v in victims:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         lease.cap = cap
         if not victims:
             return lease
@@ -1177,7 +1502,7 @@ class _StreamSlots:
 
     async def _take_from(self, victim: _Lease, kind: str, owner: "str | None",
                          stream_key: "str | None", provider_id: "int | None" = None,
-                         cap: "int | None" = None) -> _Lease:
+                         cap: "int | None" = None, account: "tuple | None" = None) -> _Lease:
         """Move the victim's slot to the newcomer in one step -- the slot is
         never free in between, so nobody woken meanwhile can take it and put
         the count over the limit -- then stop the victim (and any unattended
@@ -1189,7 +1514,7 @@ class _StreamSlots:
         for v in extra:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id)
+        lease = self._grant(kind, owner, stream_key, provider_id, account)
         lease.cap = cap
         self.preempted_since_start += 1 + len(extra)
         if victim.kind == "recording" and victim.phase == "post":
@@ -1240,7 +1565,8 @@ class _StreamSlots:
                             certain: bool = True, provider_id: "int | None" = None,
                             provider_limit: int = 0, phase: str = "programme",
                             fresh_since: "float | None" = None,
-                            account_max: "int | None" = None) -> "_Lease | None":
+                            account_max: "int | None" = None,
+                            account: "tuple | None" = None) -> "_Lease | None":
         """A slot for one upstream pull, or None when refused at capacity.
 
         With recording protection on (self.protect): a recording first stops
@@ -1252,6 +1578,9 @@ class _StreamSlots:
 
         `provider_id` / `provider_limit`: the account this pull is on and how
         many streams it carries at once (0: no limit of its own).
+        `account`: its (server host, username) (_account_key). Protection
+        reaches only that account (#923): a recording stops and refuses the
+        viewers and films on its own account; another account's are left be.
 
         `phase` (#300): where this recording is in its timer. One whose
         programme has not ended may take the slot of a recording in its
@@ -1269,19 +1598,20 @@ class _StreamSlots:
         cap = unattended_cap(plimit, account_max) if kind in _UNATTENDED_KINDS and pid is not None else None
         if self.protect:
             if kind == "recording":
-                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain)
+                lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain,
+                                                    limit=limit, provider_id=pid, provider_limit=plimit,
+                                                    account=account)
                 if lease is not None:
-                    lease.provider_id = pid
                     return lease
-            elif self.recording_active() and (certain or kind in _FILM_KINDS):
+            elif self.recording_active(pid, account) and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
         if limit <= 0 and (pid is None or plimit <= 0) and cap is None:
-            return await self._grant_clear(kind, owner, stream_key, pid, cap)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
         # A free slot goes to the newcomer only if nobody as important is
         # already waiting for one.
         if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) and not any(
                 p <= prio for k, (p, _) in self._waiting.items() if self._competes(k, pid)):
-            return await self._grant_clear(kind, owner, stream_key, pid, cap)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
         def victim_now():
             if cap is not None:
                 # An unattended pull (#996) takes only from a less important
@@ -1299,7 +1629,7 @@ class _StreamSlots:
 
         victim = victim_now()
         if victim is not None:
-            return await self._take_from(victim, kind, owner, stream_key, pid, cap)
+            return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
         if kind == "recording" and phase != "post" and self._handover_due():
             wait = max(wait, _HANDOVER_WAIT_SECONDS)
         if self._freed is None:
@@ -1313,17 +1643,17 @@ class _StreamSlots:
         try:
             while True:
                 freed = self._freed          # before checking: a set after this is not missed
-                if self.protect and kind != "recording" and self.recording_active() \
+                if self.protect and kind != "recording" and self.recording_active(pid, account) \
                         and (certain or kind in _FILM_KINDS):
                     self._refuse_protected(kind, owner)     # a recording started while we waited
                 if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) \
                         and self._first_in_line(me):
-                    return await self._grant_clear(kind, owner, stream_key, pid, cap)
+                    return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
                 # Something may have become takeable while we waited (a
                 # recording demoted back to a viewer when its timer ended).
                 victim = victim_now()
                 if victim is not None and self._first_in_line(me):
-                    return await self._take_from(victim, kind, owner, stream_key, pid, cap)
+                    return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None
@@ -1571,12 +1901,38 @@ def _jellyfin_timers(url: str, key: str):
     log for a bad key -- this runs every few seconds while live TV plays;
     failures are reported once per streak by _recording_lookup_done."""
     import requests
-    with requests.get(f"{url.rstrip('/')}/LiveTv/Timers", headers={"X-Emby-Token": key},
+    with requests.get(f"{url.rstrip('/')}/LiveTv/Timers", headers=jf_headers(key),
                       timeout=(3.0, 5.0)) as r:
         if r.status_code != 200:
             raise RuntimeError(f"Jellyfin answered HTTP {r.status_code} for /LiveTv/Timers"
                                + (" (API key invalid?)" if r.status_code == 401 else ""))
         return r.json()
+
+
+_active_viewer: dict = {}      # an administrator's id (kept for an hour): Jellyfin lists no recording without a user
+
+
+def _jellyfin_active_timer_ids(url: str, key: str) -> "set[str]":
+    """The timer ids of the recordings Jellyfin is making right now
+    (GET /LiveTv/Recordings?IsInProgress=true): a recording whose timer a
+    guide refresh deleted is still in it, a cancelled one isn't. Raises when
+    Jellyfin can't say."""
+    import requests
+    base, headers, wait = url.rstrip("/"), jf_headers(key), (3.0, 5.0)
+    if _active_viewer.get("url") != url or time.monotonic() - _active_viewer["at"] > 3600:
+        with requests.get(f"{base}/Users", headers=headers, timeout=wait) as r:
+            r.raise_for_status()
+            admins = [u for u in r.json() if (u.get("Policy") or {}).get("IsAdministrator")
+                      and not (u.get("Policy") or {}).get("IsDisabled")]
+        if not admins:
+            raise RuntimeError("Jellyfin has no administrator to ask as")
+        admins.sort(key=lambda u: len((u.get("Policy") or {}).get("BlockedTags") or []))
+        _active_viewer.update(url=url, at=time.monotonic(), id=admins[0]["Id"])
+    with requests.get(f"{base}/LiveTv/Recordings", headers=headers, timeout=wait,
+                      params={"UserId": _active_viewer["id"], "IsInProgress": "true", "EnableImages": "false",
+                              "EnableUserData": "false"}) as r:
+        r.raise_for_status()
+        return {i["TimerId"] for i in r.json().get("Items") or [] if i.get("TimerId")}
 
 
 # Tentacle's own M3U tuners (the household lineup since v1.13, and the
@@ -1698,7 +2054,7 @@ def _tell_stopped_for_recording(channel_id: int) -> int:
         return 0
     finally:
         db.close()
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     told = 0
     try:
         r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960}, headers=headers, timeout=5)
@@ -1739,7 +2095,7 @@ class _RecordingAnswer(set):
     def __init__(self, *args):
         super().__init__(*args)
         self.phases: "dict[str, tuple]" = {}
-        self.held: "set[str]" = set()      # counted only for a timer Jellyfin deleted in its post-padding
+        self.held: "set[str]" = set()      # counted only for a timer Jellyfin deleted while it records
 
 
 _PHASE_ORDER = {"programme": 0, "pre": 1, "post": 2}
@@ -1803,9 +2159,24 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
             out.add(number)
             _add_phase(out.phases, number, _timer_phase(timer, now))
     present = {t.get("Id") for t in items}
+    active = None       # asked once per answer, and only when a timer is gone in its programme
     for tid, expiry in list(_fired_timers.items()):
         number, end = _fired_channels.get(tid) or (None, None)
-        if tid not in present and now < expiry and number is not None and end is not None and now > end:
+        gone = tid not in present and now < expiry and number is not None and end is not None
+        if gone and now <= end:
+            # Gone while its programme is on: someone cancelled it, and the
+            # recording ended with it, or a guide refresh dropped it because
+            # the guide moved the running programme (its id is its start),
+            # and Jellyfin records on to the end it began with. Jellyfin's
+            # own list of running recordings tells the two apart.
+            if active is None:
+                try:
+                    active = _jellyfin_active_timer_ids(url, key)
+                except Exception as e:      # not known: a running pull stays a recording
+                    logger.debug(f"[LiveTV] Jellyfin's running recordings not read: {e}")
+                    active = set(_fired_timers)
+            gone = tid in active
+        if gone:
             # A guide refresh deletes a timer whose programme has left the
             # guide (Jellyfin's RefreshTimers) -- the guide drops a programme
             # once it ends -- while the recording runs on through its
@@ -1843,7 +2214,7 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
 # it fired (_fired_starts) plus the imminent window.
 #
 # _fired_channels: the GuideNumber and programme end (EndDate) of each, so a
-# timer Jellyfin deletes in its post-padding still counts until its padded end.
+# timer Jellyfin deletes while it records still counts until its padded end.
 _fired_timers: "dict[str, datetime]" = {}
 _fired_starts: "dict[str, datetime]" = {}
 _fired_channels: "dict[str, tuple]" = {}
@@ -2820,7 +3191,7 @@ def live_tv_providers(db: Session) -> list:
 def sync_live_groups(provider_id: int, db: Session = Depends(get_db)):
     """Phase 1: Fetch categories/groups only (fast). No channels downloaded."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "A channel group sync")
+    refuse_while_recording(db, "A channel group sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -2844,7 +3215,7 @@ def sync_live_groups(provider_id: int, db: Session = Depends(get_db)):
 def sync_live_channels(provider_id: int, db: Session = Depends(get_db)):
     """Phase 2: Fetch channels only for enabled groups. Call after enabling groups."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "A channel sync")
+    refuse_while_recording(db, "A channel sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -4224,7 +4595,7 @@ def _epg_resync_useless(db: Session, provider, missing: set) -> bool:
 def sync_epg(provider_id: int, db: Session = Depends(get_db)):
     """Sync EPG data for enabled channels only (runs in background)."""
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "An EPG sync")
+    refuse_while_recording(db, "An EPG sync", db.get(Provider, provider_id))
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
@@ -4779,31 +5150,17 @@ def guide_problem(db: Session, provider, now: datetime | None = None) -> str | N
     return f"The Live TV guide isn't downloading: {tries}. Tentacle keeps trying."
 
 
-def start_jellyfin_guide_refresh(db: Session) -> None:
-    """Start Jellyfin's Refresh Guide task, so it reads the guide just synced."""
-    import requests as req
-    jf_url = get_setting(db, "jellyfin_url")
-    jf_key = get_setting(db, "jellyfin_api_key")
-    if not (jf_url and jf_key):
-        return
-    try:
-        headers = {"X-Emby-Token": jf_key}
-        tasks = req.get(f"{jf_url}/ScheduledTasks", headers=headers, timeout=10).json()
-        guide_task = next((t for t in tasks if t.get("Key") == "RefreshGuide"), None)
-        if guide_task:
-            req.post(f"{jf_url}/ScheduledTasks/Running/{guide_task['Id']}", headers=headers, timeout=10)
-            logger.info("Jellyfin guide refresh triggered after EPG sync")
-    except Exception as e:
-        logger.error(f"Jellyfin guide refresh failed: {e}")
-
-
 def refresh_jellyfin_guide_after_sync(db: Session) -> bool:
     """What the Live TV page does once a channel sync and its guide are done
     (POST /api/live/refresh-guide): re-create Tentacle's guide source in
     Jellyfin, so channels new to the lineup get their programmes, run its
     Refresh Guide, then tag the channels it made and tell the open clients
     (services/livetv_tuners.py). The nightly job's, after its channel and
-    guide sync. False when Jellyfin isn't set up or couldn't be asked."""
+    guide sync, and a top-up's. Running the task alone isn't enough: Jellyfin
+    keeps the guide it downloaded for an hour, and a top-up often comes within
+    one (5, 15 and 30 minutes after a failed nightly download, whose job
+    refreshed Jellyfin's guide all the same). False when Jellyfin isn't set up
+    or couldn't be asked."""
     jf_url = get_setting(db, "jellyfin_url")
     jf_key = get_setting(db, "jellyfin_api_key")
     if not (jf_url and jf_key):
@@ -4832,11 +5189,29 @@ def _nightly_holds_guide() -> bool:
     return nightly_guide_done_at is None or nightly_guide_done_at < started
 
 
+GUIDE_TOP_UP_CLEAR = timedelta(minutes=15)
+
+
+def _recording_starts_soon(db: Session) -> bool:
+    """A recording a rule booked starts (its padding included) within
+    GUIDE_TOP_UP_CLEAR. When the new guide moves its game, Jellyfin deletes
+    the timer, and the rule books it again only in the scan 10 minutes after
+    the refresh."""
+    from models.database import RecordingBooking
+    now = datetime.utcnow()
+    soon = db.query(RecordingBooking).filter(
+        RecordingBooking.state == "booked", RecordingBooking.start > now,
+        RecordingBooking.start <= now + timedelta(hours=6)).all()
+    return any(now < b.start - timedelta(seconds=b.pre_padding_seconds or 0) <= now + GUIDE_TOP_UP_CLEAR
+               for b in soon)
+
+
 def run_guide_top_up() -> None:
     """Scheduled every GUIDE_TOP_UP_EVERY: sync the guide of every Live TV
     provider whose last sync failed or whose guide is running out
     (guide_top_up_due), one provider and one download at a time. Stands aside
-    for a protected recording, like the nightly download, and while a VOD
+    for a protected recording, like the nightly download, while a booked
+    recording is about to start (_recording_starts_soon), and while a VOD
     sync or the nightly job up to its own guide step runs (one more request
     in the middle of that burst is one more the provider may refuse); the
     next check tries again. One download per sync: the back-off is the retry
@@ -4858,6 +5233,9 @@ def run_guide_top_up() -> None:
             if recording_protected(db):
                 logger.info("[LiveTV] Guide top-up waits: a recording is running and recording protection is on")
                 break
+            if _recording_starts_soon(db):
+                logger.info("[LiveTV] Guide top-up waits: a booked recording starts within 15 minutes")
+                break
             rows = db.query(LiveChannel).filter(LiveChannel.provider_id == provider.id).all()
             logger.info(f"[LiveTV] The guide of '{provider.name}' {reason}: syncing it again")
             _set_sync_status(provider.id, {"phase": "epg", "status": "running", "progress": 0,
@@ -4865,7 +5243,7 @@ def run_guide_top_up() -> None:
             if _run_epg_sync_background(_epg_provider_data(provider, rows), attempts=1, fresh=True):
                 synced = True
         if synced:
-            start_jellyfin_guide_refresh(db)
+            refresh_jellyfin_guide_after_sync(db)
     except Exception as e:
         logger.error(f"[LiveTV] Guide top-up failed: {e}")
     finally:
@@ -5188,7 +5566,7 @@ def refresh_jellyfin_guide(db: Session = Depends(get_db)):
         raise HTTPException(400, "Jellyfin URL or API key not configured")
 
     import requests as req
-    headers = {"X-Emby-Token": jf_key, "Content-Type": "application/json"}
+    headers = {**jf_headers(jf_key), "Content-Type": "application/json"}
 
     # Pre-check: are there enabled channels missing EPG data?
     # If so, trigger a quick EPG sync first so new channels get guide data
@@ -5734,7 +6112,8 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   certain=certain,
                                                   provider_id=ch.provider_id if ch else None,
                                                   provider_limit=provider_limit,
-                                                  phase=phase, fresh_since=open_began)
+                                                  phase=phase, fresh_since=open_began,
+                                                  account=_account_key(ch_provider))
     except RecordingProtected:
         raise _TunerRefusal(PROTECTED_REFUSAL_DETAIL)
     if lease is None:
@@ -5842,7 +6221,12 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
         return _SubscriberResponse(shared, q, viewer=lease.kind == "live")
     except _PlaceholderRefusal:
         _open_failed()
-        slate = await _nothing_on_response(channel_id, _placeholder_lines(ch)) if lease.kind == "live" else None
+        # Asked afresh whether it's a recording, as below: a timer made by
+        # "Record now" a moment ago isn't in the cached answer, and Jellyfin
+        # would keep the picture as the recording and never try again.
+        if lease.kind != "live" or channel_id in await _recording_channel_ids(db, force=True, fresh_after=open_began):
+            raise
+        slate = await _nothing_on_response(channel_id, _placeholder_lines(ch))
         if slate is None:
             raise
         return slate
@@ -6263,6 +6647,8 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
                             reason = str(e)
                             backoff_cap = _REFUSAL_BACKOFF_CAP
                             await _note_placeholder(channel_id, e.segment)
+                            if sent_bytes == 0 and nothing_on is not None and refresh_recordings is not None:
+                                await refresh_recordings()      # "Record now" a moment ago: a recording
                             if (sent_bytes == 0 and nothing_on is not None
                                     and not (is_recording is not None and is_recording())):
                                 from services import livetv_slate

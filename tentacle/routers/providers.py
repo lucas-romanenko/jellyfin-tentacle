@@ -278,6 +278,10 @@ def list_providers(db: Session = Depends(get_db)):
         ).order_by(SyncRun.completed_at.desc()).first()
         if last_run and last_run.completed_at:
             last_syncs[p.id] = last_run.completed_at.isoformat()
+    # The card's "Streams at once" says when recording protection holds it to
+    # one while a recording runs (#923).
+    from routers.livetv import _protect_recordings
+    protect = _protect_recordings(db)
 
     return [
         {
@@ -304,6 +308,7 @@ def list_providers(db: Session = Depends(get_db)):
             "address_count": len(p.addresses) or (1 if p.server_url else 0),
             "live_max_streams": p.live_max_streams,
             "channel_number_offset": p.channel_number_offset,
+            "protect_recordings": protect,
         }
         for p in providers
     ]
@@ -582,7 +587,7 @@ def test_provider(provider_id: int, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404, "Provider not found")
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "Testing the provider")
+    refuse_while_recording(db, "Testing the provider", p)
     try:
         first_test = p.last_tested is None
         data = test_provider_connection(p, db)
@@ -663,7 +668,7 @@ def fetch_categories(provider_id: int, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404, "Provider not found")
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "Fetching the provider's categories")
+    refuse_while_recording(db, "Fetching the provider's categories", p)
 
     try:
         read = {}
@@ -838,7 +843,7 @@ def preview_sync(provider_id: int, db: Session = Depends(get_db)):
 
     # Get stream counts per category
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "A sync preview")
+    refuse_while_recording(db, "A sync preview", p)
     base = _api_base(p)
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -945,7 +950,7 @@ def test_addresses(provider_id: int, db: Session = Depends(get_db)):
     if (p.provider_type or "xtream") != "xtream":
         raise HTTPException(400, "Only an Xtream provider has addresses to test")
     from services.provider_activity import refuse_while_recording
-    refuse_while_recording(db, "Testing the provider's addresses")
+    refuse_while_recording(db, "Testing the provider's addresses", p)
     if provider_health.check_running():
         raise HTTPException(409, "The hourly provider check is running (one connection at a time): "
                                  "try again in a few minutes")

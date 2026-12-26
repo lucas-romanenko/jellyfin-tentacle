@@ -24,6 +24,7 @@ from services.cleaner import clean_list_title
 from services.ssrf import is_safe_url, url_host_allowed
 from services.exceptions import TMDBConnectionError
 from services.tmdb import TMDBService
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +260,7 @@ def _caller_can_open(db: Session, request: Request, item_id: str) -> bool:
         try:
             import requests
             r = requests.get(f"{url}/Items/{item_id}", params={"userId": caller},
-                             headers={"X-Emby-Token": api_key}, timeout=VISIBLE_TIMEOUT)
+                             headers=jf_headers(api_key), timeout=VISIBLE_TIMEOUT)
             if r.status_code not in (200, 404):
                 logger.info(f"Discover detail: Jellyfin answered {r.status_code} checking item {key[1]}")
                 return False  # not cached: ask again next time
@@ -675,7 +676,8 @@ def get_discover_detail(
                     DownloadRequest.media_type == media_type,
                     DownloadRequest.user_id == user.id,
                 ).first()
-                details["can_delete"] = bool(has_request)
+                from models.database import others_who_asked
+                details["can_delete"] = bool(has_request) and not others_who_asked(db, user, tmdb_id, media_type)
         except HTTPException:
             pass
 
@@ -686,11 +688,12 @@ def get_discover_detail(
                                 or (media_type == "series" and getattr(db_item, "sonarr_path", None))):
         try:
             user = get_user_from_request(request, db)
-            details["can_replace"] = bool(user.is_admin or db.query(DownloadRequest).filter(
+            from models.database import others_who_asked
+            details["can_replace"] = bool(user.is_admin or (db.query(DownloadRequest).filter(
                 DownloadRequest.tmdb_id == tmdb_id,
                 DownloadRequest.media_type == media_type,
                 DownloadRequest.user_id == user.id,
-            ).first())
+            ).first() and not others_who_asked(db, user, tmdb_id, media_type)))
         except Exception:
             pass
 
@@ -1657,7 +1660,10 @@ def _normalize_proxy_url(url: str) -> str:
     """
     from urllib.parse import unquote, urlparse
     for _ in range(3):
-        if urlparse(url).scheme in ("http", "https"):
+        try:
+            if urlparse(url).scheme in ("http", "https"):
+                return url
+        except ValueError:      # "http://[::1": refused by the allowlist check
             return url
         decoded = unquote(url)
         if decoded == url:

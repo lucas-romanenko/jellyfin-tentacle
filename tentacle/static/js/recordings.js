@@ -36,6 +36,7 @@ const REC_STATE = {
   failed: ['Not booked', 'badge-red', ''],
   lost: ['Booking again', 'badge-amber', ''],
   ended: ['Recorded', 'badge-green', ''],
+  ended_unsure: ['Ended', 'badge-amber', ''],   // stopped early, or not seen recording
   skipped: ['Skipped', 'badge-gray', ''],
 };
 const REC_BEFORE = [0, 2, 5, 10, 15, 30];
@@ -51,9 +52,12 @@ async function loadRecordings() {
     rec.space = space;
     if (rec.tab === 'history') rec.history = await api('/api/live/recordings/history');
   } catch (e) {
-    if (!e.sessionExpired) toast('Recordings could not be loaded: ' + e.message, 'error');
+    if (e.sessionExpired) return;
+    if (rec.rules && rec.upcoming) toast('Recordings could not be loaded: ' + e.message, 'error');
+    else pageLoadNote('page-recordings', 'Recordings could not be loaded.', loadRecordings);
     return;
   }
+  pageLoadNote('page-recordings');
   recRender();
 }
 
@@ -665,7 +669,7 @@ function recRenderHistory() {
     return `<div class="mych-row rec-row"><span class="rec-time">${escHtml(_recWhen(b))}</span>
       <span class="mych-text"><span class="mych-name">${escHtml(b.title || '')}</span>
       <span class="mych-meta"><span class="rec-chan">${escHtml(b.channel || '')}</span>${b.rule ? `<span class="via">${escHtml(b.rule)}</span>` : ''}<span>${escHtml(b.reason || '')}</span></span></span>
-      ${_recPill(b.state)}${restore}</div>`;
+      ${_recPill(b.state === 'ended' && b.recorded === false ? 'ended_unsure' : b.state)}${restore}</div>`;
   }).join('')}</div><p class="rec-foot">Watch them in Jellyfin: Live TV → Recordings.</p>`;
 }
 

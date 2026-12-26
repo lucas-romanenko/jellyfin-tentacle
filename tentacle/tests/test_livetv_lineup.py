@@ -222,7 +222,7 @@ class FakeJellyfin:
     def __init__(self, db_factory, users):
         self.db_factory = db_factory
         self.url = "http://jf.lan:8096"
-        self.headers = {"X-Emby-Token": "k"}
+        self.headers = {"Authorization": 'MediaBrowser Token="k"'}
         self.users = {u: {"Id": u, "Name": n, "Policy": {"IsAdministrator": u == ADMIN, "EnableLiveTvAccess": True,
                                                          "BlockedTags": []}} for u, n in users}
         self.tuners = []

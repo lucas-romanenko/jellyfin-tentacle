@@ -54,6 +54,17 @@ public static class HarmonyInit
 
         logger?.LogInformation("[Tentacle] 0Harmony.dll loaded: {Name}", _harmonyAssembly.FullName);
 
-        IndexHtmlPatch.SetupPatches(logger);
+        // A runtime Harmony can't patch (#1013: Harmony 2.4.0 on Jellyfin 12's
+        // .NET 10 threw PlatformNotSupportedException) must cost only the web
+        // injection, not the plugin: thrown out of RegisterServices, Jellyfin
+        // disables the whole plugin (playlists, segments, Live TV, the TV app's API).
+        try
+        {
+            IndexHtmlPatch.SetupPatches(logger);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "[Tentacle] Could not patch index.html: Tentacle's pages in Jellyfin Web are off, everything else keeps working");
+        }
     }
 }

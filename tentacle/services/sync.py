@@ -73,12 +73,19 @@ def chown_path(path) -> None:
     between the check and the chown changes only the link itself), so what a
     link points at is never re-owned. A real folder reached through a
     symlinked show folder is library content and is handed over as usual.
+
+    A path that has its owner already is left alone: a chown to the same owner
+    is a change to the file system all the same, and Jellyfin watches for those.
+    The nightly sync comes here for every season folder of every show, and
+    Jellyfin refreshed each of them (19,000 in one night).
     """
     try:
         if os.path.islink(path):
             return
         if VOD_PUID is not None:
-            os.chown(path, int(VOD_PUID), int(VOD_PGID or VOD_PUID), follow_symlinks=False)
+            owner, now = (int(VOD_PUID), int(VOD_PGID or VOD_PUID)), os.lstat(path)
+            if (now.st_uid, now.st_gid) != owner:
+                os.chown(path, *owner, follow_symlinks=False)
             return
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             return
@@ -240,10 +247,10 @@ class XtreamClient:
             raise ProviderConnectionError(self.username, str(e))
 
     def get_vod_streams(self, category_id: str) -> list:
-        return self._get(f"get_vod_streams&category_id={category_id}")
+        return _usable_entries(self._get(f"get_vod_streams&category_id={category_id}"), "stream_id", category_id)
 
     def get_series_list(self, category_id: str) -> list:
-        return self._get(f"get_series&category_id={category_id}")
+        return _usable_entries(self._get(f"get_series&category_id={category_id}"), "series_id", category_id)
 
     def get_series_info(self, series_id: str) -> dict:
         r = self._request(f"{self.base}&action=get_series_info&series_id={series_id}")
@@ -259,6 +266,42 @@ class XtreamClient:
         if self.vod_links is not None:
             return self.vod_links.episode(episode_id, container)
         return f"{self.server}/series/{quote_cred(self.username)}/{quote_cred(self.password)}/{episode_id}.{container}"
+
+
+def _panel_id(value):
+    """A panel's id (12, "12", 12.0) as it goes into a link, or None when it is not one."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str):
+        value = value.strip()
+    return value if re.fullmatch(r"[0-9]+", str(value)) else None
+
+
+def _container_of(item: dict) -> str:
+    """A film's or episode's file type; "mp4" when the panel gives none or null."""
+    return str(item.get("container_extension") or "").strip(". ") or "mp4"
+
+
+def _usable_entries(items: list, id_key: str, category_id="") -> list:
+    """A panel's listing without the entries nothing can play (not an object, no
+    numeric id), and with names as text. One such entry failed the whole run:
+    no film and no show of any category after it was imported."""
+    usable = []
+    for item in items:
+        number = _panel_id(item.get(id_key)) if isinstance(item, dict) else None
+        if number is None:
+            continue
+        item[id_key] = number
+        name = item.get("name")
+        # A panel may send 1917 as a number, or half of a cut emoji
+        item["name"] = str("" if name is None else name).encode("utf-8", "replace").decode("utf-8")
+        if id_key == "stream_id":
+            item["container_extension"] = _container_of(item)
+        usable.append(item)
+    if len(usable) < len(items):
+        logger.warning(f"[Sync] Category {category_id}: {len(items) - len(usable)} of {len(items)} "
+                       f"entries skipped: the provider gave them no usable {id_key}")
+    return usable
 
 
 def vod_links_for(db: Session, provider: Provider):
@@ -987,9 +1030,12 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
         for ep in eps:
             if not isinstance(ep, dict):
                 continue
-            ep_id = ep.get("id")
+            ep_id = _panel_id(ep.get("id"))
+            if ep_id is None:
+                slots.unknown(show_dir)   # an id we can't read: can't tell what is gone
+                continue
             ep_num = ep.get("episode_num", 0)
-            container = ep.get("container_extension", "mp4")
+            container = _container_of(ep)
             try:
                 code = f" S{season_int:02d}E{int(ep_num):02d}"
             except (TypeError, ValueError):
@@ -1015,10 +1061,7 @@ def _write_episode_strms(client: "XtreamClient", episodes: dict, show_dir: Path,
                 _write_strm(strm_file, expected)
                 chown_path(strm_file)
                 logger.info(f"[Sync] Rewrote {strm_file.name}: stream address changed")
-            try:
-                slots.offer(strm_file, int(ep_id), expected)
-            except (TypeError, ValueError):
-                slots.unknown(show_dir)   # an id we can't read: can't tell what is gone
+            slots.offer(strm_file, int(ep_id), expected)
     if own:
         slots.settle(client)
     return ep_count
@@ -2393,6 +2436,7 @@ def sync_provider(
         client.job_pause = pause if pause is not None else JobPause(db, "the provider sync", cancel_check)
         client.job_pause.cancel_check = cancel_check
         client.job_pause.run_id = run.id    # protected waits are booked to this run (routers.sync)
+        client.job_pause.provider = provider    # protection holds it only for a recording on its account (#923)
         client.vod_links = vod_links_for(db, provider)
         _note_other_providers(client, provider, db)
         client.repoint_all = provider_relink.m3u_pending(db, provider)
@@ -2576,9 +2620,14 @@ def _place_relisted_movies(db: Session, client, provider: Provider, index: "_Mov
     stream id, is pointed at that stream in place (same path: the Jellyfin
     item and its user data stay). While both ids are listed nothing flips,
     as before. Not for M3U (its ids are made from the URL), an opted-out
-    film, a file two rows share, or a stream another film's .strm plays."""
+    film, a file two rows share, or a stream another film's .strm plays.
+
+    #1069: ids renumbered within the same range (the old id is still listed,
+    as another film): _follow_renumbered_movies, two syncs in a row."""
     xtream = isinstance(client, XtreamClient)
     if not unmatched and not (fetch_ok and xtream and met_streams):
+        if fetch_ok and xtream:
+            _follow_renumbered_movies(db, client, provider, index, {}, {}, {}, None, None)  # clears the marks
         return
     plays, row_ref = _own_stream_map(index)
 
@@ -2645,10 +2694,157 @@ def _place_relisted_movies(db: Session, client, provider: Provider, index: "_Mov
             repointed += 1
             logger.info(f"[Sync] {strm.name}: stream {have[1]} is no longer listed; "
                         f"now plays stream {target.get('stream_id')}")
+    if fetch_ok and xtream:
+        repointed += _follow_renumbered_movies(db, client, provider, index, met_streams, plays, row_ref,
+                                               may_restore, ref_of)
     if kept or repointed:
         db.commit()
         logger.info(f"[Sync] {provider.name}: {kept} relabelled film(s) kept, "
                     f"{repointed} .strm file(s) moved to a re-listed stream")
+
+
+def _follow_renumbered_movies(db: Session, client, provider: Provider, index: "_MovieIndex", met_streams: dict,
+                              plays: dict, row_ref: dict, may_restore, ref_of) -> int:
+    """#1069: the provider renumbered its films within the ids it already used
+    (film A's .strm plays 102, and 102 is now film B). #263 leaves a .strm
+    alone while its stream is still listed, so A kept playing B for good.
+
+    Called after a complete Xtream fetch only. A film is a candidate when
+    - the stream its .strm plays is listed as other film(s) of ours, each with
+      another title, and not as this film; and
+    - this film was listed under exactly one other stream, listed as no other
+      film of ours.
+    The first sync that finds it marks the film (renumbered_to/_since); a sync
+    at least PRUNE_MIN_AGE later (the next night) that finds the same moves its
+    .strm in place (same path: the Jellyfin item and its user data stay). Any
+    complete sync that doesn't find it clears the mark. A target another
+    film's .strm plays is taken only when that film moves away in the same run
+    (films trading ids). Not for an opted-out film or a file two rows share.
+    Returns how many .strm files moved."""
+    met_by = {}
+    for tid, streams in met_streams.items():
+        for st in streams:
+            ref = ref_of(st)
+            if ref is not None:
+                met_by.setdefault(ref, set()).add(tid)
+
+    def title(tid):
+        return _plain_title((index.own_meta.get(tid) or {}).get("title"))
+
+    found = {}   # tmdb_id -> (old ref, new ref, stream)
+    for tid, streams in met_streams.items():
+        have = row_ref.get(tid)
+        if have is None or tid not in index.own_strm or not title(tid):
+            continue
+        listed_as = met_by.get(have, set())
+        if not listed_as or tid in listed_as or any(not title(o) or title(o) == title(tid) for o in listed_as):
+            continue
+        targets = {}
+        for st in streams:
+            ref = ref_of(st)
+            if ref is not None and ref != have:
+                targets.setdefault(ref, st)
+        # Listed twice (another version, another category): the first of its own
+        # streams, as for a new film; the one marked last time while it is listed.
+        own = [(ref, st) for ref, st in targets.items() if met_by.get(ref) == {tid} and may_restore(st, tid)]
+        if own:
+            found[tid] = [(have, ref, st) for ref, st in own]
+
+    now = datetime.utcnow()
+    rows = {r.tmdb_id: r for r in db.query(Movie).filter(Movie.provider_id == provider.id,
+                                                         Movie.renumbered_to.isnot(None))}
+    ids = [t for t in found if t not in rows]
+    for i in range(0, len(ids), 500):
+        for r in db.query(Movie).filter(Movie.provider_id == provider.id, Movie.tmdb_id.in_(ids[i:i + 500])):
+            rows[r.tmdb_id] = r
+    def mark_of(hit):
+        (have, ref, _) = hit
+        return f"{have[0]}:{have[1]}->{ref[0]}:{ref[1]}"
+
+    found = {tid: next((h for h in hits if tid in rows and rows[tid].renumbered_to == mark_of(h)), hits[0])
+             for tid, hits in found.items()}
+    confirmed = {}
+    for tid, record in rows.items():
+        hit = found.get(tid)
+        if hit is None or record.strm_disabled or not record.strm_path:
+            record.renumbered_to = record.renumbered_since = None
+            continue
+        have, ref, st = hit
+        mark = mark_of(hit)
+        if record.renumbered_to != mark or record.renumbered_since is None:
+            record.renumbered_to, record.renumbered_since = mark, now
+            logger.info(f"[Sync] '{record.title}': its .strm plays stream {have[1]}, now listed as another "
+                        f"film; the film is listed as stream {ref[1]}. Moved if the next sync agrees")
+        elif now - record.renumbered_since >= PRUNE_MIN_AGE:
+            confirmed[tid] = hit
+
+    # A target another film plays is free only if that film moves away too:
+    # a film blocks the films that take its stream, and those the films that
+    # take theirs (one pass from each blocked film, not one per link).
+    takers = {}   # tmdb_id -> the films whose new stream it plays now
+    blocked = []
+    for tid, (have, ref, st) in confirmed.items():
+        if ref not in plays:
+            continue
+        holder = plays[ref]
+        if holder in confirmed:
+            takers.setdefault(holder, []).append(tid)
+        elif holder != tid:
+            blocked.append(tid)
+
+    def cascade(start, on_each=None):
+        seen = set()
+        todo = list(start)
+        while todo:
+            tid = todo.pop()
+            if tid in seen:
+                continue
+            seen.add(tid)
+            if on_each is not None:
+                on_each(tid)
+            todo.extend(takers.get(tid, ()))
+        return seen
+
+    for tid in cascade(blocked):
+        del confirmed[tid]
+
+    moved, failed = {}, []
+    for tid, (have, ref, st) in confirmed.items():
+        strm = Path(rows[tid].strm_path)
+        try:
+            old_url = strm.read_text(encoding="utf-8").strip()
+            _write_strm(strm, client.movie_stream_url(st.get("stream_id"), st.get("container_extension", "mp4")))
+            chown_path(strm)
+        except (OSError, UnicodeDecodeError) as e:
+            logger.warning(f"[Sync] Could not point {strm.name} at its renumbered stream: {e}")
+            failed.append(tid)
+            continue
+        moved[tid] = old_url
+
+    def put_back(tid):
+        # A film that took the stream of one that could not move would share
+        # it: it plays its old stream again (and its mark stays for a retry).
+        old_url = moved.pop(tid, None)
+        if old_url is None:
+            return
+        try:
+            _write_strm(Path(rows[tid].strm_path), old_url)
+        except OSError as e:
+            logger.warning(f"[Sync] Could not put {Path(rows[tid].strm_path).name} back: {e}")
+
+    cascade(failed, put_back)
+    for tid in moved:
+        have, ref, st = confirmed[tid]
+        record = rows[tid]
+        plays[ref] = tid
+        record.renumbered_to = record.renumbered_since = None
+        record.date_updated = now
+        logger.info(f"[Sync] {Path(record.strm_path).name}: stream {have[1]} is now listed as another film "
+                    f"(two syncs in a row); now plays stream {st.get('stream_id')}")
+    moved = len(moved)
+    if rows:
+        db.commit()
+    return moved
 
 
 def _decide_relisted(db: Session, client, provider: Provider, index: "_MovieIndex", stats: dict,
@@ -3623,8 +3819,8 @@ def _episode_refs(client, episodes) -> set:
         if isinstance(eps, list) and eps and isinstance(eps[0], list):
             eps = eps[0]
         for ep in eps if isinstance(eps, list) else []:
-            if isinstance(ep, dict) and ep.get("id") is not None:
-                ref = _play_ref(client.episode_stream_url(ep.get("id"), ep.get("container_extension", "mp4")))
+            if isinstance(ep, dict) and _panel_id(ep.get("id")) is not None:
+                ref = _play_ref(client.episode_stream_url(_panel_id(ep["id"]), _container_of(ep)))
                 if ref is not None:
                     refs.add(ref)
     return refs

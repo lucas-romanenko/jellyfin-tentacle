@@ -89,11 +89,11 @@ class WhatTheServerDoes(unittest.TestCase):
         self.assertEqual(("copy", "aac", 0, 1, True), (p["video"], p["audio"], p["video_index"],
                                                         p["audio_index"], p["matroska"]))
         args = self.C.ffmpeg_args(p, "http://jf/Items/x/Download", "tok", "/out.mp4", "x264")
-        self.assertIn("-seekable", args)       # an MKV read straight through
+        self.assertIn("+ignidx", args)         # an MKV read straight through
         self.assertEqual(["-c:v", "copy"], args[args.index("-c:v"):args.index("-c:v") + 2])
         self.assertEqual(["-c:a", "aac", "-b:a", "192k", "-ac", "2"], args[args.index("-c:a"):args.index("-c:a") + 6])
         self.assertEqual("/out.mp4", args[-1])
-        self.assertIn("X-Emby-Token: tok\r\n", args)        # the key in a header, never the URL
+        self.assertIn('Authorization: MediaBrowser Token="tok"\r\n', args)        # the key in a header, never the URL
 
     def test_ac3_becomes_aac_even_for_a_browser_that_claims_it_plays_it(self):
         p = self.C.plan(_probe(), self.C.caps_of("ac3,eac3"))
@@ -257,7 +257,7 @@ class _Download(http.server.BaseHTTPRequestHandler):
     opened = []
 
     def do_GET(self):
-        if self.headers.get("X-Emby-Token") != self.token:
+        if self.headers.get("Authorization") != f'MediaBrowser Token="{self.token}"':
             self.send_response(401)
             self.end_headers()
             return

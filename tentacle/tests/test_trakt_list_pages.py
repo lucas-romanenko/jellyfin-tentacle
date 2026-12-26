@@ -70,6 +70,31 @@ class TraktPages(unittest.TestCase):
         self.assertEqual([1, 2, 3], trakt.asked)
         self.assertIsNone(self.lst.last_fetch_note)
 
+    def test_an_empty_page_before_the_last_is_not_the_end(self):
+        trakt = Trakt(600)
+        real = trakt.get
+        for headers in ({"X-Pagination-Page-Count": "3"}, {}):       # an answer from a cache may carry none
+            def get(url, params=None, **k):
+                r = real(url, params=params, **k)
+                if params["page"] == 2:
+                    r.json.return_value, r.headers = [], headers
+                return r
+            with self.subTest(headers), mock.patch.object(trakt, "get", get):
+                self.assertEqual(600, self.refresh(trakt)[1])
+                self.assertIn("first 250", self.lst.last_fetch_note)
+
+    def test_a_page_without_a_page_count_goes_on(self):
+        trakt = Trakt(600)
+        real = trakt.get
+
+        def get(url, params=None, **k):
+            r = real(url, params=params, **k)
+            if params["page"] == 2:
+                r.headers = {}
+            return r
+        with mock.patch.object(trakt, "get", get):
+            self.assertEqual(600, len(self.refresh(trakt)[0]))
+
     def test_a_title_that_left_the_list_still_goes(self):
         self.assertEqual(260, self.refresh(Trakt(260))[1])
 

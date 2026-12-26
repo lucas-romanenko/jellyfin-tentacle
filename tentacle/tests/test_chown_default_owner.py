@@ -157,6 +157,31 @@ class WithPuid(_Fs):
             sync.chown_path(show / "Season 05")
         self.assertEqual([{"follow_symlinks": False}], self.chown_kwargs)
 
+    def test_what_has_its_owner_already_is_left_alone(self):
+        # A chown to the same owner is a change too, and Jellyfin watches the library for those.
+        season = self.tmp / "tv" / "Show" / "Season 01"
+        self._media_owned(season)
+        sync.chown_path(season)
+        self.assertEqual([], self.chowned)
+        for other in ((0, 0), (1000, 0), (0, 1000), (99, 100)):
+            self.owner[os.path.abspath(str(season))] = other
+            sync.chown_path(season)
+            self.assertEqual((1000, 1000), self.owner[os.path.abspath(str(season))], other)
+        self.assertEqual(4, len(self.chowned))
+
+    def test_the_next_nightly_sync_touches_no_folder_of_a_show_without_news(self):
+        show = self.tmp / "tv" / "Show (2020)"
+        self._media_owned(show)
+        client = sync.XtreamClient(sync.Provider(server_url="http://provider.example",
+                                                 username="u", password="p"))
+        seasons = {str(n): [{"id": str(n * 100 + e), "episode_num": e, "container_extension": "mkv"}
+                            for e in (1, 2)] for n in (1, 2, 3)}
+        self.assertEqual(6, sync._write_episode_strms(client, seasons, show, "Show (2020)"))
+        self.assertEqual(9, len(self.chowned))      # 3 seasons, 6 files
+        self.chowned.clear()
+        self.assertEqual(0, sync._write_episode_strms(client, seasons, show, "Show (2020)"))
+        self.assertEqual([], self.chowned)
+
     def test_a_rewritten_strm_keeps_its_owner_without_following_links(self):
         show = self.tmp / "tv" / "Show"
         show.mkdir(parents=True)

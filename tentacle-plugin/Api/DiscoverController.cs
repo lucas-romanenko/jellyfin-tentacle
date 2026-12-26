@@ -77,6 +77,8 @@ public class TentacleDiscoverController : ControllerBase
         var req = HttpContext.Request;
         var token = req.Query["api_key"].FirstOrDefault();
         if (string.IsNullOrEmpty(token))
+            token = req.Query["ApiKey"].FirstOrDefault();   // the query form Jellyfin 12 takes (#1013)
+        if (string.IsNullOrEmpty(token))
             token = req.Headers["X-Emby-Token"].FirstOrDefault();
         if (string.IsNullOrEmpty(token))
             token = req.Headers["X-MediaBrowser-Token"].FirstOrDefault();
@@ -261,7 +263,7 @@ public class TentacleDiscoverController : ControllerBase
         {
             var response = await HttpClient.GetStringAsync(AppendUserId($"{baseUrl}/api/activity"));
             // Rewrite relative proxy paths to absolute plugin endpoint URLs
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             response = response.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(response, "application/json");
         }
@@ -367,7 +369,7 @@ public class TentacleDiscoverController : ControllerBase
             var detailJson = await HttpClient.GetStringAsync(
                 AppendUserId($"{baseUrl}/api/discover/detail-tvdb/{tvdbId}"));
             // Rewrite relative proxy paths to absolute plugin endpoint URLs
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             detailJson = detailJson.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(detailJson, "application/json");
         }
@@ -696,7 +698,7 @@ public class TentacleDiscoverController : ControllerBase
             var encoded = System.Net.WebUtility.UrlEncode(listId ?? "all");
             var response = await HttpClient.GetStringAsync(
                 AppendUserId($"{baseUrl}/api/discover/list-missing?list_id={encoded}&type={type}"));
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             response = response.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(response, "application/json");
         }
@@ -744,7 +746,7 @@ public class TentacleDiscoverController : ControllerBase
         {
             var response = await HttpClient.GetStringAsync(
                 AppendUserId($"{baseUrl}/api/discover/genre?genre_id={genreId}&type={type}&mode={mode}"));
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             response = response.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(response, "application/json");
         }
@@ -799,7 +801,7 @@ public class TentacleDiscoverController : ControllerBase
             var encoded = System.Net.WebUtility.UrlEncode(provider ?? "");
             var response = await HttpClient.GetStringAsync(
                 AppendUserId($"{baseUrl}/api/discover/streaming?provider={encoded}&type={type}"));
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             response = response.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(response, "application/json");
         }
@@ -841,7 +843,7 @@ public class TentacleDiscoverController : ControllerBase
             upstream.EnsureSuccessStatusCode();
             var response = await upstream.Content.ReadAsStringAsync();
             // Rewrite relative proxy paths to absolute plugin endpoint URLs so Android TV can reach them
-            var jellyfinBase = $"{Request.Scheme}://{Request.Host}";
+            var jellyfinBase = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
             response = response.Replace("/api/discover/image-proxy/", $"{jellyfinBase}/TentacleDiscover/ImageProxy/");
             return Content(response, "application/json");
         }

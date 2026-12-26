@@ -402,12 +402,23 @@ async function nfpLook() {
   document.getElementById('nfp-channels').innerHTML =
     '<div class="loading-state"><div class="spinner"></div> Reading the channels from your provider…</div>';
   document.getElementById('nfp-ch-search').value = '';
+  // Nothing of the groups looked at before: their ticks would be added here.
+  nfp.channels = [];
+  nfp.stepGroups = [];
+  nfp.picked = new Set();
+  _nfpPickedLine();
+  const add = document.getElementById('nfp-add-btn');
+  add.disabled = true;
   window.scrollTo({ top: 0 });
+  const looking = nfp.looking;
   let d;
-  try { d = await api('/api/live/new-groups/channels', { method: 'POST', body: { group_ids: nfp.looking } }); } catch (e) {
+  try { d = await api('/api/live/new-groups/channels', { method: 'POST', body: { group_ids: looking } }); } catch (e) {
+    if (nfp.looking !== looking) return;
     document.getElementById('nfp-channels').innerHTML = `<div class="mych-none">${escHtml(e.message)}</div>`;
     return;
   }
+  if (nfp.looking !== looking) return;   // other groups were opened meanwhile
+  add.disabled = false;
   nfp.channels = d.channels || [];
   nfp.stepGroups = d.groups || [];
   nfp.picked = new Set();

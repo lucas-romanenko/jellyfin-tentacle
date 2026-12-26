@@ -64,8 +64,12 @@
   }
 
   // ── Bootstrap ───────────────────────────────────────────────────────
+  function apiReady() {
+    return !!(window.ApiClient && window.ApiClient.getCurrentUserId());
+  }
+
   function waitForReady() {
-    if (window.ApiClient && window.ApiClient.getCurrentUserId()) {
+    if (apiReady()) {
       init();
     } else {
       setTimeout(waitForReady, 300);
@@ -79,6 +83,8 @@
     // Navigation listeners are registered once at the bottom of the IIFE (navHandler)
     // to avoid duplicate firing. hashchange/popstate/pushState/replaceState all
     // funnel through navHandler which handles hide + tryInject.
+    // Loaded straight on Discover/Activity: navHandler left it to us
+    if (navHandler && overlayRouteParam()) navHandler();
   }
 
   function isHomePage() {
@@ -2522,6 +2528,9 @@
     if (window.TentacleStandAside && window.TentacleStandAside()) return; // TV layout — no overlays, no injected tab
     closeModal();
     var route = overlayRouteParam();
+    // A page (re)loaded here gets its events before Jellyfin has its ApiClient;
+    // opening now would fail and stay on "Loading...". init() opens it.
+    if (route && !apiReady()) return;
     if (route === 'discover') {
       if (!MD.active) showDiscover();
     } else if (route === 'activity') {

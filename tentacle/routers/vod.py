@@ -78,6 +78,7 @@ from services import vod_index_cache, vod_tokens
 from services.ssrf import check_url, is_safe_url, lan_origin_guard, refusal_text
 from services.xtream_client import quote_cred
 from routers import livetv
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -489,7 +490,7 @@ def _jellyfin_watched_titles(url: str, key: str) -> Optional[dict]:
     if not url or not key:
         return None
     import requests
-    headers = {"X-Emby-Token": key}
+    headers = jf_headers(key)
     try:
         r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960}, headers=headers, timeout=5)
         r.raise_for_status()
@@ -669,7 +670,8 @@ async def _playback_for(db, title: str, owner: str, client: str = "") -> _Playba
     try:
         lease = await livetv._stream_slots.acquire_lease(limit, livetv._SLOT_WAIT_SECONDS, "vod", owner,
                                                          provider_id=provider.id if provider else None,
-                                                         provider_limit=provider_limit)
+                                                         provider_limit=provider_limit,
+                                                         account=livetv._account_key(provider))
     except livetv.RecordingProtected:
         raise HTTPException(503, livetv.PROTECTED_REFUSAL_DETAIL)
     if lease is None:
@@ -711,6 +713,15 @@ def _range_bounds(range_header: Optional[str]) -> tuple:
 
 def _range_start(range_header: Optional[str]) -> int:
     return _range_bounds(range_header)[0]
+
+
+def _made_progress(since_open: int, seconds: float) -> bool:
+    """Whether a connection that ended had served the player, so the next drop
+    starts a new budget of attempts. One that sent nothing never does: it is
+    given up by the read timeout, which is itself as long as "it lasted", and
+    a provider that accepts and then says nothing was asked for ever, its
+    connection slot held for as long as the player waited."""
+    return since_open >= PROGRESS_RESET_BYTES or (since_open > 0 and seconds >= 30.0)
 
 
 # A page is never the film: a real file sent with a wrong type is still big.
@@ -927,7 +938,14 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
                                                   "content-type": pb.content_type or "video/mp4"})
     slots = livetv._stream_slots
     slots.set_protect(livetv._protect_recordings(db))
-    if slots.protect and slots.recording_active():
+    if slots.protect:
+        try:
+            head_pid = int(owner.split(":")[2])      # vod:<kind>:<provider id>:<stream id>
+        except (IndexError, ValueError):
+            head_pid = None
+        head_provider = db.get(livetv.Provider, head_pid) if head_pid is not None else None
+        head_account = livetv._account_key(head_provider)
+    if slots.protect and slots.recording_active(head_pid, head_account):
         try:
             slots._refuse_protected("vod", f"{owner} (HEAD)")
         except livetv.RecordingProtected:
@@ -1338,7 +1356,7 @@ async def vod_stream(kind: str, token_file: str, request: Request, db: Session =
                 reader.resp = None
                 if pb.upstream is resp:
                     pb.upstream = None
-                if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+                if _made_progress(since_open, loop.time() - opened_at):
                     attempts = 0                # a connection that lasted or delivered resets the budget
                 if attempts >= RECONNECT_ATTEMPTS:
                     logger.error(f"[VOD] {owner}: stream lost after {sent} bytes, giving up: {reason}")
@@ -1420,10 +1438,77 @@ def _reclaim_idle_playback(provider_id) -> bool:
 
 # The downloads running now (for the live streams list and the tests).
 _downloads: "list[_Download]" = []
+# The last download refused because every connection was in use: when
+# (monotonic), and what it asked the broker for (_download's slot_args).
+_download_refused: dict = {"at": float("-inf"), "args": None}
+
+
+def _note_download_refused(slot_args: tuple) -> None:
+    _download_refused.update(at=time.monotonic(), args=slot_args)
+
+
+def download_refused_since(t: float) -> bool:
+    """Whether a download was refused for want of a free connection at or
+    after `t` (time.monotonic()). For Save offline: its ffmpeg reads a title
+    through Jellyfin and only sees "5XX", which is also what a title that is
+    broken for good answers."""
+    return _download_refused["at"] >= t
+
+
+def download_has_room() -> bool:
+    """Whether the download refused last would get a connection now."""
+    return _download_refused["args"] is None or _room_for_download(*_download_refused["args"])
+
+
+def downloading() -> bool:
+    """A download has a connection now (one more copy comes in)."""
+    return any(d.kind == "download" and d.lease is not None for d in list(_downloads))
+
+
+def _room_for_download(limit: int, pid, provider_limit: int, _protect: bool, account_max, account) -> bool:
+    """Whether a download with these slot_args (_download) would get a
+    connection now (a look at the books: nothing is opened)."""
+    slots = livetv._stream_slots
+    if slots.protect and slots.recording_active(pid, account):
+        return False
+    ahead = [l for l in list(slots.leases.values()) if l.kind != "background"]     # that one gives way
+    if limit > 0 and len(ahead) >= limit:
+        return False
+    if pid is None:
+        return True
+    mine = sum(1 for l in ahead if l.provider_id == pid)
+    return mine < livetv.unattended_cap(provider_limit, account_max)
+
+
+async def _take_over_seek(dl: _Download, slot_args: tuple) -> bool:
+    """`dl` starts part way into a title that the same client is downloading:
+    ffmpeg jumping (to an MP4's index at the end of the file, and back), which
+    opens the new range before it closes the old one. On an account with no
+    connection to spare the new range gets the old one's. The old request is
+    parked like one that gave way to a viewer: if it was another reader's after
+    all, it carries on when there is a connection again."""
+    if _room_for_download(*slot_args):
+        return False
+    old = next((d for d in reversed(_downloads) if d.kind == "download" and d.owner == dl.owner
+                and d.client == dl.client and d.lease is not None), None)
+    if old is None:
+        return False
+    lease, old.lease, old.lost = old.lease, None, True
+    dl.lease = lease
+    lease.on_preempt = dl.preempt
+    resp, old.resp = old.resp, None
+    if resp is not None:
+        try:
+            await _close_within(resp)
+        except BaseException:       # the client went away meanwhile
+            livetv._stream_slots.release_lease(dl.lease)
+            dl.lease = None
+            raise
+    return True
 
 
 async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit: int, protect: bool,
-                         account_max, wait: float):
+                         account_max, account, wait: float):
     """A "download" lease for `dl`, or None if no slot came free within `wait`.
     `account_max`: the panel's max_connections (#996: an unattended pull
     keeps to it, else has the account to itself)."""
@@ -1431,7 +1516,8 @@ async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit:
     slots.set_protect(protect)
     try:
         lease = await slots.acquire_lease(limit, wait, dl.kind, dl.owner, provider_id=provider_id,
-                                          provider_limit=provider_limit, account_max=account_max)
+                                          provider_limit=provider_limit, account_max=account_max,
+                                          account=account)
     except livetv.RecordingProtected:
         await asyncio.sleep(wait)
         return None
@@ -1558,8 +1644,12 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             if old.lease is not None:
                 livetv._stream_slots.release_lease(old.lease)
                 old.lease = None
-    slot_args = (limit, pid, provider_limit, protect, account_max)
-    got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
+    slot_args = (limit, pid, provider_limit, protect, account_max, livetv._account_key(provider))
+    start, end = _range_bounds(request.headers.get("range"))
+    if lease_kind == "download" and start > 0 and await _take_over_seek(dl, slot_args):
+        got = dl.lease          # None: someone wanted to watch at that very moment
+    else:
+        got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
     shared = None
     if got is None and lease_kind == "background":
         # Tentacle's own read (#996): it waits, its request open, while the
@@ -1584,10 +1674,10 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
             shared = None
     if got is None and shared is None:
         logger.info(f"[VOD] {owner}: download not started — every connection is in use for watching or recording")
+        _note_download_refused(slot_args)
         raise HTTPException(503, "Every connection to the provider is in use for watching right now. "
                                  "The download can start when one is free.")
     range_header = request.headers.get("range")
-    start, end = _range_bounds(range_header)
     headers = {"User-Agent": ua}
     if range_header:
         headers["Range"] = range_header
@@ -1628,6 +1718,8 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
     try:
         resp = await _open_with_retry(client, "GET", url, headers, guard, owner, stopped=lambda: dl.lost)
     except BaseException:
+        if dl.lost:
+            _note_download_refused(slot_args)       # someone wanted to watch while it was opening
         livetv._stream_slots.release_lease(dl.lease)
         raise
     dl.resp = resp
@@ -1755,7 +1847,7 @@ async def _download_body(dl: _Download, client, url, guard, headers, start, end,
                 continue                            # pre-empted: wait for a slot (top of the loop)
             if end is not None and start + sent > end:
                 return
-            if since_open >= PROGRESS_RESET_BYTES or loop.time() - opened_at >= 30.0:
+            if _made_progress(since_open, loop.time() - opened_at):
                 attempts = 0
             if attempts >= RECONNECT_ATTEMPTS:
                 logger.error(f"[VOD] {dl.owner}: download lost after {sent} bytes, giving up: {reason}")

@@ -20,6 +20,7 @@ Patching/                               HarmonyInit, IndexHtmlPatch (injects the
 Services/LiveTvIsolation.cs             Live TV per person: Harmony prefixes on GuideManager.GetChannel (a Tentacle tuner's channel is born with its tag) and GetProgram (+ postfix: programmes get the channel's tag), LiveTvNewUser (a new user blocks every person's own tuner and every YouTube channel's tags, 5 s after the event); a channel whose stream is /api/youtube/live/<id>/stream.ts is born with tentacle-youtube-<id>, and programmes copy it like the places' tags
 Services/DeletedUserPlaylists.cs        On UserDeletedEventArgs: removes data/playlists folders whose playlist.xml still names the deleted user and that are no library item (Jellyfin's RemovePlaylistsAsync leaves them; a scan revives them for everyone)
 Services/LiveTvProbePatch.cs            Harmony prefix on LiveStreamHelper.AddMediaInfoWithProbe: a Tentacle channel's first open skips Jellyfin's fixed 3 s wait before the probe (jellyfin-notes.md "How long a live channel takes to start")
+Services/PlaylistTitles.cs              the titles of a home row or the spotlight from its playlist: every film, one card per show. Reads one episode per show with Jellyfin's own access filter, the show's others only when that one is hidden from the person; remembers which show an episode belongs to until ItemUpdated/ItemRemoved
 Services/VodSubtitleExtractionPatch.cs  Harmony prefix on SubtitleEncoder.ExtractSubtitlesForFile, Tentacle VOD inputs only: first asks Tentacle for its copies of the .srt tracks (GET /api/subtitles/{source}/embedded?wait=1200, then /stream/{n}.srt, as the person SubtitleCallerFilter remembered for that media source) and writes them into Jellyfin's subtitle cache; only when Tentacle has none does Jellyfin read the file: the same ffmpeg writes <n>.partial.<ext>, renamed into the cache only after exit 0 with no input error ("Stream ends prematurely")
 Services/SubtitleCallerFilter.cs  remembers the caller's token per media source on PlaybackInfo and /Videos/.../Subtitles (Jellyfin extracts every text track in the background at PlaybackInfo, outside any request: no HttpContext there)
 Services/SubtitleMenuFilter.cs  PlaybackInfo + UserLibrary.GetItem: subtitle streams cut to the caller's `menu_languages` (WatchPrefs; empty while neither they nor the household chose: left as is; a title with none of them: left as is, #1017), one per language and kind (plain/SDH/forced), files beside the title before tracks inside, plain titles ("English SDH"; Localized* set to words the title contains so Jellyfin's DisplayTitle adds only the format), DefaultSubtitleStreamIndex moved to the stand-in; a play POSTs /api/subtitles/playing/{item} (once per person and title per 30 min)
@@ -30,6 +31,7 @@ Api/SegmentsController.cs  POST /Tentacle/Segments/Refresh (admin key): IMediaSe
 Services/SegmentRepublisher.cs  ItemUpdated (MetadataImport) on an Episode/Movie left with no segments: RunSegmentPluginProviders again, one at a time in the background (Jellyfin deletes an item's segments when its file's mtime changes, e.g. a rewritten .strm; Tentacle's times didn't change so it never calls Refresh, #1014)
 Inject/tentacle-subs.js  Jellyfin Web: the person's skip choice → localStorage "<user>-segmentTypeAction__Intro|Outro" (AskToSkip/Skip/None: Jellyfin Web keeps media segment actions per device), format words off the subtitle menu, "Subtitles wrong? Get another", the "Getting the subtitles ready (34%)…" note after a pick, Jellyfin's "Skip Outro" button relabelled "Skip credits"
 Services/VodProbeOncePatch.cs           Harmony prefix on MediaSourceManager.GetPlaybackMediaSources: a Tentacle VOD item that already has a video stream, probed at the address its .strm holds now, is not re-probed at every PlaybackInfo (a re-pointed .strm is, #775) (Jellyfin probes every .strm at every play; ~3.4 s per provider film start)
+Services/ShortcutRuntimePatch.cs        Harmony postfix on Movie/EpisodeMetadataService.MergeData: a .strm video with no length keeps the .nfo/TMDB one (Jellyfin keeps a metadata length only for non-video items; a lock or a probe's length wins), plus a once-per-start fill of provider films from their .nfo (#1031)
 HomeScreen/                             HomeScreenManager (per-user home config from the server, awaited and shared per user)
 Playlists/, Tasks/                      PlaylistManager, SmartListConfig, PlaylistRefreshTask
 Services/                               LibraryDeleteHandler (Jellyfin ItemRemoved → server, 2 s debounce), MdbListCacheService,
@@ -52,6 +54,18 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
 
 ## Rules learned the hard way
 
+- **Jellyfin 10.11 and 12 from one build** (#1013): the plugin is built
+  against Jellyfin.Controller 10.11.0 and must also load on Jellyfin 12
+  (.NET 10). A Jellyfin method whose signature changed is called through
+  `Services/JellyfinCompat.cs` (IUserManager.Users → GetUsers(),
+  GetBaseItemDtos + skipVisibilityCheck, AddItemToPlaylistAsync + position);
+  an interface member Jellyfin 12 added is a `public virtual` method
+  (SegmentProvider.CleanupExtractedData), since the runtime maps it by name.
+  Harmony must know the runtime (2.4.3+ for .NET 10), and nothing in
+  RegisterServices may throw: Jellyfin then disables the whole plugin.
+  Before calling a new Jellyfin API, or when a Jellyfin release comes out:
+  `scripts/jellyfin-compat/run <version>` (every referenced Jellyfin member
+  exists there, then a real start with a library on 127.0.0.1; needs the network).
 - **Config page**: Jellyfin loads plugin pages as fragments; only what's
   inside the `data-role="page"` div runs. Keep `<script>` inside it.
 - **Assembly version**: the `.csproj` must not set
@@ -121,7 +135,11 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   probes as seconds) and is copied too, and so is no duration at all
   (#1033: a clock that stepped back twice probes `duration=N/A`; a file
   ffmpeg can't read fails at the copy, a copy without a duration is never
-  swapped in); short for its window alone isn't (split parts, late starts). On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
+  swapped in). Short for its window alone isn't (split parts, late starts):
+  under 0.7 of the window, ffprobe times three 64 MB pieces inside the file
+  (`subfile,,start,N,end,M,,:path`, a few MB read), and only when they say the
+  file holds over 1.5 x the probed length is it a clock that went back less far
+  (a 4 h 37 min game that shows 47 min) and copied. On a clock jump, Jellyfin's ffmpeg (`-fflags +genpts+discardcorrupt -map 0
   -c copy -f mpegts`, nice 19, one at a time) writes `.<name>.retime.tmp`
   beside it; the copy replaces it (one rename, mtime kept) only when its
   length fits the window and its bytes, it has 95 % of the bytes and the file didn't
@@ -397,6 +415,7 @@ config can't be served for 5 s after a save.
 | What | Where | Lifetime |
 |---|---|---|
 | Per-user home config | HomeScreenManager | 5 s |
+| Which show an episode belongs to | PlaylistTitles | until Jellyfin changes or removes the episode (Refresh keeps it) |
 | Discover items | DiscoverController | 30 min |
 | Activity | DiscoverController | none (always fresh) |
 | Feature config (masked keys) | ConfigController | 5 min |

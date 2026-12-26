@@ -733,13 +733,18 @@ function _libParams(offset, limit) {
 async function fetchLibraryPage() {
   const { listId, sourceTag, offset, limit } = pages.lib;
   const el = document.getElementById('lib-grid');
+  // Only the newest request may paint: a slow answer to an older search,
+  // filter or sort must not replace the one on screen.
+  const turn = pages.lib.turn = (pages.lib.turn || 0) + 1;
 
   if (offset === 0) {
     el.innerHTML = '<div class="loading-state" style="grid-column:1/-1"><div class="spinner"></div></div>';
   }
 
   try {
-    const data = await api(`/api/library/items?${_libParams(offset, limit)}`);
+    const params = _libParams(offset, limit);
+    const data = await api(`/api/library/items?${params}`);
+    if (turn !== pages.lib.turn) return;
     pages.lib.total = data.total;
 
     if (offset === 0) {
@@ -763,11 +768,16 @@ async function fetchLibraryPage() {
     if (!data.items.length && offset === 0) {
       el.innerHTML = `<div class="empty-state" style="grid-column:1/-1">
         <img class="empty-mark" src="/static/brand/mark-white.svg" alt="">
-        <p>${listId ? 'No items found. Fetch the list first.' : 'No content yet. Run a sync to populate your library.'}</p>
+        <p>${params.get('search') ? 'No titles match your search.'
+          : listId ? 'No items found. Fetch the list first.'
+          : params.get('media_type') || params.get('source') || params.get('source_tag') ? 'Nothing here with these filters.'
+          : state.currentUser && state.currentUser.is_admin ? 'No content yet. Run a sync to populate your library.' : 'Nothing in the library yet.'}</p>
       </div>`;
     }
   } catch (e) {
-    if (offset === 0) el.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><p>Failed to load library</p></div>';
+    if (turn !== pages.lib.turn) return;
+    if (offset === 0) el.innerHTML = _loadFailed('The library could not be loaded.', 'fetchLibraryPage()');
+    else toast('More titles could not be loaded. Try again.', 'error');
   }
 }
 
@@ -855,7 +865,7 @@ function renderLibCard(item) {
         ${watchCardButtons(item.jellyfin, item.title)}
       </div>
       <div class="lib-card-info">
-        <div class="lib-card-title" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
+        <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
         <div class="lib-card-meta">${item.year || '—'} · ${item.media_type === 'movie' ? '🎬' : '📺'}</div>
       </div>
     </div>`;
@@ -1566,9 +1576,24 @@ function _resetManageMode() {
   _vodEpisodes = {};
 }
 
-function loadMoreLibrary() {
-  pages.lib.offset += pages.lib.limit;
-  fetchLibraryPage();
+async function loadMoreLibrary() {
+  if (pages.lib.loadingMore) return;
+  pages.lib.loadingMore = true;
+  const btn = document.querySelector('#lib-load-more button');
+  if (btn) btn.disabled = true;
+  try {
+    pages.lib.offset = pages.lib.items.length;
+    await fetchLibraryPage();
+  } finally {
+    pages.lib.loadingMore = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// A part of a page that could not be loaded: what, and a way to try again.
+function _loadFailed(text, retry) {
+  return `<div class="empty-state" role="alert" style="grid-column:1/-1"><p>${escapeAttr(text)}</p>
+    <button class="btn btn-secondary btn-sm" onclick="${escapeAttr(retry)}">Try again</button></div>`;
 }
 
 function setLibType(type, btn) {
@@ -2265,7 +2290,7 @@ async function loadLists() {
     await loadListCards();
   } catch (e) {
     const el = document.getElementById('lists-active');
-    if (el) el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load lists</p></div>';
+    if (el) el.innerHTML = _loadFailed('Your lists could not be loaded.', 'loadLists()');
   }
 }
 
@@ -2313,7 +2338,7 @@ async function loadListCards() {
       </div>`;
     }).join('');
   } catch (e) {
-    el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load lists</p></div>';
+    el.innerHTML = _loadFailed('Your lists could not be loaded.', 'loadListCards()');
   }
 }
 
@@ -2471,7 +2496,7 @@ async function saveQuickList() {
   }
 
   try {
-    await api('/api/lists', { method: 'POST', body });
+    if (!await saveOnce('list', () => api('/api/lists', { method: 'POST', body }))) return;
     toast('List added');
     document.getElementById('quick-list-name').value = '';
     document.getElementById('quick-list-url').value = '';
@@ -2594,7 +2619,7 @@ async function loadAutoPlaylists() {
       dismissAutoPlaylistBanner();
     }
   } catch (e) {
-    el.innerHTML = `<div style="padding:16px;color:var(--text3);font-size:13px">Failed to load auto playlists</div>`;
+    el.innerHTML = _loadFailed('These playlists could not be loaded.', 'loadAutoPlaylists()');
   }
 }
 
@@ -2815,7 +2840,8 @@ async function saveList() {
   if (!body.tag) body.tag = body.name;
 
   try {
-    const created = await api('/api/lists', { method: 'POST', body });
+    const created = await saveOnce('list', () => api('/api/lists', { method: 'POST', body }));
+    if (!created) return;
     closeModal('modal-add-list');
     loadListCards();
     if (autoFetch && created.id) {
@@ -3116,7 +3142,7 @@ function ytShowAddress(inputId, st) {
   // Offer what was worked out whenever the saved address is missing or does
   // not answer — one click, no LAN address to know.
   const offer = found && (!st.base_url || (r && !r.ok))
-    ? ` Detected <code>${escapeAttr(found)}</code> <a href="#" onclick="ytUseAddress('${escapeJS(inputId)}', '${escapeJS(found)}');return false">use it</a>`
+    ? ` Detected <code>${escapeAttr(found)}</code> <a href="#" onclick="ytUseAddress('${escapeJS(inputId)}', '${escapeJS(found)}');return false" style="color:var(--accent-text)">use it</a>`
     : '';
   if (!st.base_url) {
     status.innerHTML = 'Not set.' + offer;
@@ -3330,8 +3356,14 @@ async function ytSetFollower(id, person, on) {
 
 async function loadYouTubeChannels() {
   const box = document.getElementById('yt-channels');
-  const [channels, people] = await Promise.all([
-    api('/api/youtube/channels'), api('/api/youtube/people').catch(() => _ytPeople)]);
+  let channels, people;
+  try {
+    [channels, people] = await Promise.all([
+      api('/api/youtube/channels'), api('/api/youtube/people').catch(() => _ytPeople)]);
+  } catch (e) {
+    box.innerHTML = _loadFailed('The channels could not be loaded.', 'loadYouTubeChannels()');
+    return;
+  }
   _ytPeople = people || [];
   state._ytChannels = channels;
   _ytPeopleOptions();
@@ -3642,12 +3674,30 @@ async function defaultHomeSuggested() {
   }
 }
 
+// Which home's spotlight the controls show. Each change sends all of them, so
+// they work only once the saved ones are on screen.
+let homeShown = null;
+let homeLoadSeq = 0;
+
+function heroControls(on) {
+  for (const id of ['select', 'sort', 'item-count', 'require-logo', 'require-trailer', 'trailer-audio']) {
+    const el = document.getElementById(`home-hero-${id}`);
+    if (el) el.disabled = !on;
+  }
+}
+
 async function loadHomeScreen() {
   const listEl = document.getElementById('home-rows-list');
   const heroSelect = document.getElementById('home-hero-select');
+  const seq = ++homeLoadSeq;   // My home / Default for everyone: only the newest answer is shown
+  if (homeShown !== homeScope) {
+    heroControls(false);
+    listEl.innerHTML = '<div class="loading-state"><div class="spinner"></div></div>';
+  }
 
   try {
     const data = await api(homeUrl('/api/smartlists/home-config'));
+    if (seq !== homeLoadSeq) return;
     const config = data.exists ? data.config : {};
     homeFollowsDefault = data.follows_default === true;
     renderHomeScopeNote(data);
@@ -3656,6 +3706,7 @@ async function loadHomeScreen() {
     // Populate hero dropdown from ALL available playlists, not just home rows
     try {
       const allPlaylists = await api(homeUrl('/api/smartlists/all-playlists'));
+      if (seq !== homeLoadSeq) return;
       const playlists = (allPlaylists.playlists || []).sort((a, b) => a.name.localeCompare(b.name));
       heroSelect.innerHTML = '<option value="">-- disabled --</option>';
       for (const p of playlists) {
@@ -3663,8 +3714,13 @@ async function loadHomeScreen() {
         heroSelect.innerHTML += `<option value="${escapeAttr(p.playlist_id)}"${selected}>${escapeAttr(p.name)}</option>`;
       }
     } catch (_) {
-      // Fallback to home rows if endpoint fails
+      if (seq !== homeLoadSeq) return;
+      // Fallback to home rows if endpoint fails, and the saved pick if it isn't one of them
       heroSelect.innerHTML = '<option value="">-- disabled --</option>';
+      const hero = config.hero;
+      if (hero && hero.playlist_id && !homeRows.some(r => r.playlist_id === hero.playlist_id)) {
+        heroSelect.innerHTML += `<option value="${escapeAttr(hero.playlist_id)}" selected>${escapeAttr(hero.display_name || 'Your saved playlist')}</option>`;
+      }
       for (const r of homeRows) {
         const selected = config.hero && config.hero.playlist_id === r.playlist_id ? ' selected' : '';
         heroSelect.innerHTML += `<option value="${escapeAttr(r.playlist_id)}"${selected}>${escapeAttr(r.display_name)}</option>`;
@@ -3695,6 +3751,9 @@ async function loadHomeScreen() {
       trailerAudioCheckbox.checked = config.hero.trailer_audio === true;
     }
 
+    homeShown = homeScope;
+    heroControls(true);
+
     // Continue Watching's "Next episodes" switch (shown on its row)
     homeIncludeNextUp = config.merge_continue_watching !== false;
 
@@ -3720,7 +3779,10 @@ async function loadHomeScreen() {
       {id: 'genres', enabled: false},
     ]);
   } catch (e) {
-    listEl.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load home config</p></div>';
+    if (seq !== homeLoadSeq) return;
+    homeShown = null;
+    heroControls(false);
+    listEl.innerHTML = _loadFailed('Your home screen could not be loaded.', 'loadHomeScreen()');
   }
 }
 
@@ -3789,6 +3851,20 @@ function makeSortable(listEl, itemSelector, onReorder) {
     const edge = 56;
     if (e.clientY < edge) window.scrollBy(0, -12);
     else if (e.clientY > window.innerHeight - edge) window.scrollBy(0, 12);
+  });
+
+  // The same with the keyboard: arrow up and down on a row's grip.
+  listEl.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const grip = e.target.closest('.row-grip');
+    if (!grip || drag) return;
+    e.preventDefault();
+    const all = items();
+    const from = all.indexOf(grip.closest(itemSelector));
+    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    if (from < 0 || to < 0 || to >= all.length) return;
+    listEl._sortableOnReorder(from, to);
+    items()[to]?.querySelector('.row-grip')?.focus();   // the rows were drawn again
   });
 
   const finish = e => {
@@ -3899,21 +3975,21 @@ function renderHomeRows() {
         onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"
         onchange="saveRowMaxItemsByKey('${escapeJS(key)}', this.value)"
         style="width:52px;padding:3px 4px;font-size:11px;text-align:center;background:var(--bg1);border:1px solid var(--border);border-radius:4px;color:var(--text);cursor:text"
-        title="Max items in this row">`;
+        title="Max items in this row" aria-label="Most items in ${escapeAttr(row.display_name)}">`;
     // Card shape. Some content has no portrait artwork — a YouTube thumbnail
     // in a poster slot is cropped to a strip of its middle — so each row picks.
     const shapeSelect = ownCards ? '' : `
       <select onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"
         onchange="saveRowShapeByKey('${escapeJS(key)}', this.value)"
         style="padding:3px 4px;font-size:11px;background:var(--bg1);border:1px solid var(--border);border-radius:4px;color:var(--text);cursor:pointer"
-        title="Card shape for this row">
+        title="Card shape for this row" aria-label="Card shape for ${escapeAttr(row.display_name)}">
         <option value="poster" ${shape !== 'wide' ? 'selected' : ''}>Poster</option>
         <option value="wide" ${shape === 'wide' ? 'selected' : ''}>Wide</option>
       </select>`;
     return `
     <div class="home-row-item" data-idx="${i}">
       <span style="color:var(--text3);font-size:11px;width:20px;text-align:center;flex-shrink:0">${i + 1}</span>
-      <span class="row-grip" aria-label="Drag to reorder" title="Drag to reorder">&#x2630;</span>
+      <span class="row-grip" role="button" tabindex="0" aria-label="Move ${escapeAttr(row.display_name)}: arrow up or down" title="Drag to reorder, or use the arrow keys">&#x2630;</span>
       <span class="row-name">${escapeAttr(row.display_name)}</span>
       <div class="row-controls">
         ${nextUpToggle}
@@ -3922,7 +3998,7 @@ function renderHomeRows() {
         <button onclick="event.stopPropagation();removeHomeRowByKey('${escapeJS(key)}')"
           style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;padding:6px 8px;border-radius:4px"
           onmouseover="this.style.color='var(--red)'" onmouseout="this.style.color='var(--text3)'"
-          title="Remove row">&#10005;</button>
+          title="Remove row" aria-label="Remove ${escapeAttr(row.display_name)}">&#10005;</button>
       </div>
     </div>`;
   }).join('');
@@ -3944,7 +4020,8 @@ async function reorderHomeRows(fromIdx, toIdx) {
     });
     pushHomeConfig();
   } catch (err) {
-    toast('Failed to save row order: ' + err.message, 'error');
+    toast('The new order was not saved: ' + err.message, 'error');
+    loadHomeScreen();   // back to the order that is saved
   }
 }
 
@@ -3956,11 +4033,12 @@ async function updateHeroPick() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ playlist_id: heroSelect.value }),
     });
-    if (r.success) pushHomeConfig();
-    else toast(r.message || 'Failed to update hero', 'error');
+    if (r.success) { pushHomeConfig(); return; }
+    toast(r.message || 'Failed to update hero', 'error');
   } catch (e) {
     toast('Failed to save hero: ' + e.message, 'error');
   }
+  loadHomeScreen();   // back to the pick that is saved
 }
 
 async function updateHeroSort() {
@@ -3976,11 +4054,12 @@ async function updateHeroSort() {
       method: 'POST',
       body: { sort_by: sortBy, sort_order: sortOrder, require_logo: requireLogo, require_trailer: requireTrailer, trailer_audio: trailerAudio, item_count: itemCount },
     });
-    if (r.success) pushHomeConfig();
-    else toast(r.message || 'Failed', 'error');
+    if (r.success) { pushHomeConfig(); return; }
+    toast(r.message || 'Failed', 'error');
   } catch (e) {
     toast('Failed: ' + e.message, 'error');
   }
+  loadHomeScreen();   // back to what is saved
 }
 
 async function pushHomeConfig(layout = true) {
@@ -4018,7 +4097,7 @@ async function saveRowMaxItems(playlistId, val) {
 }
 
 async function saveRowMaxItemsByKey(key, val) {
-  const v = Math.max(5, Math.min(100, parseInt(val) || 20));
+  const v = Math.max(5, Math.min(30, parseInt(val) || 20));
   try {
     await api(homeUrl('/api/smartlists/row-max-items'), {
       method: 'POST',
@@ -4262,7 +4341,7 @@ async function loadTagRules() {
         </div>`;
     }).join('');
   } catch (e) {
-    el.innerHTML = '<div class="empty-state" style="padding:24px"><p>Failed to load custom playlists</p></div>';
+    el.innerHTML = _loadFailed('Your playlists could not be loaded.', 'loadTagRules()');
   }
 }
 
@@ -4595,11 +4674,9 @@ async function saveTagRule() {
   if (!conditions.length) { toast('At least one filter is required', 'error'); return; }
 
   try {
-    if (ruleId) {
-      await api(`/api/tags/rules/${ruleId}`, { method: 'PUT', body: { name, output_tag, apply_to, active, conditions } });
-    } else {
-      await api('/api/tags/rules', { method: 'POST', body: { name, output_tag, apply_to, active, conditions } });
-    }
+    const saved = await saveOnce('rule', () => api(ruleId ? `/api/tags/rules/${ruleId}` : '/api/tags/rules',
+      { method: ruleId ? 'PUT' : 'POST', body: { name, output_tag, apply_to, active, conditions } }));
+    if (!saved) return;
     _tagRulesCache = [];
     closeModal('modal-tag-rule');
     // Fast sync: only this one playlist (not all 20+)
@@ -4649,7 +4726,7 @@ async function loadFollowing() {
     const badge = document.getElementById('lib-follow-badge');
     if (badge) { badge.textContent = items.length; badge.style.display = ''; }
   } catch (e) {
-    grid.innerHTML = '<div class="empty-state"><p>Failed to load following list</p></div>';
+    grid.innerHTML = _loadFailed('The shows you follow could not be loaded.', 'loadFollowing()');
   }
 }
 
@@ -4759,7 +4836,8 @@ const _DUP_RULE_SAY = {
   stream: 'Stream first: the stream stays and the download is deleted through Radarr/Sonarr '
     + '(their recycle bin, when one is set), as Keep VOD. The download stays when the title is on the '
     + 'prefer-download list, its stream is known bad, or it came from a protected indexer. Left for you: '
-    + 'the provider not answering, a torrent still seeding, a download nobody has watched yet, episodes only the download has.',
+    + 'the provider not answering, a torrent still seeding, a download nobody has watched yet, episodes only the download has, '
+    + 'a film downloaded before the provider offered it (no stream copy to keep).',
 };
 const _DUP_ACTION = { keep_download: 'Keep download', keep_stream: 'Keep stream', skip: 'Leave for you' };
 
@@ -5148,80 +5226,10 @@ async function _updateDupBadges() {
   } catch {}
 }
 
-// ── LOG VIEWER ────────────────────────────────────────────────────────────
-let _logAutoScroll = true;
-let _logEventSource = null;
-let _logLineCount = 0;
-
-function stopLogStream() {
-  if (_logEventSource) { _logEventSource.close(); _logEventSource = null; }
-}
-
-function initLogViewer() {
-  if (state.sessionExpired) return;
-  if (_logEventSource) _logEventSource.close();
-
-  const body = document.getElementById('log-body');
-  const dot = document.getElementById('log-conn-dot');
-
-  _logEventSource = new EventSource('/api/radarr/logs/stream');
-  _logEventSource.onopen = () => { if (dot) dot.className = 'dot dot-green'; };
-  _logEventSource.onmessage = (e) => {
-    try { appendLogLine(JSON.parse(e.data)); } catch (_) {}
-  };
-  _logEventSource.onerror = () => {
-    if (dot) dot.className = 'dot dot-red';
-    if (_logEventSource && _logEventSource.readyState === EventSource.CLOSED) return;
-    _logEventSource.close();
-    setTimeout(initLogViewer, 3000);
-  };
-}
-
-function appendLogLine(entry) {
-  const body = document.getElementById('log-body');
-  if (!body) return;
-
-  const placeholder = body.querySelector('[style*="Connecting"]');
-  if (placeholder) placeholder.remove();
-
-  const isHighlight = entry.msg.includes('+') && (entry.msg.includes('new') || entry.msg.includes('Series'));
-  const isError = entry.color === 'error';
-  const ts = entry.ts ? entry.ts.split('T')[1]?.split('.')[0] || '' : '';
-
-  const line = document.createElement('div');
-  line.className = 'log-line';
-  line.innerHTML = `
-    <span class="log-ts">${escapeAttr(ts)}</span>
-    <span class="log-level ${entry.color}">${escapeAttr(entry.level.substring(0,4))}</span>
-    <span class="log-msg ${isHighlight ? 'highlight' : isError ? 'error' : ''}">${escapeHtml(entry.msg)}</span>`;
-
-  body.appendChild(line);
-  _logLineCount++;
-
-  while (body.children.length > 300) body.removeChild(body.firstChild);
-  if (_logAutoScroll) body.scrollTop = body.scrollHeight;
-}
-
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
-
-function clearLogPanel() {
-  const body = document.getElementById('log-body');
-  if (body) body.innerHTML = '';
-  _logLineCount = 0;
-}
-
-function toggleLogScroll() {
-  _logAutoScroll = !_logAutoScroll;
-  const btn = document.getElementById('log-scroll-btn');
-  if (btn) btn.textContent = _logAutoScroll ? '↓ Auto-scroll' : '○ Auto-scroll';
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  setTimeout(() => { if (state.currentUser?.is_admin) initLogViewer(); }, 500);
-});
 
 // ── RADARR SCAN ───────────────────────────────────────────────────────────
 async function scanRadarr() {
@@ -5370,7 +5378,14 @@ async function loadActivity(signal) {
     if (panel && panel.style.display !== 'none') {
       renderActivity(data);
     }
-  } catch (_) {}
+  } catch (e) {
+    // Nothing shown yet: "Loading…" would stay for as long as it fails (the
+    // next poll that is answered replaces this).
+    const content = document.getElementById('activity-content');
+    if (!_activityData && content && e && e.name !== 'AbortError' && !e.sessionExpired) {
+      content.innerHTML = _loadFailed('What is downloading could not be loaded.', 'loadActivity()');
+    }
+  }
 }
 
 // Activity re-renders every 3s. Replacing innerHTML re-created every poster
@@ -5444,6 +5459,13 @@ function _activityPoster(path) {
 const _actArmed = {};   // key -> ms until which "Remove" waits for its second click
 const _actBusy = {};    // key -> 'search' | 'remove' while a request is out
 function _actKey(item) { return `${item.media_type}:${item.tmdb_id || 0}:${item.tvdb_id || 0}`; }
+// A show's Searching line (#260): which episode is still missing and how many have already
+// arrived, so a card that looks unchanged doesn't hide an episode ready to watch. Movies: ''.
+function _actSearchingLine(item) {
+  if (item.media_type !== 'series' || !item.episode) return '';
+  const disk = item.episodes_on_disk || 0;
+  return `Missing ${item.episode}` + (disk > 0 ? ` · ${disk} downloaded` : '');
+}
 function _actItem(key) { return ((_activityData && _activityData.searching) || []).find(x => _actKey(x) === key); }
 function _actBody(item) {
   return { media_type: item.media_type === 'series' ? 'series' : 'movie', tmdb_id: item.tmdb_id || 0, tvdb_id: item.tvdb_id || 0 };
@@ -5768,7 +5790,7 @@ function renderActivity(data) {
       return `<div class="activity-card" data-morph-key="s:${escapeAttr(key)}"${_actOpenAttrs(item)}>
         <div class="activity-poster">${poster}</div>
         <div class="activity-info">
-          ${_actTitle(item, escapeAttr(item.title) + (item.episode ? ' · ' + escapeAttr(item.episode) : ''))}
+          ${_actTitle(item, escapeAttr(item.title) + (isShow && item.episode ? ' · ' + escapeAttr(_actSearchingLine(item)) : (item.episode ? ' · ' + escapeAttr(item.episode) : '')))}
           <div class="activity-meta">${escapeAttr(item.year || '')} · Looking for a release ${reqByLabel}</div>
           ${item.check ? `<div class="activity-check ${escapeAttr(item.check.state)}" title="${escapeAttr(item.check.summary)}">${escapeAttr(item.check.short)}</div>` : ''}
           <div class="activity-countdown activity-searching">${waited ? 'Searching for ' + escapeAttr(waited) : 'Searching'}</div>
@@ -5913,7 +5935,7 @@ async function loadDiscover() {
     switchDiscoverSection(targetId);
   } catch (e) {
     if (view !== _discoverView) return;
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:40px"><p>Failed to load discover: ${escapeAttr(e.message)}</p></div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:40px"><p>Discover could not be loaded: ${escapeAttr(e.message)}</p></div>`;
   }
 }
 
@@ -6140,7 +6162,7 @@ function renderDiscoverGrid(items) {
           ${item.in_library ? watchCardButtons(item.jellyfin, item.title) : ''}
         </div>
         <div class="lib-card-info">
-          <div class="lib-card-title" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
+          <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
           <div class="lib-card-meta">${escapeAttr(item.year || '—')} · ★ ${escapeAttr(item.rating || '—')}</div>
           ${listTag}
         </div>
@@ -6847,7 +6869,7 @@ async function loadNotificationState() {
       document.getElementById('notif-others-checkbox').checked = data.show_others_downloads;
       _slider('notif-others-slider', data.show_others_downloads);
     }
-  } catch { checkbox.checked = true; updateNotifSlider(true); }
+  } catch { /* unknown: leave the switch as it was */ }
 }
 
 function _slider(id, on) {
@@ -6878,7 +6900,19 @@ function updateNotifSlider(enabled) {
 
 async function toggleNotificationsFromCheckbox(checked) {
   updateNotifSlider(checked);
-  try { await api('/api/notifications/toggle', { method: 'POST' }); } catch {}
+  const checkbox = document.getElementById('notif-enabled-checkbox');
+  try {
+    // The route flips what is saved, which another tab may have changed: ask
+    // again when the answer is not what this person picked.
+    let r = await api('/api/notifications/toggle', { method: 'POST' });
+    if (r.notifications_enabled !== checked) r = await api('/api/notifications/toggle', { method: 'POST' });
+    checkbox.checked = r.notifications_enabled;
+    updateNotifSlider(r.notifications_enabled);
+  } catch (e) {
+    checkbox.checked = !checked;
+    updateNotifSlider(!checked);
+    toast(e.message, 'error');
+  }
 }
 
 // ── Continue Watching: "Next episodes" ──
@@ -7035,7 +7069,7 @@ async function healthRemoveStream(id, btn) {
     const r = await api('/api/health/streams/remove', { method: 'POST', body: { id } });
     toast(`Removed: ${r.title}`);
     loadHealthStreams();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Remove failed', 'error');
     if (btn) btn.disabled = false;
@@ -7251,7 +7285,7 @@ async function healthFixDownload(source, queueId, btn) {
           : 'Cancelled — no alternative release found',
           r.replaced || r.searching ? 'success' : 'info');
     loadHealthDownloads();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Fix failed', 'error');
     if (btn) btn.disabled = false;
@@ -7265,7 +7299,7 @@ async function healthRemoveDownload(source, queueId, deleteFile, btn) {
     const r = await api('/api/health/downloads/remove', { method: 'POST', body: { source, queue_id: queueId, delete_file: deleteFile } });
     toast(`Removed: ${r.title}`);
     loadHealthDownloads();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Remove failed', 'error');
     if (btn) btn.disabled = false;
@@ -7575,7 +7609,6 @@ function renderHealthLog() {
     setDupRuleMode, dupRuleEdit, saveDupRule, previewDupRule, runDupRule, showDupRulePlan, hideDupRulePlan, setPreferDownload,
     dupTitlePreferOff, dupTitleStrmOn, dupTitleSearch, dupTitleAdd,
     // Log viewer
-    clearLogPanel, toggleLogScroll,
     // Radarr / Sonarr
     scanRadarr, scanSonarr, writeNfos,
     // Migration

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from models.database import get_setting, TagRule, TentacleUser, DownloadRequest, Movie, Series
 from services.tagger import downloads_tag
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -337,7 +338,7 @@ def _seen_by_another_jellyfin_user(playlist_id: str, user_id: str, jellyfin_url:
     config of theirs is there to exclude it).
     """
     base = jellyfin_url.rstrip("/")
-    headers = {"X-Emby-Token": jellyfin_key}
+    headers = jf_headers(jellyfin_key)
     me = (user_id or "").replace("-", "").lower()
     try:
         r = requests.get(f"{base}/Users", headers=headers, timeout=10)
@@ -395,7 +396,7 @@ def _find_jellyfin_playlist(name: str, user_id: str, jellyfin_url: str, jellyfin
     try:
         r = requests.get(
             f"{jellyfin_url.rstrip('/')}/Users/{user_id}/Items",
-            headers={"X-Emby-Token": jellyfin_key},
+            headers=jf_headers(jellyfin_key),
             params={
                 "IncludeItemTypes": "Playlist",
                 "Recursive": "true",
@@ -459,7 +460,7 @@ def _create_jellyfin_playlist(name: str, user_id: str, jellyfin_url: str, jellyf
         r = requests.post(
             f"{jellyfin_url.rstrip('/')}/Playlists",
             headers={
-                "X-Emby-Token": jellyfin_key,
+                **jf_headers(jellyfin_key),
                 "Content-Type": "application/json",
             },
             json={
@@ -1598,7 +1599,7 @@ def _notify_jellyfin_plugin(db: Session, user: TentacleUser = None) -> dict:
     try:
         r = requests.post(
             f"{jellyfin_url.rstrip('/')}/Tentacle/Refresh",
-            headers={"X-Emby-Token": jellyfin_key},
+            headers=jf_headers(jellyfin_key),
             params=params,
             timeout=5,
         )
@@ -2156,6 +2157,10 @@ def _process_single_playlist(jf, folder: Path, config: dict, user_id: str, stats
         _playlist_refresh_lock.release()
 
 
+def _nothing_matches(jf, query: dict) -> bool:
+    return jf.nothing_matches(**{k: v for k, v in query.items() if k not in ("sort_by", "sort_order", "limit")})
+
+
 def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str, stats: dict, db: Session = None,
                                     reorder: bool = False):
     name = config.get("Name", "Unknown")
@@ -2182,6 +2187,8 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
         logger.warning(f"[SmartLists] '{name}': query failed ({e}) — leaving playlist unchanged")
         stats["errors"] = stats.get("errors", 0) + 1
         return
+
+    found = bool(items)   # Jellyfin answered; the filters below may still leave nothing
 
     # YouTube videos (services/youtube) are ordinary Movie items. A native rule
     # (genre/rating/year) only matches them by accident — "Year > 2020" matches
@@ -2295,14 +2302,14 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
 
         # M5 guard: query_items() also returns [] when the underlying request
         # fails silently (timeout / connection reset → _get returns None). If
-        # the query came back empty but the playlist currently has items, treat
-        # it as a likely transient failure and leave the playlist untouched
-        # rather than wiping it. A genuine "all items removed" case will be
-        # picked up on the next successful run.
-        if not item_ids and current_ordered_ids:
+        # the query came back empty but the playlist currently has items, ask
+        # Jellyfin once more in a way that tells the two apart, and empty the
+        # playlist only when it says that nothing matches. Skipping every time
+        # kept the last title of a list for good: each run looked the same.
+        if not item_ids and current_ordered_ids and not found and not _nothing_matches(jf, query):
             logger.warning(
                 f"[SmartLists] '{name}': query returned 0 items but playlist has "
-                f"{len(current_ordered_ids)} — skipping clear (likely transient failure)"
+                f"{len(current_ordered_ids)} — skipping clear (Jellyfin didn't confirm that nothing matches)"
             )
             stats["updated"] += 1
             stats["processed"] += 1
@@ -3136,6 +3143,11 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     The person who asked for the title comes first, and each person's clients
     are told as soon as their own playlists are done: on a large library one
     person's playlists take 10-20 s, and everyone used to wait for all.
+
+    added_to counts the playlists it really is in. "again" is set when some are
+    still to do (services.late_imports looks again): a playlist that couldn't be
+    read, or "no_episodes", a show whose episodes Jellyfin hasn't attached yet,
+    which it adds as nothing without saying so.
     """
     from services.jellyfin import JellyfinService
 
@@ -3154,6 +3166,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
     users = sorted(db.query(TentacleUser).all(), key=lambda u: u.id not in asked)
     total_added = 0
     plugin_answers = True
+    unread = empty = False
 
     for user in users:
         try:
@@ -3168,6 +3181,7 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
         jf = JellyfinService(jellyfin_url, jellyfin_key, jf_user_id)
         existing = _scan_existing(smartlists_path)
         added_before = total_added
+        episodes = None         # this person's, read once
 
         for name, (folder, config) in existing.items():
             if not config.get("Enabled", True) or config.get("Type") != "Playlist":
@@ -3193,9 +3207,16 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
 
             # Check if item is already in the playlist
             try:
+                if jf_media_type == "Series":
+                    if episodes is None:
+                        episodes = jf.series_episode_ids(jellyfin_item_id)
+                    if episodes == []:      # none yet, or none this person may see
+                        empty = True
+                        break
                 current_items = jf.get_playlist_items(playlist_id)
                 if current_items is None:
-                    logger.warning(f"[SmartLists] Could not read '{name}' — skipping webhook add of {jellyfin_item_id}")
+                    logger.warning(f"[SmartLists] Could not read '{name}' — adding {jellyfin_item_id} later")
+                    unread = True
                     continue
                 current_ids = {item["Id"] for item in current_items}
                 if jellyfin_item_id in current_ids:
@@ -3219,10 +3240,19 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                 # one of its episode entries puts the series first.
                 sort_by = (config.get("Order", {}).get("SortOptions", [{}])[0]
                            .get("SortBy", "")) if config.get("Order") else ""
-                if sort_by == "DateCreated":
+                front = _new_entry(jf, current_items, jellyfin_item_id, is_series) if sort_by == "DateCreated" else None
+                if front and jf.move_playlist_item(playlist_id, front, 0):
+                    logger.info(f"[SmartLists] Moved item to front of '{name}' (DateCreated sort)")
+                elif sort_by == "DateCreated":
                     # Jellyfin's move endpoint needs the PlaylistItemId, not the library Id.
                     # Re-fetch playlist entries to find the newly appended item's PlaylistItemId.
-                    updated_items = jf.get_playlist_items(playlist_id) or []
+                    updated_items = jf.get_playlist_items(playlist_id)
+                    if updated_items is not None and not any(
+                            jellyfin_item_id in (e.get("Id"), e.get("SeriesId")) for e in updated_items):
+                        logger.info(f"[SmartLists] '{name}' of {user.display_name} doesn't take {jellyfin_item_id}: "
+                                    f"not visible to them in Jellyfin")
+                        continue
+                    updated_items = updated_items or []
                     # For a series, moving ONE of its episode entries to the front is
                     # enough: the plugin groups a row by series in first-occurrence order.
                     for entry in reversed(updated_items):  # newly added is last
@@ -3248,7 +3278,31 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
             bump_playlist_version()
             if plugin_answers:      # else the caller's message to everyone, at the end
                 plugin_answers = bool(_notify_jellyfin_plugin(db, user).get("notified"))
-    return {"added_to": total_added}
+    result = {"added_to": total_added}
+    if empty and not total_added:
+        # Nobody's: not attached yet, unless these people just may not see it.
+        if JellyfinService(jellyfin_url, jellyfin_key, "").series_episode_ids(jellyfin_item_id) == []:
+            result["no_episodes"] = True
+    if unread or result.get("no_episodes"):
+        result["again"] = True
+    return result
+
+
+def _new_entry(jf, before: list, item_id: str, is_series: bool) -> str | None:
+    """The playlist entry id of what was just added, without reading the
+    playlist again: on a list of 5,000 episodes each read takes Jellyfin 2 s.
+
+    before: the entries read before the add. An entry's id is its item's id in
+    Jellyfin 10.10 to 12; None when these entries say otherwise, or don't say.
+    A series was added as those of its episodes that weren't there; with none
+    new, the last one that was."""
+    if not before or any(e.get("PlaylistItemId") != e["Id"] for e in before):
+        return None
+    if not is_series:
+        return item_id
+    there = {e["Id"] for e in before}
+    new = [i for i in jf.series_episode_ids(item_id) or [] if i not in there]
+    return new[-1] if new else next((e["Id"] for e in reversed(before) if e.get("SeriesId") == item_id), None)
 
 
 def _who_asked_for(db: Session, jellyfin_item_id: str, media_type: str) -> set:

@@ -50,6 +50,7 @@ from typing import Optional
 
 from models.database import MediaSegment, SegmentJob, SessionLocal, get_setting
 from services import segment_detect as D
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -381,7 +382,7 @@ def _known_ids(db, ids: list) -> set:
     for i in range(0, len(ids), PRUNE_BATCH):
         r = requests.get(f"{url}/Items", params={"Ids": ",".join(ids[i:i + PRUNE_BATCH]), "EnableImages": "false",
                                                  "EnableUserData": "false"},
-                         headers={"X-Emby-Token": key}, timeout=30)
+                         headers=jf_headers(key), timeout=30)
         r.raise_for_status()
         out |= {(it.get("Id") or "").replace("-", "") for it in r.json().get("Items") or []}
     return out
@@ -514,30 +515,45 @@ def tell_jellyfin(db, item_ids: list) -> None:
         return
     try:
         requests.post(f"{url}/Tentacle/Segments/Refresh", params={"itemIds": ",".join(item_ids)},
-                      headers={"X-Emby-Token": key}, timeout=30)
+                      headers=jf_headers(key), timeout=30)
     except Exception as e:
         logger.info(f"[Skip] Jellyfin not told about new segments: {type(e).__name__}")
+
+
+def _requeue_cut() -> None:
+    """A read cut short by a restart: queued again, not an attempt."""
+    db = SessionLocal()
+    try:
+        for job in db.query(SegmentJob).filter(SegmentJob.state == "running").all():
+            job.state = "queued"
+            job.attempts = max(0, (job.attempts or 1) - 1)
+        db.commit()
+    finally:
+        db.close()
 
 
 async def _worker() -> None:
     global _wake
     _wake = asyncio.Event()
-    db = SessionLocal()
-    try:
-        for job in db.query(SegmentJob).filter(SegmentJob.state == "running").all():
-            job.state = "queued"                           # a restart cut its read short: not an attempt
-            job.attempts = max(0, (job.attempts or 1) - 1)
-        db.commit()
-    finally:
-        db.close()
+    started = False
     while True:
-        db = SessionLocal()
+        # As services/subtitles.py: a queue that can't be read for a moment
+        # is looked at again, the worker goes on.
         try:
-            job = (db.query(SegmentJob).filter(SegmentJob.state == "queued")
-                   .order_by(SegmentJob.priority, SegmentJob.queued_at, SegmentJob.id).first())
-            job_id = job.id if job else None
-        finally:
-            db.close()
+            if not started:
+                _requeue_cut()
+                started = True
+            db = SessionLocal()
+            try:
+                job = (db.query(SegmentJob).filter(SegmentJob.state == "queued")
+                       .order_by(SegmentJob.priority, SegmentJob.queued_at, SegmentJob.id).first())
+                job_id = job.id if job else None
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"[Skip] the queue couldn't be read, trying again: {type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+            continue
         if job_id is None:
             _wake.clear()
             try:

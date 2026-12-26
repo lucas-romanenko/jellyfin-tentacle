@@ -135,6 +135,15 @@ def excluded(listing: "Listing", league: dict) -> Optional[str]:
     return any_of(listing.text() + fold(listing.category), league.get("exclude") or [])
 
 
+def other_league(around: str, league: dict) -> Optional[str]:
+    """Another league's name, when only the sport says it is this one's
+    ("AHL Hockey"), not the league itself ("NHL")."""
+    ctx = league_context(around, league)
+    if ctx and fold(ctx).strip() not in _SPORT_WORDS:
+        return None
+    return any_of(around, league["others"] if "others" in league else _OTHER_LEAGUES)
+
+
 def _abbr(raw: str, abbr: Optional[str]) -> bool:
     """The team's code as its own upper-case word ("TOR @ MTL"), never "tor"."""
     return bool(abbr) and re.search(r"(?<![A-Za-z])" + re.escape(abbr) + r"(?![A-Za-z])", raw or "") is not None
@@ -214,8 +223,8 @@ def match_team(listing: Listing, league: dict, team: dict, foreign_names: Iterab
     if not strong and not ctx and not others:
         what = named or venue
         return TeamHit(False, near=f"“{what}” but nothing says {league.get('name')}")
-    other = any_of(around, league["others"] if "others" in league else _OTHER_LEAGUES)
-    if other and not strong and (not ctx or fold(ctx).strip() in _SPORT_WORDS):
+    other = other_league(around, league)
+    if other and not strong:
         # "AHL Hockey: Toronto Marlies at Belleville Senators"
         return TeamHit(False, near=f"“{named or venue}” in a {other} listing")
     if (not strong and not venue and named and named == team.get("city") and not others

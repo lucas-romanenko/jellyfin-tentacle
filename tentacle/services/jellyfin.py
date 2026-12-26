@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, List
 from services.exceptions import JellyfinConnectionError
+from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +46,56 @@ PRUNE_POLL_MAX_SECONDS = 3 * 3600
 # an hour while one runs (each slow prune run coincided with one, #181).
 BUSY_LIBRARY_TASKS = ("RefreshLibrary", "RefreshGuide")
 
+# How often a webhook asks whether Jellyfin has its download by now (wait_for_title).
+TITLE_POLL_SECONDS = 3
+
+
+def wait_for_title(jf, seconds: float, tmdb_id: int, media_type: str, **wanted) -> Optional[dict]:
+    """Wait for a download to reach Jellyfin: found when it is there, not at
+    the end of a fixed wait. None after `seconds`; listed by then but not read
+    yet, Jellyfin is asked to read it, for the next look."""
+    for _ in range(max(1, round(seconds / TITLE_POLL_SECONDS))):
+        time.sleep(TITLE_POLL_SECONDS)
+        found = jf.search_by_tmdb_id(tmdb_id, media_type, quick=True, **wanted)
+        if found:
+            return found
+    title, name = wanted.get("title"), wanted.get("file_name") or wanted.get("prefer_name")
+    if title and name:
+        try:
+            if jf.read_new_item(media_type, title, name):
+                logger.info(f"[Jellyfin] '{title}' is listed but not read yet: asked Jellyfin to read it now")
+        except requests.RequestException as e:
+            logger.debug(f"[Jellyfin] '{title}' could not be asked for: {e}")
+    return None
+
 
 # The Radarr/Sonarr scans run inside library_scan_later() leave the Jellyfin
 # library scan to the job that runs them. Per thread: a webhook scan running
 # meanwhile still asks for its own.
 _scan_later = threading.local()
+
+
+def jellyfin_folder(arr_file: Optional[str], locations: List[str]) -> Optional[str]:
+    """The folder of a file Radarr reports, as Jellyfin sees it (pure). The two
+    often mount one disk under different names: /data/media/movies there,
+    /media/movies here. The library folder with the most path parts in common
+    counts; None when none has any, or two fit equally well."""
+    from services.media_files import arr_path_parts
+    parts = arr_path_parts(arr_file)[:-1]
+    found, most = set(), 0
+    for loc in locations:
+        own = arr_path_parts(loc)
+        for k in range(1, len(parts)):          # parts[:k]: the library folder in Radarr's path
+            same = 0
+            while same < min(k, len(own)) and parts[k - 1 - same] == own[-1 - same]:
+                same += 1
+            if not same or same < most:
+                continue
+            if same > most:
+                found, most = set(), same
+            sep = "\\" if "\\" in loc and "/" not in loc else "/"
+            found.add(sep.join([loc.rstrip("\\/"), *parts[k:]]))
+    return found.pop() if len(found) == 1 else None
 
 
 @contextmanager
@@ -413,7 +459,7 @@ class JellyfinService:
         self.user_id = user_id
         self.session = requests.Session()
         self.session.headers.update({
-            "X-Emby-Token": api_key,
+            **jf_headers(api_key),
             "Content-Type": "application/json",
         })
 
@@ -585,10 +631,53 @@ class JellyfinService:
         variants.add(stripped)
         return list(variants)
 
+    def _find_by_title(self, tmdb_id: int, media_type: str, title: str, name: str) -> Optional[dict]:
+        """The item with this title, TMDB id and file or folder name, asked for
+        by its title: a few hundredths of a second, where listing the library
+        takes seconds and, while Jellyfin scans, more than _get waits. None
+        says nothing: the item may go by another title there. A show counts
+        once Jellyfin has an episode of it: a playlist holds a show's
+        episodes, so one added before that stays out of it."""
+        try:
+            data = self._get("/Items", params={
+                "Recursive": "true", "IncludeItemTypes": media_type, "SearchTerm": title,
+                "Fields": "ProviderIds,Tags,Path", "Limit": 200})
+            for item in (data or {}).get("Items") or []:
+                if (item.get("ProviderIds") or {}).get("Tmdb") != str(tmdb_id) or \
+                        re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() != name.casefold():
+                    continue
+                if media_type == "Series":
+                    episodes = self._get("/Items", params={"ParentId": item["Id"], "Recursive": "true",
+                                                           "IncludeItemTypes": "Episode", "Limit": 1})
+                    if not (episodes or {}).get("Items"):
+                        return None
+                return item
+        except requests.RequestException as e:
+            logger.debug(f"[Jellyfin] search for '{title}' failed: {e}")
+        return None
+
+    def read_new_item(self, media_type: str, title: str, name: str) -> bool:
+        """Have Jellyfin read a download it lists but hasn't read yet. Its scan
+        adds the items of a folder's new files at once, but reads each one (the
+        TMDB id a download is found by) when its turn comes: minutes later on a
+        large library. Asked for by itself, an item is read in seconds. Only
+        the item of this very file or folder, and only without a TMDB id. True
+        when Jellyfin was asked."""
+        # Not read yet, it goes by its folder's name: "Awake - The Life", not "Awake: The Life"
+        for term in dict.fromkeys((title, re.sub(r"\s*\(\d{4}\).*$|\.\w{2,4}$", "", name))):
+            data = self._get("/Items", params={
+                "Recursive": "true", "IncludeItemTypes": media_type, "SearchTerm": term,
+                "Fields": "ProviderIds,Path", "Limit": 200})
+            for item in (data or {}).get("Items") or []:
+                if not (item.get("ProviderIds") or {}).get("Tmdb") and \
+                        re.split(r"[\\/]", item.get("Path") or "")[-1].casefold() == name.casefold():
+                    return self.refresh_item_metadata(item["Id"])
+        return False
+
     def search_by_tmdb_id(self, tmdb_id: int, media_type: str = "Movie",
                           title: str = None, year: str = None,
                           file_name: str = None, with_path: bool = False,
-                          prefer_name: str = None) -> Optional[dict]:
+                          prefer_name: str = None, quick: bool = False) -> Optional[dict]:
         """Find a Jellyfin item by TMDB ID, with title+year fallback.
 
         Jellyfin has no server-side filter for a specific provider ID value.
@@ -602,8 +691,14 @@ class JellyfinService:
 
         prefer_name: of several items with the id, the one whose file or folder
         has this name; without one, the first.
+
+        quick: only the question by title (_find_by_title), not the listing.
         """
-        items = self._fetch_all_items(media_type, with_path=with_path or bool(file_name or prefer_name))
+        name = file_name or prefer_name
+        found = self._find_by_title(tmdb_id, media_type, title, name) if title and name else None
+        if found or quick:
+            return found
+        items = self._fetch_all_items(media_type, with_path=with_path or bool(name))
         tmdb_str = str(tmdb_id)
 
         def named(item, wanted):
@@ -1301,6 +1396,17 @@ class JellyfinService:
             "Updates": [{"Path": p, "UpdateType": update_type} for p in paths]
         })
 
+    def notify_film_folder(self, arr_path: Optional[str]) -> bool:
+        """Tell Jellyfin the folder of a film Radarr just imported. While
+        Jellyfin scans, a new file waits: its own folder watch is off until the
+        scan ends, and the scan may have passed that folder. A path it is told
+        is read a minute later (its library monitor delay), scan or no scan.
+        False, and nothing asked, when no library fits Radarr's path."""
+        folder = jellyfin_folder(arr_path, [
+            loc for lib in self.get_libraries() if (lib.get("CollectionType") or "movies").lower() == "movies"
+            for loc in lib.get("Locations") or []])
+        return bool(folder) and self.notify_media_updated([folder])
+
     def trigger_library_scan(self, library_id: Optional[str] = None) -> bool:
         """Scan for new files — everywhere, or in one library.
 
@@ -1452,24 +1558,10 @@ class JellyfinService:
 
     # ── Item Queries ─────────────────────────────────────────────────────
 
-    def query_items(self, include_types: List[str], tags: List[str] = None,
-                    genres: List[str] = None, years: List[int] = None,
-                    min_rating: float = None, max_rating: float = None,
-                    sort_by: str = None, sort_order: str = "Ascending",
-                    limit: int = None, min_premiere_date: str = None,
-                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
-        """Query Jellyfin items with filters matching SmartList expression logic.
-
-        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
-        without a user filters on metadata as it was several edits ago (the
-        same quirk as the stale Tags behind #107), so a playlist built for a
-        user should pass that user's id: it then sees current values and only
-        what that user may see.
-        """
-        params = {
-            "Recursive": "true",
-            "Fields": "ProviderIds,Tags,Genres,CommunityRating,Path",
-        }
+    @staticmethod
+    def _item_filters(include_types=None, tags=None, genres=None, years=None, min_rating=None, max_rating=None,
+                      min_premiere_date=None, max_premiere_date=None, user_id=None) -> dict:
+        params = {"Recursive": "true"}
         if user_id:
             params["UserId"] = user_id
         if include_types:
@@ -1488,6 +1580,41 @@ class JellyfinService:
             params["MinPremiereDate"] = min_premiere_date
         if max_premiere_date:
             params["MaxPremiereDate"] = max_premiere_date
+        return params
+
+    def nothing_matches(self, include_types: List[str], user_id: str = None, **filters) -> bool:
+        """Jellyfin says itself that no item matches: it answered, and it does
+        list items of these types for this user. query_items() can't tell, it
+        returns [] for a request that got no answer too. False when unsure."""
+        for only in (filters, {}):
+            try:
+                data = self._get("/Items", params={
+                    **self._item_filters(include_types, user_id=user_id, **only), "Limit": 1})
+            except requests.RequestException:
+                return False
+            if not isinstance(data, dict) or not isinstance(data.get("Items"), list):
+                return False
+            if bool(data["Items"]) != (only is not filters):
+                return False
+        return True
+
+    def query_items(self, include_types: List[str], tags: List[str] = None,
+                    genres: List[str] = None, years: List[int] = None,
+                    min_rating: float = None, max_rating: float = None,
+                    sort_by: str = None, sort_order: str = "Ascending",
+                    limit: int = None, min_premiere_date: str = None,
+                    max_premiere_date: str = None, user_id: str = None) -> List[dict]:
+        """Query Jellyfin items with filters matching SmartList expression logic.
+
+        ``user_id`` asks as that user. On Jellyfin 10.11 a recursive query
+        without a user filters on metadata as it was several edits ago (the
+        same quirk as the stale Tags behind #107), so a playlist built for a
+        user should pass that user's id: it then sees current values and only
+        what that user may see.
+        """
+        params = self._item_filters(include_types, tags, genres, years, min_rating, max_rating,
+                                    min_premiere_date, max_premiere_date, user_id)
+        params["Fields"] = "ProviderIds,Tags,Genres,CommunityRating,Path"
         if sort_by:
             params["SortBy"] = sort_by
             params["SortOrder"] = sort_order
@@ -1606,6 +1733,18 @@ class JellyfinService:
         if data is None:
             return None
         return data.get("TotalRecordCount")
+
+    def series_episode_ids(self, series_id: str) -> Optional[List[str]]:
+        """The ids of the series' episodes this user sees. None = unknown (request failed)."""
+        params = {"ParentId": series_id, "IncludeItemTypes": "Episode", "Recursive": "true",
+                  "EnableImages": "false", "EnableUserData": "false"}
+        if self.user_id:
+            params["UserId"] = self.user_id
+        try:
+            data = self._get("/Items", params=params)
+        except requests.RequestException:
+            return None
+        return None if data is None else [i["Id"] for i in data.get("Items") or []]
 
     def episode_series_id(self, series_id: str) -> Optional[str]:
         """The SeriesId Jellyfin's episodes of this Series carry. It differs from

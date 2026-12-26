@@ -37,6 +37,8 @@ public class TentacleMusicController : ControllerBase
         var req = HttpContext.Request;
         var token = req.Query["api_key"].FirstOrDefault();
         if (string.IsNullOrEmpty(token))
+            token = req.Query["ApiKey"].FirstOrDefault();   // the query form Jellyfin 12 takes (#1013)
+        if (string.IsNullOrEmpty(token))
             token = req.Headers["X-Emby-Token"].FirstOrDefault();
         if (string.IsNullOrEmpty(token))
             token = req.Headers["X-MediaBrowser-Token"].FirstOrDefault();

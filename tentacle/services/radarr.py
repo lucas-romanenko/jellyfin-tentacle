@@ -259,7 +259,7 @@ def _scan_radarr_library(db: Session) -> dict:
 
     radarr = RadarrService(radarr_url, radarr_key)
 
-    from services.tmdb import get_tmdb_token
+    from services.tmdb import for_scan, get_tmdb_token
     bearer_token = get_tmdb_token(db)
     data_dir = get_setting(db, "data_dir", "/data")
     tmdb = TMDBService(bearer_token, data_dir) if bearer_token else None
@@ -333,7 +333,7 @@ def _scan_radarr_library(db: Session) -> dict:
                 stats["duplicates"] += 1
             # Backfill TMDB metadata if missing
             if tmdb and not existing.poster_path:
-                details = tmdb.get_movie_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_movie_details, tmdb_id)
                 if details:
                     existing.overview = details.get("overview") or existing.overview
                     existing.runtime = details.get("runtime") or existing.runtime
@@ -346,7 +346,7 @@ def _scan_radarr_library(db: Session) -> dict:
             # Detect streaming service from TMDB studios
             if tmdb and not existing.source_tag:
                 if not details:
-                    details = tmdb.get_movie_details(tmdb_id)
+                    details = for_scan(tmdb, tmdb.get_movie_details, tmdb_id)
                 if details:
                     detected = detect_source_tag_from_studios(details.get("studios") or [])
                     if detected:
@@ -377,7 +377,7 @@ def _scan_radarr_library(db: Session) -> dict:
             )
             # Fetch full TMDB metadata for new movies
             if tmdb:
-                details = tmdb.get_movie_details(tmdb_id)
+                details = for_scan(tmdb, tmdb.get_movie_details, tmdb_id)
                 if details:
                     new_movie.title = details.get("title") or title
                     new_movie.year = details.get("year") or year
@@ -526,16 +526,13 @@ def _scan_radarr_library(db: Session) -> dict:
                     tags.append(lt)
 
             # Attribution: tag with the user who requested the download
-            dl_req = db.query(DownloadRequest).filter(
-                DownloadRequest.tmdb_id == tmdb_id,
-                DownloadRequest.media_type == "movie",
-            ).first()
-            if dl_req:
-                req_user = db.query(TentacleUser).filter(TentacleUser.id == dl_req.user_id).first()
-                if req_user:
-                    user_tag = f"{req_user.display_name}'s Downloads"
-                    if user_tag not in tags:
-                        tags.append(user_tag)
+            # (everyone who asked for it, #959)
+            for (req_name,) in db.query(TentacleUser.display_name).join(
+                    DownloadRequest, DownloadRequest.user_id == TentacleUser.id).filter(
+                    DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == "movie").all():
+                user_tag = f"{req_name}'s Downloads"
+                if user_tag not in tags:
+                    tags.append(user_tag)
 
             # The source tag as the refresh keeps it ("Netflix" -> "Netflix Movies",
             # plus "Netflix Recently Added Movies" while recent)
@@ -667,6 +664,7 @@ def _scan_radarr_library(db: Session) -> dict:
                     if jf.scan_library_without_cancelling():
                         logger.info("Triggered Jellyfin library scan after NFO updates")
                     else:
+                        stats["jellyfin_scan_waits"] = True
                         logger.info("Jellyfin is scanning its library already: not cancelling it, "
                                     "one scan after it ends")
                 except Exception as e:

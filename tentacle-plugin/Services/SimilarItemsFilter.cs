@@ -199,7 +199,7 @@ public sealed class SimilarItemsFilter : IAsyncActionFilter
 
         var fields = Arg<ItemFields[]>(context, "fields") ?? Array.Empty<ItemFields>();
         var options = new DtoOptions { Fields = fields, EnableImages = true, EnableUserData = true };
-        var dtos = _dto.GetBaseItemDtos(items, options, user);
+        var dtos = JellyfinCompat.GetBaseItemDtos(_dto, items, options, user);
         return new QueryResult<BaseItemDto>(dtos);
     }
 
