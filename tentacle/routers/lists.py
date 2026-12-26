@@ -134,6 +134,9 @@ class AddMissingBody(BaseModel):
     season_folder: Optional[bool] = None
     selected_episodes: Optional[list] = None  # [{season, episode}] for custom episode picker
     monitor_new: Optional[bool] = None  # Auto-monitor future episodes in Sonarr
+    # "Add to my favourites too" (#956): the person's own favourite in
+    # Jellyfin, set when the title is there (services/pending_favourites.py)
+    favourite: Optional[bool] = None
 
 
 # Hosts each list type is allowed to point at. A subscription URL is supplied by
@@ -1138,7 +1141,8 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
         raise HTTPException(400, "No tmdb_ids provided")
     if approvals.needs_approval(user):
         # A family member's request waits for an admin (services/approvals.py).
-        return approvals.hold(db, user, "movie", body.model_dump(), tmdb_ids=body.tmdb_ids)
+        held = approvals.hold(db, user, "movie", body.model_dump(), tmdb_ids=body.tmdb_ids)
+        return _favourite_too(db, user, "movie", body, held)
 
     def downloaded(tmdb_id):
         # Only an already-DOWNLOADED copy blocks the add. A VOD (.strm) copy
@@ -1156,7 +1160,7 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
             already_owned=downloaded, want_release_date=len(body.tmdb_ids) == 1, join=True)
     except RequestRefused as e:
         raise _refused(e, user)
-    return outcome.as_response()
+    return _favourite_too(db, user, "movie", body, outcome.as_response())
 
 
 @router.post("/add-to-sonarr")
@@ -1166,8 +1170,9 @@ def add_to_sonarr(body: AddMissingBody, db: Session = Depends(get_db),
     if not body.tmdb_ids and not body.tvdb_ids:
         raise HTTPException(400, "No tmdb_ids or tvdb_ids provided")
     if approvals.needs_approval(user):
-        return approvals.hold(db, user, "series", body.model_dump(),
+        held = approvals.hold(db, user, "series", body.model_dump(),
                               tmdb_ids=body.tmdb_ids or [], tvdb_ids=body.tvdb_ids or [])
+        return _favourite_too(db, user, "series", body, held)
 
     def downloaded(tmdb_id):
         existing = db.query(Series).filter(Series.tmdb_id == tmdb_id).first()
@@ -1185,7 +1190,21 @@ def add_to_sonarr(body: AddMissingBody, db: Session = Depends(get_db),
             already_owned=downloaded, join=True)
     except RequestRefused as e:
         raise _refused(e, user)
-    return outcome.as_response()
+    return _favourite_too(db, user, "series", body, outcome.as_response())
+
+
+def _favourite_too(db: Session, user: TentacleUser, media_type: str, body: AddMissingBody, resp):
+    """"Add to my favourites too" (#956): keep the wish and try it at once (a
+    title whose stream is already in Jellyfin becomes a favourite now). Only
+    TMDB ids: a TVDB-only show has no TMDB id to find it by later."""
+    if not body.favourite or not body.tmdb_ids or not isinstance(resp, dict):
+        return resp
+    from services import pending_favourites
+    pending_favourites.want(db, user.id, media_type, body.tmdb_ids)
+    pending_favourites.settle_soon()
+    resp = dict(resp)
+    resp["favourite"] = True
+    return resp
 
 
 @router.delete("/{list_id}")
