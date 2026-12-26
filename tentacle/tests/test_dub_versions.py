@@ -60,6 +60,11 @@ class CategoryLanguage(unittest.TestCase):
              cl("NL - FILMS"), cl("EN - NETFLIX"), cl("Français 2024")],
             ["fre", "ger", "ita", "tur", "spa", "multi", "multi", "fre", "spa", "dut", "eng", "fre"])
 
+    def test_a_language_word_beats_a_country_code_and_unclear_codes_say_nothing(self):
+        from services.dub_versions import category_language as cl
+        self.assertEqual([cl("IN | TAMIL MOVIES"), cl("IN | MOVIES"), cl("UK - FILMS"), cl("AR | PELICULAS")],
+                         ["tam", None, None, None])
+
     def test_no_language_or_subtitles_only(self):
         from services.dub_versions import category_language as cl
         self.assertEqual([cl("NETFLIX MOVIES"), cl("4K UHD"), cl("VOSTFR"), cl("FR - VOSTFR"),
@@ -185,6 +190,10 @@ class Versions(Base):
         self.assertIn("Up (2009) - Multi-language.strm", self.files(self.up))
 
     def test_an_empty_answer_removes_nothing(self):
+        from models.database import ProviderCategory
+        self.db.query(ProviderCategory).filter(ProviderCategory.category_id.in_(["10", "11"])).update(
+            {"title_count": 120}, synchronize_session=False)
+        self.db.commit()
         self.pick(self.gran, "fre")
         self.run_sync()
         self.listings["10"], self.listings["11"] = [], []
@@ -259,6 +268,40 @@ class Versions(Base):
         self.pick(self.me, "ger")
         self.run_sync(fail={"20"})                 # even on an incomplete read
         self.assertFalse(old.exists())
+
+    def test_an_always_empty_category_doesnt_stop_the_cleanup(self):
+        from models.database import ProviderCategory
+        self.db.add(ProviderCategory(provider_id=self.p.id, category_id="12", category_name="FR - NOUVEAUTES",
+                                     type="movie", whitelisted=False))
+        self.db.commit()
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.listings["10"] = self.listings["11"] = [{"stream_id": 901, "name": "FR - Autre", "tmdb": "2"}]
+        self.run_sync()
+        self.assertNotIn("Heat (1995) - French.strm", self.files(self.heat))
+
+    def test_categories_naming_no_language_count_as_the_households_own(self):
+        from models.database import ProviderCategory
+        self.db.query(ProviderCategory).filter(ProviderCategory.category_id == "1").update(
+            {"category_name": "ACTION"}, synchronize_session=False)
+        self.db.commit()
+        self.pick(self.me, "eng")                  # the household's first subtitle language
+        self.run_sync()
+        self.assertEqual(self.client.read, [])
+
+    def test_a_bad_catalogue_entry_is_skipped(self):
+        self.listings["10"].insert(0, {"stream_id": None, "tmdb": "949"})
+        self.listings["10"].insert(0, {"stream_id": "abc", "tmdb": "949"})
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.assertIn("Heat (1995) - French.strm", self.files(self.heat))
+
+    def test_a_persons_own_file_without_a_stream_link_is_never_removed(self):
+        mine = Path(self.heat.strm_path).with_name("Heat (1995) - Spanish.strm")
+        mine.write_text("/media/extras/heat-spanish.mkv")
+        from services.media_files import delete_movie_files
+        delete_movie_files(self.heat.strm_path)
+        self.assertTrue(mine.exists())
 
     def test_two_rows_on_one_file_are_left_alone(self):
         from models.database import Movie

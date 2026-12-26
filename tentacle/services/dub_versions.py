@@ -48,7 +48,7 @@ MULTI_LABEL = "Multi-language"
 # Codes in a category name ("FR - ACTION", "|DE| KINO", "[IT] FILM", "TR: ...")
 # -> ISO 639-2/B, the codes people pick from (watch_prefs.LANGUAGES).
 _CODES = {
-    "EN": "eng", "ENG": "eng", "UK": "eng", "US": "eng", "USA": "eng",
+    "EN": "eng", "ENG": "eng", "US": "eng", "USA": "eng",
     "FR": "fre", "FRA": "fre", "FRE": "fre", "VF": "fre",
     "DE": "ger", "GER": "ger", "DEU": "ger",
     "ES": "spa", "ESP": "spa", "SPA": "spa", "LAT": "spa",
@@ -58,11 +58,11 @@ _CODES = {
     "PT": "por", "POR": "por", "BR": "por",
     "PL": "pol", "POL": "pol",
     "RU": "rus", "RUS": "rus",
-    "UA": "ukr", "AR": "ara", "ARA": "ara",
+    "UA": "ukr", "ARA": "ara",
     "GR": "gre", "GRE": "gre",
     "SE": "swe", "SWE": "swe", "NO": "nor", "NOR": "nor", "DK": "dan", "DAN": "dan", "FI": "fin", "FIN": "fin",
     "RO": "rum", "HU": "hun", "CZ": "cze", "SK": "slo", "BG": "bul", "HR": "hrv", "RS": "srp", "SI": "slv",
-    "IN": "hin", "HI": "hin", "PK": "urd", "IR": "per", "IL": "heb",
+    "HI": "hin", "PK": "urd", "IR": "per", "IL": "heb",
     "CN": "chi", "JP": "jpn", "KR": "kor", "VN": "vie", "TH": "tha", "ID": "ind", "PH": "fil",
 }
 # Whole words in a category name ("FRENCH MOVIES", "CINE LATINO").
@@ -73,7 +73,10 @@ _WORDS = {
     "PORTUGUESE": "por", "BRAZIL": "por", "BRASIL": "por", "POLISH": "pol", "POLSKI": "pol",
     "RUSSIAN": "rus", "ARABIC": "ara", "GREEK": "gre", "SWEDISH": "swe", "NORWEGIAN": "nor",
     "DANISH": "dan", "FINNISH": "fin", "HINDI": "hin", "ROMANIAN": "rum", "HUNGARIAN": "hun",
+    "TAMIL": "tam", "TELUGU": "tel", "ARABIC": "ara", "UKRAINIAN": "ukr",
 }
+# Left out on purpose: country codes that don't say one language ("IN" India,
+# "AR" Argentina or Arabic, "UK" Britain or Ukraine, "BE", "CH", "CA").
 _LEAD_RE = re.compile(r"^[|\[(]?\s*([A-Z]{2,3})\s*(?:[|\]):]|\s+-\s|\s*-\s+|\s+\|)")
 # Subtitled copies keep the original audio: they are no dub.
 _SUBBED_RE = re.compile(r"\b(?:VOST\w*|SUBS?|SUBBED|SUBTITLED|SUBTITLES|MULTI[- ]?SUBS?)\b")
@@ -97,12 +100,13 @@ def category_language(name: str) -> Optional[str]:
         return None
     if multi:
         return MULTI
-    m = _LEAD_RE.match(text)
-    if m and m.group(1) in _CODES:
-        return _CODES[m.group(1)]
+    # A language word says more than a country code ("IN | TAMIL MOVIES")
     for word in re.findall(r"[A-Z]+", text):
         if word in _WORDS:
             return _WORDS[word]
+    m = _LEAD_RE.match(text)
+    if m and m.group(1) in _CODES:
+        return _CODES[m.group(1)]
     return None
 
 
@@ -139,11 +143,24 @@ def version_files(strm) -> dict:
             if f.suffix != ".strm" or not f.name.startswith(prefix) or f == strm:
                 continue
             code = known.get(f.name[len(prefix):-len(".strm")].casefold())
-            if code:
+            if code and _holds_stream_link(f):
                 out[code] = f
     except OSError:
         pass
     return out
+
+
+def _holds_stream_link(f: Path) -> bool:
+    """Only a file holding a provider stream's link (as Tentacle writes them)
+    counts as a version: a person's own "Heat (1995) - Spanish.strm" with
+    anything else in it is never touched."""
+    from services.sync import _play_ref
+    try:
+        if f.stat().st_size > 4096:
+            return False
+        return _play_ref(f.read_text(encoding="utf-8").strip()) is not None
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def remove_versions(strm, keep: Iterable[str] = ()) -> int:
@@ -167,8 +184,7 @@ def _remove_every_version(strm) -> tuple:
         return 0, True
     strm = Path(strm)
     try:
-        if strm.parent.exists():
-            list(strm.parent.iterdir())
+        list(strm.parent.iterdir())   # a folder that isn't there (mount down) is no clean removal
     except OSError:
         return 0, False
     files = version_files(strm)
@@ -207,6 +223,11 @@ def household_versions(db, provider) -> set:
         code = category_language(name)
         if code and code != MULTI:
             own.add(code)
+    if not own:
+        # Its categories don't name a language ("ACTION", "4K"): the
+        # household's own is its first subtitle language (Server → People).
+        from services.watch_prefs import defaults
+        own.add(defaults(db)["subtitle_languages"][0])
     codes = wanted - own
     return codes | {MULTI} if codes else set()
 
@@ -310,15 +331,23 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             logger.info(f"[Versions] {cat.category_name}: not read ({type(e).__name__})")
             continue
         if not streams:
-            # One empty answer is no proof the copies are gone (the films'
-            # own sync guards the same way): nothing is removed this time.
-            complete = False
-            stats["unread"] += 1
+            # One empty answer from a category known to hold titles is no
+            # proof the copies are gone (the films' own sync guards the same
+            # way): nothing is removed this time. One that is always empty
+            # counts as read.
+            if cat.title_count:
+                complete = False
+                stats["unread"] += 1
             continue
         stats["categories"] += 1
         code = category_language(cat.category_name)
+        from services.sync import _panel_id
         for s in streams:
-            key = str(s["stream_id"])
+            num = _panel_id(s.get("stream_id")) if isinstance(s, dict) else None
+            if num is None:
+                continue
+            s["stream_id"] = int(num)
+            key = str(num)
             if key in blocked:
                 continue
             tid = overrides.get(key) or _provider_tmdb_hint(s)
@@ -437,6 +466,9 @@ def _run_all() -> int:
     changed = 0
     db = mdb.SessionLocal()
     try:
+        if sync._vod_root_unavailable(sync.VOD_MOVIES_ROOT):
+            logger.info("[Versions] The films folder isn't there (not mounted): nothing done")
+            return 0
         providers = [p for p in db.query(mdb.Provider).all()
                      if p.active and (p.provider_type or "xtream") == "xtream" and p.server_url]
         for provider in providers:
