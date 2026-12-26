@@ -676,7 +676,8 @@ def get_discover_detail(
                     DownloadRequest.media_type == media_type,
                     DownloadRequest.user_id == user.id,
                 ).first()
-                details["can_delete"] = bool(has_request)
+                from models.database import others_who_asked
+                details["can_delete"] = bool(has_request) and not others_who_asked(db, user, tmdb_id, media_type)
         except HTTPException:
             pass
 
@@ -687,11 +688,12 @@ def get_discover_detail(
                                 or (media_type == "series" and getattr(db_item, "sonarr_path", None))):
         try:
             user = get_user_from_request(request, db)
-            details["can_replace"] = bool(user.is_admin or db.query(DownloadRequest).filter(
+            from models.database import others_who_asked
+            details["can_replace"] = bool(user.is_admin or (db.query(DownloadRequest).filter(
                 DownloadRequest.tmdb_id == tmdb_id,
                 DownloadRequest.media_type == media_type,
                 DownloadRequest.user_id == user.id,
-            ).first())
+            ).first() and not others_who_asked(db, user, tmdb_id, media_type)))
         except Exception:
             pass
 

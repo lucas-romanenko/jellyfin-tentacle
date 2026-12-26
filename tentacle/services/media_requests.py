@@ -148,11 +148,36 @@ def record_download_request(db: Session, tmdb_id: int, media_type: str, user_id:
     existing = db.query(DownloadRequest).filter(
         DownloadRequest.tmdb_id == tmdb_id,
         DownloadRequest.media_type == media_type,
+        DownloadRequest.user_id == user_id,
     ).first()
     if not existing:
         db.add(DownloadRequest(tmdb_id=tmdb_id, media_type=media_type, user_id=user_id))
     download_history.record(db, user_id, tmdb_id, media_type, via=via, asked_at=asked_at)
     db.commit()
+
+
+def _join_request(db: Session, tmdb_id: int, media_type: str, user_id: Optional[int],
+                  via: str = "", asked_at: Optional[datetime] = None) -> None:
+    """Radarr/Sonarr already have a title: when someone in Tentacle asked for
+    it, this person becomes a requester too (#959), so it shows in their
+    Activity and they're told when it's ready. One that nobody asked for
+    (added in Radarr/Sonarr directly) is left alone: asking for it mustn't hand
+    someone cancel and delete rights over the admin's own add."""
+    if user_id is None:
+        return
+    if media_type == "movie":
+        from models.database import Movie
+        have = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+        if have is not None and (have.source == "radarr" or have.radarr_path):
+            return  # already downloaded (a VOD row can hold Radarr's file too)
+    else:
+        have = db.query(Series).filter(Series.tmdb_id == tmdb_id).first()
+        if have is not None and have.source == "sonarr":
+            return  # a Sonarr show in the library: already downloaded
+    rows = {uid for (uid,) in db.query(DownloadRequest.user_id).filter(
+        DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type)}
+    if rows and user_id not in rows:   # someone asked, and not this person yet (no repeat history rows)
+        record_download_request(db, tmdb_id, media_type, user_id, via=via, asked_at=asked_at)
 
 
 def _bust_discover_cache():
@@ -274,12 +299,15 @@ def request_movies(db: Session, tmdb_ids: Iterable[int], *, user_id: Optional[in
                    legacy_profile_id: Optional[int] = None,
                    already_owned: Optional[Callable[[int], bool]] = None,
                    want_release_date: bool = False,
-                   asked_at: Optional[datetime] = None) -> RequestOutcome:
+                   asked_at: Optional[datetime] = None, join: bool = False) -> RequestOutcome:
     """Ask Radarr for these movies with the configured profile and root folder.
 
     `already_owned(tmdb_id)` lets the entry point say which titles it counts as
     had (reported as already_exists, nothing sent). Raises RequestRefused
     before anything is sent when the request can't be made as configured.
+    `join`: a person asked (Discover, the TV app, an approved request): when
+    Radarr already has a title someone asked for, they become a requester too
+    (#959). Lists never join: an automatic add isn't a person asking.
     """
     url, key = _connection(db, "radarr")
     profile_id, profile_label = _choose_profile(
@@ -295,6 +323,8 @@ def request_movies(db: Session, tmdb_ids: Iterable[int], *, user_id: Optional[in
                     f"root folder {root} ({root_how})")
         outcome, reason = arr_add.add_movie_to_radarr(url, key, tmdb_id, profile_id, root)
         out.report.record(outcome, reason)
+        if outcome == EXISTS and join:
+            _join_request(db, tmdb_id, "movie", user_id, via=via, asked_at=asked_at)
         if outcome != ADDED:
             continue
         out.added.append(tmdb_id)
@@ -381,7 +411,7 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                    monitor: str = "all", season_folder: bool = True,
                    selected_episodes: Optional[list] = None, monitor_new: bool = False,
                    already_owned: Optional[Callable[[int], bool]] = None,
-                   asked_at: Optional[datetime] = None) -> RequestOutcome:
+                   asked_at: Optional[datetime] = None, join: bool = False) -> RequestOutcome:
     """Ask Sonarr for these series with the configured profile and root folder.
 
     Also decides where a hybrid series goes: a VOD (.strm) series that gains
@@ -465,6 +495,8 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
         if result and result.get("alreadyExists"):
             # Sonarr already has it — the outcome the user wanted, not a failure.
             out.report.record(EXISTS)
+            if join:
+                _join_request(db, tmdb_id, "series", user_id, via=via, asked_at=asked_at)
         elif result:
             _series_added(db, out, sonarr, tmdb_id, tmdb_id, user_id, via, asked_at)
             # Mark VOD series with sonarr_path so scan skips duplicate detection
@@ -483,6 +515,17 @@ def request_series(db: Session, *, tmdb_ids: Iterable[int] = (), tvdb_ids: Itera
                                    selected_episodes=selected_episodes, monitor_new=monitor_new)
         if result and result.get("alreadyExists"):
             out.report.record(EXISTS)
+            if join and user_id is not None:
+                # Sonarr's "already exists" carries no ids: the first asker's
+                # request is under Sonarr's tmdbId when it has one, else -tvdb_id.
+                try:
+                    rec = next((x for x in (sonarr.get_all_series() or []) if x.get("tvdbId") == tvdb_id), None)
+                except Exception as e:
+                    logger.info(f"[Request] tvdb:{tvdb_id}: Sonarr's series list unreadable ({e}); "
+                                f"joining a request under -tvdb_id only")
+                    rec = None
+                for key in {(rec or {}).get("tmdbId") or -tvdb_id, -tvdb_id}:
+                    _join_request(db, key, "series", user_id, via=via, asked_at=asked_at)
         elif result:
             # Sonarr's tmdbId when it has one, else the negative tvdb id
             _series_added(db, out, sonarr, -tvdb_id, result.get("tmdbId") or -tvdb_id, user_id, via, asked_at)

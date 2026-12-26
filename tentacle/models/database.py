@@ -791,14 +791,17 @@ class DownloadRequest(Base):
 
     user = relationship("TentacleUser", backref="download_requests")
 
+    # One per person per title (#959): everyone who asked for it sees it in
+    # their Activity and is told when it's ready. Radarr/Sonarr still get one
+    # add; a non-admin's cancel drops only their own row while others remain.
     __table_args__ = (
-        UniqueConstraint("tmdb_id", "media_type", name="uq_download_request"),
+        UniqueConstraint("tmdb_id", "media_type", "user_id", name="uq_download_request"),
     )
 
 
 class DownloadHistory(Base):
     """Every download a person sent to Radarr/Sonarr, straight away or approved
-    (services/download_history.py). Unlike DownloadRequest (one per title,
+    (services/download_history.py). Unlike DownloadRequest (one per person per title,
     deleted when the download goes) these rows stay: they are the admin's
     "everything each person has downloaded". Its status is worked out from the
     library when it's read."""
@@ -1565,6 +1568,77 @@ def sees_others_downloads(user) -> bool:
     return bool(user is not None and user.is_admin and user.show_others_downloads is not False)
 
 
+def requester_ids(db, tmdb_id: int, media_type: str) -> list:
+    """Everyone who asked for this title, first asker first (#959)."""
+    return [uid for (uid,) in db.query(DownloadRequest.user_id).filter(
+        DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type,
+    ).order_by(DownloadRequest.created_at, DownloadRequest.id).all()]
+
+
+def drop_own_interest(db, user, tmdb_id: int, media_type: str):
+    """A non-admin removing a title someone else asked for too (#959): only
+    their own request goes, the title stays for the others. Returns the
+    others' names (committed) when that is what happened, else None and
+    nothing is changed: the caller removes the title as before."""
+    if user.is_admin:
+        return None
+    others = [uid for uid in requester_ids(db, tmdb_id, media_type) if uid != user.id]
+    if not others:
+        return None
+    db.query(DownloadRequest).filter(
+        DownloadRequest.tmdb_id == tmdb_id, DownloadRequest.media_type == media_type,
+        DownloadRequest.user_id == user.id,
+    ).delete()
+    db.commit()
+    names = {u.id: u.display_name for u in db.query(TentacleUser).filter(TentacleUser.id.in_(others))}
+    return [names.get(uid) for uid in others]
+
+
+def names_text(names: list) -> str:
+    """"Ann", "Ann and Ben", "Ann, Ben and Cy"; "Someone else" for none."""
+    names = [n for n in names if n] or ["Someone else"]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def others_who_asked(db, user, tmdb_id: int, media_type: str) -> list:
+    """The ids of everyone but `user` who asked for this title (#959)."""
+    return [uid for uid in requester_ids(db, tmdb_id, media_type) if uid != user.id]
+
+
+def acts_for_everyone_refusal(db, user, tmdb_id: int, media_type: str):
+    """A change that acts on the title for everyone who asked for it (stop
+    looking, pick a release, replace a copy, delete the files): a non-admin
+    may make it only while nobody else asked for it too (#959). Returns the
+    refusal text, or None when allowed (the caller checks their request)."""
+    if user.is_admin:
+        return None
+    others = others_who_asked(db, user, tmdb_id, media_type)
+    if not others:
+        return None
+    names = {u.id: u.display_name for u in db.query(TentacleUser).filter(TentacleUser.id.in_(others))}
+    return f"{names_text([names.get(uid) for uid in others])} asked for it too, so only an admin can change it for everyone"
+
+
+def notify_requesters(db, tmdb_id: int, media_type: str, title: str, message: str,
+                      poster_path: str = None, jellyfin_item_id: str = None,
+                      already: set = ()) -> set:
+    """A requested title is ready: every person who asked for it is told
+    (#959), then the admins who follow others' downloads, once each. Returns
+    the requesters told."""
+    told = set()
+    ids = requester_ids(db, tmdb_id, media_type)
+    for uid in ids:
+        if uid in already or uid in told:
+            continue
+        create_notification(db, user_id=uid, tmdb_id=tmdb_id, media_type=media_type, title=title,
+                            message=message, poster_path=poster_path, jellyfin_item_id=jellyfin_item_id)
+        told.add(uid)
+    if ids:
+        tell_admins_ready(db, ids[0], tmdb_id, media_type, title, message, poster_path,
+                          jellyfin_item_id, already=set(already) | set(ids))
+    return told
+
+
 def tell_admins_ready(db, requester_id: int, tmdb_id: int, media_type: str, title: str,
                       message: str, poster_path: str = None, jellyfin_item_id: str = None,
                       already: set = ()) -> None:
@@ -1810,6 +1884,7 @@ def _migrate_columns():
                     logger.error(f"[migrate] ALTER {table_name}.{col.name} failed: {e}")
 
     _migrate_list_items_key(conn)
+    _migrate_download_requests_key(conn)
     _migrate_live_catalog_data(conn)
     _drop_retired_tables(cursor, conn)
     _drop_retired_columns(cursor, conn)
@@ -1968,6 +2043,44 @@ def _migrate_list_items_key(conn):
     except sqlite3.Error as e:
         conn.rollback()
         logger.error(f"[migrate] Could not rebuild list_items with a key per film/show: {e}")
+
+
+def _migrate_download_requests_key(conn):
+    """Rebuild download_requests with the key (tmdb_id, media_type, user_id) (#959).
+
+    The old key (tmdb_id, media_type) allowed one requester per title, so a
+    second person who asked for it got no request and never saw it in their
+    Activity. Existing rows already satisfy the new key.
+    """
+    import sqlite3
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    cursor = conn.cursor()
+    old_key = False
+    for index in cursor.execute("PRAGMA index_list(download_requests)").fetchall():
+        if index[2]:  # unique
+            cols = [r[2] for r in conn.execute(f'PRAGMA index_info("{index[1]}")')]
+            old_key = old_key or cols == ["tmdb_id", "media_type"]
+    if not old_key:
+        return  # current schema, a fresh install, or no table yet
+    model = Base.metadata.tables["download_requests"]
+    old_cols = _existing_columns(cursor, "download_requests")
+    cols = ", ".join(f'"{c.name}"' for c in model.columns if c.name in old_cols)
+    conn.commit()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("ALTER TABLE download_requests RENAME TO _download_requests_old")
+        cursor.execute(str(CreateTable(model).compile(dialect=engine.dialect)))
+        cursor.execute(f"INSERT INTO download_requests ({cols}) SELECT {cols} FROM _download_requests_old")
+        copied = cursor.rowcount
+        cursor.execute("DROP TABLE _download_requests_old")
+        for index in model.indexes:
+            cursor.execute(str(CreateIndex(index).compile(dialect=engine.dialect)))
+        conn.commit()
+        logger.info(f"[migrate] Rebuilt download_requests with a request per person ({copied} row(s) kept)")
+    except sqlite3.Error as e:
+        conn.rollback()
+        logger.error(f"[migrate] Could not rebuild download_requests with a request per person: {e}")
 
 
 # What the first Live TV catalog build (Plan B) kept in a JSON `data` column,

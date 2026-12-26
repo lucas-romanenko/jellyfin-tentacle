@@ -466,7 +466,6 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
         # Per-user download notification
         if event_type == "Download":
             try:
-                from models.database import DownloadRequest, create_notification
                 # Build episode label for the message
                 ep_label = ""
                 if episode_count > 1:
@@ -488,39 +487,11 @@ def _after_scan(db, tmdb_id, title, event_type, first_episode=None, episode_coun
                     # Only quality upgrades: the user already has these episodes.
                     logger.info(f"[Sonarr webhook] '{db_series.title}' quality upgrade: nobody notified again")
                 else:
-                    # Notify the requester
-                    notified_user_ids = set()
-                    dr = db.query(DownloadRequest).filter(
-                        DownloadRequest.tmdb_id == tmdb_id,
-                        DownloadRequest.media_type == "series"
-                    ).first()
-                    if dr:
-                        create_notification(
-                            db, user_id=dr.user_id, tmdb_id=tmdb_id, media_type="series",
-                            title=db_series.title, message=notif_msg,
-                            poster_path=db_series.poster_path,
-                            jellyfin_item_id=db_series.jellyfin_item_id,
-                        )
-                        notified_user_ids.add(dr.user_id)
-
-                    # Also notify users who follow this series (auto-monitored downloads)
-                    if db_series.sonarr_monitored:
-                        from routers.library import _get_followers_for_series
-                        follower_ids = _get_followers_for_series(db, tmdb_id)
-                        for uid in follower_ids:
-                            if uid not in notified_user_ids:
-                                create_notification(
-                                    db, user_id=uid, tmdb_id=tmdb_id, media_type="series",
-                                    title=db_series.title, message=notif_msg,
-                                    poster_path=db_series.poster_path,
-                                    jellyfin_item_id=db_series.jellyfin_item_id,
-                                )
-                                notified_user_ids.add(uid)
-                    if dr:
-                        from models.database import tell_admins_ready
-                        tell_admins_ready(db, dr.user_id, tmdb_id, "series", db_series.title, notif_msg,
-                                          db_series.poster_path, db_series.jellyfin_item_id,
-                                          already=notified_user_ids)
+                    # Everyone who asked for the show (#959; a monitored show's
+                    # followers are its requesters), then the admins once.
+                    from models.database import notify_requesters
+                    notify_requesters(db, tmdb_id, "series", db_series.title, notif_msg,
+                                      db_series.poster_path, db_series.jellyfin_item_id)
             except Exception as e:
                 logger.warning(f"[Sonarr webhook] Notification creation failed: {e}")
         ready = bool(jf_item)
