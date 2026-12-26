@@ -21,7 +21,8 @@ an ordinary request (routers/lists.add_to_radarr: approvals, the requester's
   a download so the nightly sync doesn't write the stream back, and the
   Deletion Log says "better-copy".
 - when nothing is found in NOT_FOUND_AFTER, the person who asked is told once;
-  the stream plays as before and Radarr keeps looking.
+  the stream plays as before and Radarr keeps looking. A request cancelled
+  (Radarr no longer lists the film) is forgotten, and can be made again.
 
 Nothing here opens a provider stream. Shows don't need this: "Download More"
 on a VOD show already sends episodes to Sonarr, and one-series (#889) parks an
@@ -93,20 +94,34 @@ def start(db, tmdb_id: int, user: Optional[TentacleUser], *, already_in_radarr: 
           profile_id: Optional[int] = None) -> None:
     """After Radarr took the request (added, or it had the film already)."""
     row = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+    prefer_before = bool(row is not None and row.prefer_download)
     if row is not None:
         row.prefer_download = True
-    _save(db, tmdb_id, {"at": datetime.utcnow().isoformat(), "user_id": user.id if user else None,
-                        "user": (user.display_name if user else "") or "", "state": SEARCHING})
-    logger.info(f"[Better copy] tmdb:{tmdb_id}: asked by {user.display_name if user else '?'}"
+    st = {"at": datetime.utcnow().isoformat(), "user_id": user.id if user else None,
+          "user": (user.display_name if user else "") or "", "state": SEARCHING,
+          "prefer_before": prefer_before, "already": bool(already_in_radarr),
+          # Only an admin's pick changes the profile of an entry Radarr already
+          # had (someone else may have chosen it); anyone's starts a search.
+          "profile_id": profile_id, "may_switch": bool(user is not None and user.is_admin),
+          "radarr_ok": False}
+    _save(db, tmdb_id, st)
+    logger.info(f"[Better copy] tmdb:{tmdb_id}: asked by {st['user'] or '?'}"
                 f"{' (already in Radarr)' if already_in_radarr else ''}")
+    _update_radarr(db, tmdb_id, st)
+
+
+def _update_radarr(db, tmdb_id: int, st: dict) -> None:
+    """Tag Radarr's entry (and for one it already had: profile, monitored,
+    search). A failure is retried by run() every 15 minutes."""
     try:
-        _radarr_entry(db, tmdb_id, already_in_radarr, profile_id)
+        _radarr_entry(db, tmdb_id, st.get("already"), st.get("profile_id"), st.get("may_switch"))
     except Exception as e:
-        # The request stands; only the tag (or the profile switch) is missing.
-        logger.warning(f"[Better copy] tmdb:{tmdb_id}: couldn't update Radarr's entry: {e}")
+        logger.warning(f"[Better copy] tmdb:{tmdb_id}: couldn't update Radarr's entry (tried again later): {e}")
+        return
+    _save(db, tmdb_id, {**st, "radarr_ok": True})
 
 
-def _radarr_entry(db, tmdb_id: int, already: bool, profile_id: Optional[int]) -> None:
+def _radarr_entry(db, tmdb_id: int, already: bool, profile_id: Optional[int], may_switch: bool) -> None:
     url = (get_setting(db, "radarr_url") or "").rstrip("/")
     key = get_setting(db, "radarr_api_key") or ""
     if not (url and key):
@@ -124,9 +139,12 @@ def _radarr_entry(db, tmdb_id: int, already: bool, profile_id: Optional[int]) ->
         movie["tags"] = tags + [tag_id]
         changed = True
     if already and not movie.get("hasFile"):
-        if profile_id and movie.get("qualityProfileId") != profile_id:
-            movie["qualityProfileId"] = profile_id
-            changed = True
+        if may_switch:
+            from services.media_requests import default_quality_profile
+            want = profile_id or default_quality_profile(db, "radarr")
+            if want and movie.get("qualityProfileId") != want:
+                movie["qualityProfileId"] = want
+                changed = True
         if not movie.get("monitored"):
             movie["monitored"] = True
             changed = True
@@ -136,6 +154,21 @@ def _radarr_entry(db, tmdb_id: int, already: bool, profile_id: Optional[int]) ->
     if already and not movie.get("hasFile"):
         requests.post(f"{url}/api/v3/command", headers=h, json={"name": "MoviesSearch", "movieIds": [movie["id"]]},
                       timeout=_TIMEOUT).raise_for_status()
+
+
+def _radarr_has(db, tmdb_id: int) -> Optional[bool]:
+    """Whether Radarr still lists the film; None when it can't be asked."""
+    url = (get_setting(db, "radarr_url") or "").rstrip("/")
+    key = get_setting(db, "radarr_api_key") or ""
+    if not (url and key):
+        return None
+    try:
+        r = requests.get(f"{url}/api/v3/movie", headers={"X-Api-Key": key}, params={"tmdbId": tmdb_id},
+                         timeout=_TIMEOUT)
+        r.raise_for_status()
+        return any(isinstance(m, dict) and m.get("tmdbId") == tmdb_id for m in r.json() or [])
+    except Exception:
+        return None
 
 
 def _tag_id(url: str, h: dict) -> Optional[int]:
@@ -151,27 +184,61 @@ def _tag_id(url: str, h: dict) -> Optional[int]:
 
 # ── When the download is in ─────────────────────────────────────────────
 
+def _asked(db, tmdb_id: Optional[int] = None) -> list:
+    """[(tmdb_id, state)] of every film asked for and not kept yet."""
+    q = db.query(Setting).filter(Setting.key.like(f"{_PREFIX}%"))
+    if tmdb_id is not None:
+        q = db.query(Setting).filter(Setting.key == _key(tmdb_id))
+    out = []
+    for s in q.all():
+        try:
+            st = json.loads(s.value or "{}")
+            out.append((int(s.key[len(_PREFIX):]), st))
+        except (ValueError, TypeError):
+            continue
+    return [(t, st) for t, st in out if isinstance(st, dict) and st.get("state") in (SEARCHING, TOLD)]
+
+
+def _pending_pair(db, row: Movie) -> Optional[Duplicate]:
+    """The film's pending pair. A film whose pair was resolved before (Keep
+    VOD or Keep Both, then a better copy asked for) gets a new one: the scan
+    only records a pair for a film that never had one."""
+    dup = db.query(Duplicate).filter(Duplicate.media_type == "movie", Duplicate.tmdb_id == row.tmdb_id,
+                                     Duplicate.resolution == "pending").order_by(Duplicate.id).first()
+    if dup is None and row.radarr_path and row.strm_path:
+        dup = Duplicate(tmdb_id=row.tmdb_id, media_type="movie", resolution="pending",
+                        sources=[{"source": "radarr", "path": row.radarr_path},
+                                 {"source": row.source, "path": row.strm_path}])
+        db.add(dup)
+        db.commit()
+    return dup
+
+
 def settle(db, tmdb_id: Optional[int] = None) -> int:
-    """Resolve the pending pair of each film asked for as Keep Downloaded,
-    once Radarr really has its file. Returns how many were resolved."""
+    """Resolve the pair of each film asked for as Keep Downloaded, once Radarr
+    really has its file. A pair someone resolved meanwhile on the Duplicates
+    page is taken as it is. Returns how many this resolved."""
     from fastapi import HTTPException
     from routers.duplicates import _current_resolution, _resolve, _resolve_lock
     from services.duplicates_auto import KEEP_DOWNLOAD, _Facts, decide
-    q = db.query(Duplicate).filter(Duplicate.media_type == "movie", Duplicate.resolution == "pending")
-    if tmdb_id is not None:
-        q = q.filter(Duplicate.tmdb_id == tmdb_id)
-    done, seen, facts = 0, set(), None
-    for dup in q.order_by(Duplicate.id).all():
-        if dup.tmdb_id in seen:
+    done, facts = 0, None
+    for tid, st in _asked(db, tmdb_id):
+        row = db.query(Movie).filter(Movie.tmdb_id == tid).first()
+        if row is None:
             continue
-        seen.add(dup.tmdb_id)
-        st = state(db, dup.tmdb_id)
-        if not st or st.get("state") == KEPT:
+        if row.source == "radarr":
+            # Kept already (the Duplicates page's Keep Downloaded, or the rule).
+            _save(db, tid, {**st, "state": KEPT, "kept_at": datetime.utcnow().isoformat()})
+            continue
+        if not (row.source or "").startswith("provider_") or not row.radarr_path:
+            continue
+        dup = _pending_pair(db, row)
+        if dup is None:
             continue
         facts = facts or _Facts(db)
         verdict = decide(db, dup, "download", facts)
         if verdict["action"] != KEEP_DOWNLOAD:
-            logger.info(f"[Better copy] tmdb:{dup.tmdb_id}: not yet ({verdict['why']})")
+            logger.info(f"[Better copy] tmdb:{tid}: not yet ({verdict['why']})")
             continue
         with _resolve_lock:
             if _current_resolution(db, dup.id) != "pending":
@@ -181,18 +248,38 @@ def settle(db, tmdb_id: Optional[int] = None) -> int:
                          why=f"better copy asked for by {st.get('user') or 'someone'}")
             except HTTPException as e:
                 db.rollback()
-                logger.warning(f"[Better copy] tmdb:{dup.tmdb_id}: not resolved: {e.detail}")
+                logger.warning(f"[Better copy] tmdb:{tid}: not resolved: {e.detail}")
                 continue
             except Exception:
                 db.rollback()
-                logger.exception(f"[Better copy] tmdb:{dup.tmdb_id}: not resolved")
+                logger.exception(f"[Better copy] tmdb:{tid}: not resolved")
                 continue
-        _save(db, dup.tmdb_id, {**st, "state": KEPT, "kept_at": datetime.utcnow().isoformat()})
+        _save(db, tid, {**st, "state": KEPT, "kept_at": datetime.utcnow().isoformat()})
         done += 1
-        logger.info(f"[Better copy] tmdb:{dup.tmdb_id}: the download replaced the stream")
+        logger.info(f"[Better copy] tmdb:{tid}: the download replaced the stream")
     if done:
         _changed()
     return done
+
+
+def forget_dropped(db) -> int:
+    """A film asked for that Radarr no longer lists (the request was
+    cancelled, or Keep VOD removed the download) is no longer being looked
+    for: its state goes and its prefer-download mark is put back."""
+    gone = 0
+    for tid, st in _asked(db):
+        row = db.query(Movie).filter(Movie.tmdb_id == tid).first()
+        if row is not None and row.radarr_path:
+            continue
+        if _radarr_has(db, tid) is not False:
+            continue
+        if row is not None and not st.get("prefer_before"):
+            row.prefer_download = False
+        db.query(Setting).filter(Setting.key == _key(tid)).delete()
+        db.commit()
+        gone += 1
+        logger.info(f"[Better copy] tmdb:{tid}: Radarr no longer has it; no longer looked for")
+    return gone
 
 
 def tell_not_found(db, now: Optional[datetime] = None) -> int:
@@ -200,10 +287,8 @@ def tell_not_found(db, now: Optional[datetime] = None) -> int:
     from models.database import create_notification
     now = now or datetime.utcnow()
     told = 0
-    for s in db.query(Setting).filter(Setting.key.like(f"{_PREFIX}%")).all():
+    for tmdb_id, st in _asked(db):
         try:
-            tmdb_id = int(s.key[len(_PREFIX):])
-            st = json.loads(s.value or "{}")
             since = datetime.fromisoformat(st.get("at") or "")
         except (ValueError, TypeError):
             continue
@@ -232,6 +317,13 @@ def tell_not_found(db, now: Optional[datetime] = None) -> int:
 
 def run(db) -> None:
     """The duplicates rule's 15-minute job runs this first, whatever its mode."""
+    for tid, st in _asked(db):
+        if st.get("state") == SEARCHING and not st.get("radarr_ok"):
+            _update_radarr(db, tid, st)
+    try:
+        forget_dropped(db)
+    except Exception:
+        logger.exception("[Better copy] check of dropped requests failed")
     try:
         settle(db)
     except Exception:

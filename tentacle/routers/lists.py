@@ -3,6 +3,7 @@ Tentacle - Lists Router
 Trakt, Letterboxd, IMDb RSS list subscriptions
 """
 
+import json
 import re
 import logging
 import threading
@@ -1151,6 +1152,18 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
                                      "or a better copy is already being looked for")
     if approvals.needs_approval(user):
         # A family member's request waits for an admin (services/approvals.py).
+        if body.better_copy:
+            # Their request for this film already waiting becomes this one.
+            from models.database import MediaRequest
+            waiting = db.query(MediaRequest).filter(
+                MediaRequest.user_id == user.id, MediaRequest.kind == "movie",
+                MediaRequest.tmdb_id == body.tmdb_ids[0], MediaRequest.status == "pending").first()
+            if waiting is not None:
+                payload = json.loads(waiting.payload or "{}")
+                payload.update(better_copy=True, quality_profile_override=body.quality_profile_override)
+                waiting.payload = json.dumps(payload)
+                db.commit()
+                return _favourite_too(db, user, "movie", body, approvals._held_response(db, 1))
         held = approvals.hold(db, user, "movie", body.model_dump(), tmdb_ids=body.tmdb_ids)
         return _favourite_too(db, user, "movie", body, held)
 

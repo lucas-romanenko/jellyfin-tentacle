@@ -747,6 +747,7 @@ def get_discover_detail(
         user = get_user_from_request(request, db)
         details["request"] = approvals.status_for(db, user, media_type, tmdb_id)
         details["request_mode"] = approvals.request_mode(db, user)["mode"]
+        details["approver"] = approvals.approver_name(db)
     except Exception:
         pass  # never breaks the detail itself
 

@@ -245,6 +245,97 @@ class WhenItLands(_Base):
         self.assertTrue(strm.exists())
 
 
+class Review(_Base):
+    """What the code review of the first version found."""
+
+    def test_a_film_whose_pair_was_resolved_before_still_settles(self):
+        from services import better_copy
+        strm = self.stream_film()
+        self.db.add(Duplicate(tmdb_id=1, media_type="movie", resolution="keep_vod", sources=[]))
+        self.db.commit()
+        self.ask(self.admin)
+        mkv = self.download_lands()
+        # The scan records no new pair for a film that had one.
+        self.db.query(Duplicate).filter_by(resolution="pending").delete()
+        self.db.commit()
+        self.assertEqual(1, better_copy.settle(self.db))
+        self.assertFalse(strm.exists())
+        self.assertTrue(mkv.exists())
+        self.assertEqual("kept", better_copy.for_detail(self.db, 1)["state"])
+
+    def test_kept_on_the_duplicates_page_first_reads_kept(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin)
+        self.download_lands()
+        row = self.db.query(Movie).one()
+        row.source = "radarr"
+        self.db.query(Duplicate).one().resolution = "keep_radarr"
+        self.db.commit()
+        self.assertEqual(0, better_copy.settle(self.db))
+        self.assertEqual("kept", better_copy.for_detail(self.db, 1)["state"])
+
+    def test_a_cancelled_request_is_forgotten_and_can_be_made_again(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin)
+        with mock.patch("services.better_copy.requests", FakeRadarrHttp(movie=None)):
+            self.assertEqual(1, better_copy.forget_dropped(self.db))
+        self.db.expire_all()
+        self.assertIsNone(better_copy.for_detail(self.db, 1))
+        self.assertFalse(self.db.query(Movie).one().prefer_download)
+        self.assertTrue(better_copy.offerable(self.db, 1))
+        self.assertEqual(0, better_copy.tell_not_found(self.db, datetime.utcnow() + timedelta(days=20)))
+
+    def test_radarr_that_cant_be_asked_forgets_nothing(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin)
+        with mock.patch("services.better_copy.requests", mock.Mock(get=mock.Mock(side_effect=OSError("down")))):
+            self.assertEqual(0, better_copy.forget_dropped(self.db))
+        self.assertEqual("searching", better_copy.for_detail(self.db, 1)["state"])
+
+    def test_a_waiting_request_becomes_a_better_copy(self):
+        from services import approvals
+        self.stream_film()
+        self.db.add(MediaRequest(user_id=self.kid.id, kind="movie", tmdb_id=1, title="Heat",
+                                 payload=json.dumps({"tmdb_ids": [1]}), status="pending"))
+        self.db.commit()
+        result, req, _ = self.ask(self.kid, profile=4)
+        self.assertEqual(1, result["pending"])
+        row = self.db.query(MediaRequest).one()
+        self.assertEqual((True, 4), (json.loads(row.payload)["better_copy"],
+                                     json.loads(row.payload)["quality_profile_override"]))
+
+    def test_default_switches_an_admins_existing_entry_to_the_default_profile(self):
+        self.stream_film()
+        mdb.set_setting(self.db, "radarr_quality_profile_id", "6")
+        http = FakeRadarrHttp(movie={"id": 50, "tmdbId": 1, "tags": [], "hasFile": False,
+                                     "monitored": True, "qualityProfileId": 1})
+        self.ask(self.admin, profile=None, http=http, added=False)
+        self.assertEqual(6, http.movie["qualityProfileId"])
+
+    def test_a_family_pick_doesnt_change_someone_elses_entry_but_searches(self):
+        from services import approvals, better_copy
+        self.stream_film()
+        http = FakeRadarrHttp(movie={"id": 50, "tmdbId": 1, "tags": [], "hasFile": False,
+                                     "monitored": True, "qualityProfileId": 1})
+        with mock.patch("services.better_copy.requests", http):
+            better_copy.start(self.db, 1, self.kid, already_in_radarr=True, profile_id=4)
+        self.assertEqual(1, http.movie["qualityProfileId"])
+        self.assertIn(("POST", "command", {"name": "MoviesSearch", "movieIds": [50]}), http.calls)
+
+    def test_a_radarr_update_that_failed_is_tried_again(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin, http=mock.Mock(get=mock.Mock(side_effect=OSError("down"))))
+        http = FakeRadarrHttp(movie={"id": 50, "tmdbId": 1, "tags": [], "hasFile": False})
+        with mock.patch("services.better_copy.requests", http):
+            better_copy.run(self.db)
+        self.assertEqual([7], http.movie["tags"])
+        self.assertTrue(better_copy.state(self.db, 1)["radarr_ok"])
+
+
 class NothingFound(_Base):
     def test_the_asker_is_told_once_after_14_days(self):
         from services import better_copy
