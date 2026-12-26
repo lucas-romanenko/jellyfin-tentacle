@@ -22,6 +22,9 @@
 //     keeps playing, and Jump to live in the player bar goes back to the end.
 //     Leaving saves the position and doesn't mark it watched (see "A recording
 //     still recording" below).
+//   - Jellyfin's "Recordings" library (its drawer, home tile, Tentacle's bar)
+//     opens this page too, as in the TV app; "Folders" at the top opens the
+//     library's folders (see "The Recordings library" below).
 // Read-only: teams and rules are picked in Tentacle (Recordings page). Data:
 // TentacleDiscover/Recordings/* (the plugin passes the caller's own token on to
 // Tentacle) and Jellyfin's LiveTv/Recordings and LiveTv/Timers.
@@ -65,6 +68,7 @@
   // ── Activate ─────────────────────────────────────────────────────────
 
   function onRoute() {
+    readLibraries();
     var t = routeTab();
     if (!t) { deactivate(); return; }
     activate(t);
@@ -144,6 +148,7 @@
       '<div class="tr-top">' +
         '<a class="tr-back" href="#/livetv" title="Guide">' + ICON_BACK + '<span>Guide</span></a>' +
         '<div class="tr-title"></div>' +
+        '<span class="tr-libs"></span>' +
         '<div class="tr-toggle">' +
           '<a class="tr-seg" data-tab="3" href="#/livetv?tab=3">Recorded</a>' +
           '<a class="tr-seg" data-tab="4" href="#/livetv?tab=4">Scheduled</a>' +
@@ -158,7 +163,72 @@
     Array.prototype.forEach.call(R.container.querySelectorAll('.tr-seg'), function (s) {
       s.classList.toggle('active', s.getAttribute('data-tab') === String(R.tab));
     });
+    R.container.querySelector('.tr-libs').innerHTML = R.tab === 3 ? folderLinks() : '';
   }
+
+  // ── The Recordings library ───────────────────────────────────────────
+  // Jellyfin makes a library for its recordings, a plain folder list to it. Its
+  // links open this page instead (as the TV app does). Only a library without a
+  // type: a Movies library Jellyfin also records films into keeps its own page.
+
+  var LIB_MS = 300000;
+  var LIB = { user: null, at: 0, list: [] };
+
+  function readLibraries() {
+    var uid = api() && api().getCurrentUserId && api().getCurrentUserId();
+    if (!uid || (LIB.user === uid && Date.now() - LIB.at < LIB_MS)) return;
+    if (LIB.user !== uid) LIB.list = [];
+    LIB.user = uid;
+    LIB.at = Date.now();
+    // no Live TV, or not for this user: every library opens as before
+    apiGet('LiveTv/Recordings/Folders', { userId: uid }).then(function (r) {
+      if (LIB.user !== uid) return;
+      LIB.list = ((r && r.Items) || []).filter(function (i) { return !i.CollectionType; });
+      if (R.active) markTab();
+    }, function () { });
+  }
+
+  function plainId(id) { return String(id || '').replace(/-/g, '').toLowerCase(); }
+
+  function isLibrary(id) {
+    return !!id && LIB.user === (api() && api().getCurrentUserId()) && !(window.TentacleStandAside && window.TentacleStandAside()) &&
+      LIB.list.some(function (l) { return plainId(l.Id) === plainId(id); });
+  }
+
+  function folderLinks() {
+    return LIB.list.map(function (l) {
+      return '<a class="tr-folders" href="#/list?parentId=' + encodeURIComponent(l.Id) + '&amp;serverId=' + encodeURIComponent(l.ServerId || '') + '">' +
+        esc(LIB.list.length > 1 ? 'Folders: ' + l.Name : 'Folders') + '</a>';
+    }).join('');
+  }
+
+  // The library a click opens, or '': a link to its list, or a card's own "open".
+  function clickedLibrary(target) {
+    var el = target && target.closest && target.closest('[data-action], a[href]');
+    if (!el || el.classList.contains('tr-folders')) return '';
+    var action = el.getAttribute('data-action');
+    if (action && action !== 'link') return '';     // play, menu, Tentacle's bar
+    var m = (el.getAttribute('href') || '').match(/#\/list(?:\.html)?\?(.*)$/);
+    if (m) {
+      var q = new URLSearchParams(m[1]), only = true;
+      q.forEach(function (v, k) { if (k !== 'parentId' && k !== 'serverId') only = false; });
+      return only ? q.get('parentId') : '';
+    }
+    if (action !== 'link' || el.getAttribute('href')) return '';
+    var card = el.closest('[data-id]');
+    return card ? card.getAttribute('data-id') : '';
+  }
+
+  document.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (!isLibrary(clickedLibrary(e.target))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // the drawer closes on its own link's click, which this one no longer is
+    var drawer = e.target.closest('.mainDrawer');
+    location.hash = '#/livetv?tab=3';
+    if (drawer) { var back = document.querySelector('.tmla-mask'); if (back) back.click(); }
+  }, true);
 
   // ── Data ─────────────────────────────────────────────────────────────
 
@@ -775,6 +845,6 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', onRoute);
   else onRoute();
 
-  window.TentacleRecordings = { isActive: function () { return R.active; }, internals: { renderSchedule: renderSchedule, renderRecordings: renderRecordings, groupRecordings: groupRecordings, routeTab: routeTab, recordingChoices: recordingChoices,
+  window.TentacleRecordings = { isActive: function () { return R.active; }, isLibrary: isLibrary, internals: { clickedLibrary: clickedLibrary, readLibraries: readLibraries, folderLinks: folderLinks, renderSchedule: renderSchedule, renderRecordings: renderRecordings, groupRecordings: groupRecordings, routeTab: routeTab, recordingChoices: recordingChoices,
     growingSeekTarget: growingSeekTarget, growingResumeReady: growingResumeReady, growingStopTicks: growingStopTicks, growingReport: growingReport, growingExpectedMs: growingExpectedMs, growingCaughtUp: growingCaughtUp, GR: GR } };
 })();
