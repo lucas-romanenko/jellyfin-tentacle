@@ -198,6 +198,23 @@ def _home_of(rule: Rule, a) -> Optional[bool]:
     return None
 
 
+def _plays_at(rule: Rule, a, lg: dict, schedule: S.Schedule) -> Optional[dict]:
+    """The team whose arena this listing of the league is from, when the
+    rule's team plays there at that time; None otherwise."""
+    away = {g.opponent for g in schedule.games if g.home is False and abs(a.start - g.start) <= TEAM_WINDOW}
+    if not away:
+        return None
+    lst = _listing(a)
+    text = lst.text()
+    around = text + M.fold(a.category) + M.fold(a.channel_raw)
+    host = M.venue_team(text, lg)
+    if host is None or host["id"] not in away or M.league_context(around, lg) is None:
+        return None
+    if M.excluded(lst, lg) or M.other_league(around, lg) or M.any_of(text, rule.excludes):
+        return None
+    return host
+
+
 def _rank(o: Option):
     a = o.airing
     return (a.from_event, not M.is_live_title(a.title), a.start, a.number)
@@ -273,6 +290,22 @@ def plan_rule(rule: Rule, airings: list, now: datetime, schedule: Optional[S.Sch
                         a, f"same time as “{M.strip_prefix(g.title)}”, from the {name}' arena",
                         host["id"] == rule.team, opponents=list(opponents))
                     break
+
+    # An away game whose listing names only the arena ("Live: NHL Hockey",
+    # "From Lenovo Center in Raleigh.") when no other listing names the team:
+    # the team's schedule has it playing in that arena then.
+    if rule.kind == "team" and schedule is not None:
+        lg = LG.league(rule.league) or {}
+        for a in airings:
+            if (a.pool_key, a.start) in found or a.stop <= now or a.minutes < shortest:
+                continue
+            if rule.channels and a.pool_key not in rule.channels:
+                continue
+            host = _plays_at(rule, a, lg, schedule)
+            if host is not None:
+                found[(a.pool_key, a.start)] = Option(
+                    a, f"the schedule: at the {host.get('short') or host['name']} then", False,
+                    opponents=[host["id"]])
 
     options, reruns = [], []
     for o in sorted(found.values(), key=lambda o: (o.airing.start, o.airing.number)):
