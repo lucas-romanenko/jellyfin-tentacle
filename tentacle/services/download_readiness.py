@@ -53,6 +53,10 @@ def end(token: "int | None", ready: bool) -> None:
         entry = _in_flight.pop(token, None)
         if entry is not None and ready:
             _ready_at[(entry["media_type"], entry["tmdb_id"])] = time.monotonic()
+    if entry is not None and ready:
+        # "Add to my favourites too" (#956): set now, with "ready to watch"
+        from services import pending_favourites
+        pending_favourites.settle_soon()
     from services import live_updates
     if entry is not None and live_updates.active():
         # "Getting it ready" became "Ready to watch" (or went): open Activity screens.

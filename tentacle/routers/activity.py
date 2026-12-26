@@ -593,6 +593,47 @@ def _format_size(size_bytes) -> str:
         return ""
 
 
+def _timeleft_seconds(timeleft) -> float:
+    """Radarr/Sonarr's time left ('00:09:00', '1.02:30:00', '00:00:10.5') in seconds."""
+    if not timeleft or not isinstance(timeleft, str) or timeleft.startswith("-"):
+        return 0.0
+    try:
+        days = 0
+        head, _, rest = timeleft.partition(":")
+        if "." in head:
+            d, head = head.split(".", 1)
+            days = int(d)
+        m, s = rest.split(":")
+        return days * 86400 + int(head) * 3600 + int(m) * 60 + float(s)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _download_speed(sizeleft, timeleft) -> str:
+    """The download client's current rate (size left / time left), e.g. "7.1 MB/s" (#908).
+    No extra call: both come from the queue. "" when there's nothing to go on."""
+    seconds = _timeleft_seconds(timeleft)
+    try:
+        left = float(sizeleft or 0)
+    except (ValueError, TypeError):
+        return ""
+    # The last seconds are rounded to whole seconds by the client: 1.5 s read as
+    # 1 s shows half again the real rate, so the final moments show none.
+    if seconds < 5 or left <= 0:
+        return ""
+    bps = left / seconds
+    # Unit chosen from the rounded figure: 1023.7 KB/s is "1.0 MB/s", not "1024 KB/s".
+    if round(bps / 1048576, 1) >= 1024:
+        return f"{bps / 1073741824:.1f} GB/s"
+    if round(bps / 1048576, 1) >= 10:
+        return f"{bps / 1048576:.0f} MB/s"
+    if round(bps / 1024) >= 1024:
+        return f"{bps / 1048576:.1f} MB/s"
+    if round(bps) >= 1024:
+        return f"{bps / 1024:.0f} KB/s"
+    return f"{bps:.0f} B/s"
+
+
 def _get_poster(db: Session, tmdb_id: int, media_type: str) -> Optional[str]:
     """Look up poster path from local DB."""
     if not tmdb_id:
@@ -697,6 +738,9 @@ def _build_downloads(db: Session) -> list:
                             "progress": round(progress, 1),
                             "size_remaining": _format_size(item.get("sizeleft")),
                             "eta": _format_time(item.get("timeleft", "")),
+                            # Only while it's really running: queued items get a time left too (SABnzbd).
+                            "speed": _download_speed(item.get("sizeleft"), item.get("timeleft"))
+                            if cls["status"] == "downloading" else "",
                             "quality": item.get("quality", {}).get("quality", {}).get("name", ""),
                         })
 
@@ -735,6 +779,9 @@ def _build_downloads(db: Session) -> list:
                             "progress": round(progress, 1),
                             "size_remaining": _format_size(item.get("sizeleft")),
                             "eta": _format_time(item.get("timeleft", "")),
+                            # Only while it's really running: queued items get a time left too (SABnzbd).
+                            "speed": _download_speed(item.get("sizeleft"), item.get("timeleft"))
+                            if cls["status"] == "downloading" else "",
                             "quality": item.get("quality", {}).get("quality", {}).get("name", ""),
                             "episode": ep_label,
                         })
@@ -1004,6 +1051,7 @@ def _getting_ready(downloads: list) -> list:
             "progress": 100.0,
             "size_remaining": "",
             "eta": "",
+            "speed": "",
             "quality": "",
             "episode": e["episode"],
         })
@@ -1011,18 +1059,23 @@ def _getting_ready(downloads: list) -> list:
 
 
 def _get_recently_downloaded(db: Session) -> list:
-    """Return items downloaded in the last 24 hours, oldest first (expiring soonest)."""
+    """Return items downloaded in the last 24 hours, oldest first (expiring soonest).
+
+    By when the download arrived (downloaded_at), not by when the title entered
+    the library: a new episode of a show from last week, or a film that was a
+    stream first, is a download of today too."""
     from datetime import timedelta
+    from sqlalchemy import func, or_
     cutoff = datetime.utcnow() - timedelta(hours=24)
+
+    def downloads(model, app):
+        arrived = func.coalesce(model.downloaded_at, model.date_added)
+        return db.query(model).filter(or_(model.source == app, model.downloaded_at.isnot(None)),
+                                      arrived >= cutoff).order_by(arrived.asc()).all()
 
     result = []
 
-    movies = db.query(Movie).filter(
-        Movie.source == "radarr",
-        Movie.date_added >= cutoff,
-    ).order_by(Movie.date_added.asc()).all()
-
-    for m in movies:
+    for m in downloads(Movie, "radarr"):
         if not _ready_to_watch("movie", m):
             continue
         result.append({
@@ -1031,16 +1084,11 @@ def _get_recently_downloaded(db: Session) -> list:
             "year": m.year or "",
             "poster_path": m.poster_path,
             "media_type": "movie",
-            "hours_remaining": _hours_remaining(m.date_added),
+            "hours_remaining": _hours_remaining(m.downloaded_at or m.date_added),
             "jellyfin_item_id": m.jellyfin_item_id or "",
         })
 
-    series = db.query(Series).filter(
-        Series.source == "sonarr",
-        Series.date_added >= cutoff,
-    ).order_by(Series.date_added.asc()).all()
-
-    for s in series:
+    for s in downloads(Series, "sonarr"):
         if not _ready_to_watch("series", s):
             continue
         result.append({
@@ -1050,7 +1098,7 @@ def _get_recently_downloaded(db: Session) -> list:
             "poster_path": s.poster_path,
             "media_type": "series",
             "episode": s.last_downloaded_episode or "",
-            "hours_remaining": _hours_remaining(s.date_added),
+            "hours_remaining": _hours_remaining(s.downloaded_at or s.date_added),
             "jellyfin_item_id": s.jellyfin_item_id or "",
         })
 
