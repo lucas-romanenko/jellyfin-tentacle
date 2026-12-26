@@ -420,6 +420,9 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
     file_path = str(movie_file.get("path") or "").replace("\\", "/")
     arr_folder = file_path.rsplit("/", 1)[0] if "/" in file_path else movie_data.get("folderPath")
     logger.info(f"[Radarr webhook] {event_type} for '{title}' (tmdb:{tmdb_id})")
+    if event_type == "Download":
+        from routers.activity import download_arrived
+        download_arrived("radarr")
 
     if not tmdb_id:
         return {"status": "skipped", "reason": "no tmdbId"}
