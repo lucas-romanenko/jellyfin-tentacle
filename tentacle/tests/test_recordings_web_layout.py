@@ -130,5 +130,15 @@ class Names(unittest.TestCase):
         self.assertRegex(SRC, r"apiGet\('LiveTv/Recordings', \{[^}]*Fields: '[^']*Genres")
 
 
+class OnAPhone(unittest.TestCase):
+    """Two cards a row. A plain 1fr is never narrower than its content, and a card's title doesn't
+    wrap: one long title made its column hundreds of pixels wide, off the screen."""
+
+    def test_a_long_title_never_widens_its_column(self):
+        css = (INJECT / "tentacle-recordings.css").read_text(encoding="utf-8")
+        phone = css[css.index("@media (max-width: 700px)"):]
+        self.assertRegex(phone, r"\.tr-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);")
+
+
 if __name__ == "__main__":
     unittest.main()

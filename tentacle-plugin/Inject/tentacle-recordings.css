@@ -103,5 +103,5 @@ body.tr-growing-golive video.htmlvideoplayer { opacity: 0; }
     .tr-toggle { margin-left: 0; }
     .tr-row { flex-wrap: wrap; gap: 4px 10px; padding: 10px 12px; }
     .tr-time { width: 100%; font-size: 12px; }
-    .tr-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }  /* a plain 1fr grows with a long title */
 }
