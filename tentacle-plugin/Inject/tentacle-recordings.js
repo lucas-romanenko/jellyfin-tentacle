@@ -151,8 +151,12 @@
         apiGet('TentacleDiscover/Recordings/upcoming', { userId: uid }).catch(function () { return null; }),
         apiGet('TentacleDiscover/Recordings/rules', { userId: uid }).catch(function () { return null; }),
         apiGet('LiveTv/Timers', { IsActive: false }).catch(function () { return null; }),
-      ]).then(function (r) { return renderSchedule(r[0], r[1], r[2]); })
-      : apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,DateCreated,PremiereDate,CanDelete', EnableUserData: true, EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, Limit: 300 })
+      ]).then(function (r) {
+        // neither list came back: that is not "Nothing set to record"
+        if (!r[0] && !r[2]) return '<div class="tr-none">The schedule couldn’t be read from Jellyfin.</div>';
+        return renderSchedule(r[0], r[1], r[2]);
+      })
+      : apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete', EnableUserData: true, EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, Limit: 300 })
         .then(function (r) {
           R.items = {};
           ((r && r.Items) || []).forEach(function (i) { R.items[i.Id] = i; });
@@ -228,11 +232,19 @@
     return out;
   }
 
+  // When it aired. A finished recording has no StartDate, and Jellyfin's DateCreated
+  // is when the file was last written: the end, padding included, the next day for
+  // an evening game. Jellyfin puts the start in the file name, in its own time zone
+  // ("Title 2026_10_29_20_00_00.ts"); the TV app reads it there too.
+  function whenOf(i) {
+    var m = /(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)/.exec(String(i.Path || '').split(/[\\/]/).pop());
+    var t = m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : 0;
+    return t || Date.parse(i.StartDate || i.DateCreated || i.PremiereDate) || 0;    // no date: no time shown
+  }
+
   function renderRecordings(r) {
     var items = (r && r.Items) || [];
     if (!items.length) return '<div class="tr-none">No recordings yet. Record from the guide, or follow a team in Tentacle.</div>';
-    // finished recordings have no StartDate: DateCreated (asked for in Fields) is when it recorded; no date → no time
-    var whenOf = function (i) { return Date.parse(i.StartDate || i.DateCreated || i.PremiereDate) || 0; };
     items.sort(function (a, b) { return whenOf(b) - whenOf(a); });
     var now = items.filter(function (i) { return i.Status === 'InProgress'; });
     var done = items.filter(function (i) { return i.Status !== 'InProgress'; });
