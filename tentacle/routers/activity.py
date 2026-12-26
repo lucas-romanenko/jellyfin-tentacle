@@ -933,6 +933,13 @@ def invalidate_wanted_cache(app: Optional[str] = None) -> None:
     _unreleased_cache["gen"] = _unreleased_cache.get("gen", 0) + 1
 
 
+def download_arrived(app: str) -> None:
+    """Radarr or Sonarr imported a download: re-read what it still wants. The
+    queue only tells when the page was open while the download was in it; else
+    a title already in the library stayed "searching" until the lists ran out."""
+    invalidate_wanted_cache(app)
+
+
 def _note_queue(downloads: list) -> None:
     """Re-read the wanted lists when something has left the download queue."""
     global _last_queue_keys
