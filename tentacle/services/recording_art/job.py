@@ -1177,46 +1177,33 @@ def _clear_backdrop(row: RecordingArtwork, state: Optional[str] = None) -> None:
     row.backdrop_state = state
 
 
-def _sha(data: bytes) -> str:
-    return "sha:" + hashlib.sha1(data).hexdigest()
-
-
-def _settle(jf, iid: str, kind: str, sent: Optional[str], tag: Optional[str]) -> tuple:
-    """(tag, state) of a picture sent whose answer was lost (`sent`: "sha:"
-    and the hash of what was sent): Tentacle's only when the picture there
-    now is the very one it sent (it went into an item with none, so it is
-    the first); none there = it didn't land (set again); another = theirs.
-    (sent, "pending") while the picture can't be read."""
-    if not tag:
-        return None, None
-    try:
-        now = jf.image(iid, kind)
-    except Exception:
-        return sent, "pending"
-    return (tag, "set") if sent and _sha(now) == sent else (None, "theirs")
-
-
-def _settle_backdrop(jf, row: RecordingArtwork, tags: list) -> None:
-    tag, state = _settle(jf, row.item_id, "Backdrop", row.backdrop_tag, tags[0] if tags else None)
-    if state == "pending":
-        return
-    if state is None:
-        _clear_backdrop(row)     # it didn't land: set again
+def _settle_backdrop(row: RecordingArtwork, tags: list) -> None:
+    """A Backdrop sent into an item with none whose answer was lost (or
+    was a server error after saving): one there now is Tentacle's; none =
+    it didn't land (set again); more than one = can't tell, theirs."""
+    if len(tags) == 1:
+        row.backdrop_tag, row.backdrop_state = tags[0], "set"
+    elif not tags:
+        _clear_backdrop(row)
     else:
-        row.backdrop_tag, row.backdrop_state = tag, state
-        if state == "theirs":
-            row.backdrop_from = None
+        _clear_backdrop(row, "theirs")
 
 
-def _settle_logo(jf, row: RecordingArtwork, tag: Optional[str]) -> None:
-    tag, state = _settle(jf, row.item_id, "Logo", row.logo_tag, tag)
-    if state != "pending":
-        row.logo_tag, row.logo_state = tag, state
-        if state != "set":
-            row.logo_lang = None
+def _settle_logo(row: RecordingArtwork, tag: Optional[str]) -> None:
+    """The same for a Logo sent into an item with none."""
+    row.logo_tag, row.logo_state = (tag, "set") if tag else (None, None)
+    if not tag:
+        row.logo_lang = None
 
 
-def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
+def _refused(e: Exception) -> bool:
+    """Jellyfin refused the upload (4xx): nothing was saved. A 5xx can come
+    after the file was written: settled next pass, as a lost answer."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return status is not None and 400 <= status < 500
+
+
+def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Optional[Session] = None) -> int:
     """The Backdrop of one item whose pictures are Tentacle's. Returns writes.
     Jellyfin appends a Backdrop uploaded without an index, so one is only
     ever uploaded into an item with none (a replace removes Tentacle's own
@@ -1224,6 +1211,9 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
     if row.backdrop_state in ("left", "theirs"):
         return 0
     want = wants_backdrop(row, rows)
+    if want and row.source == "frame" and db is not None:
+        ctx = context(db, item)
+        want = not no_frame(subject_of(ctx), ctx)    # an older frame of a game: could show the score (#1148)
     if not row.backdrop_tag and not want and row.backdrop_state != "pending":
         return 0
     if row.backdrop_tag and want and row.backdrop_from == row.thumb_tag and row.backdrop_tag in _backdrops(item):
@@ -1234,7 +1224,7 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
         return 0
     tags = _backdrops(fresh)
     if row.backdrop_state == "pending":
-        _settle_backdrop(jf, row, tags)
+        _settle_backdrop(row, tags)
         return 0     # the next pass goes on from what it is now
     if row.backdrop_tag:
         if row.backdrop_tag not in tags:
@@ -1261,12 +1251,12 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict) -> int:
         data = jf.image(iid, "Thumb")
         writes = 1
     # should the answer be lost, the next pass looks at what is there
-    # (`_settle`); Jellyfin answering with an error saved nothing
-    row.backdrop_state, row.backdrop_from, row.backdrop_tag = "pending", row.thumb_tag, _sha(data)
+    row.backdrop_state, row.backdrop_from = "pending", row.thumb_tag
     try:
         jf.upload(iid, "Backdrop", data)
-    except requests.HTTPError:
-        _clear_backdrop(row)
+    except requests.HTTPError as e:
+        if _refused(e):
+            _clear_backdrop(row)
         raise
     after = _backdrops(_item(jf, iid))
     if not after:
@@ -1327,7 +1317,7 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if row.logo_state == "pending":
         fresh = _item(jf, iid)
         if fresh is not None:
-            _settle_logo(jf, row, _logo(fresh))
+            _settle_logo(row, _logo(fresh))
         return 0
     if row.logo_state == "none":
         if not want or not _other_language(row.logo_lang, lang):
@@ -1354,7 +1344,7 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         if _logo(_item(jf, iid)):     # the listing can keep a removed one's tag a while
             row.logo_state = "theirs"
         return 0
-    if tmdb is None or pass_state.get("tmdb_down"):
+    if tmdb is None or not getattr(tmdb, "enabled", True) or pass_state.get("tmdb_down"):
         return 0
     subject = subject_of(context(db, item))
     errors: list = []
@@ -1366,7 +1356,14 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         row.logo_state, row.logo_lang = "none", lang    # no match any more, or no logo: asked again in another language
         return 1
     if lang and found.get("art_lang") and found["art_lang"] != lang:
-        return 1    # TMDB's answer from before the language changed (its details not read): the next pass
+        # TMDB's answer from before the language changed (its details not
+        # read now): the next pass, and given up in this language after 3
+        pass_state["tmdb_down"] = True
+        _logo_misses[iid] = _logo_misses.get(iid, 0) + 1
+        if _logo_misses[iid] >= 3:
+            row.logo_state, row.logo_lang = "none", lang
+            _logo_misses.pop(iid, None)
+        return 1
     data = _tmdb_image(subject, found["logo_path"], LOGO_SIZE)
     if data is None:
         pass_state["tmdb_down"] = True
@@ -1386,11 +1383,12 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if _logo(fresh):
         row.logo_state = "theirs"
         return 1
-    row.logo_state, row.logo_lang, row.logo_tag = "pending", lang, _sha(png)    # as the Backdrop
+    row.logo_state, row.logo_lang = "pending", lang    # as the Backdrop
     try:
         jf.upload(iid, "Logo", png, content_type="image/png")
-    except requests.HTTPError:
-        row.logo_state = row.logo_lang = row.logo_tag = None
+    except requests.HTTPError as e:
+        if _refused(e):
+            row.logo_state = row.logo_lang = None
         raise
     after = _item(jf, iid)
     if after is None or not _logo(after):
@@ -1417,7 +1415,7 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
             break
         had = (row.backdrop_tag, row.logo_tag)
         try:
-            n += _sync_backdrop(jf, item, row, rows)
+            n += _sync_backdrop(jf, item, row, rows, db)
         except Exception as e:
             n += 1     # counts against the budget; a second error ends this pass's part
             errors += 1
@@ -1449,11 +1447,9 @@ def remove_all(db: Session, jf) -> int:
                 or "pending" in (r.backdrop_state, r.logo_state)]:
         item = _item(jf, row.item_id)
         if item is not None and row.backdrop_state == "pending":
-            _settle_backdrop(jf, row, _backdrops(item))     # sent, its answer lost: ours if it is what was sent
+            _settle_backdrop(row, _backdrops(item))     # sent, its answer lost
         if item is not None and row.logo_state == "pending":
-            _settle_logo(jf, row, _logo(item))
-        if "pending" in (row.backdrop_state, row.logo_state):
-            continue     # can't be told yet: the next pass
+            _settle_logo(row, _logo(item))
         if item is not None and row.backdrop_tag:
             if row.backdrop_tag in _backdrops(item):
                 jf.remove(row.item_id, "Backdrop", _backdrops(item).index(row.backdrop_tag))

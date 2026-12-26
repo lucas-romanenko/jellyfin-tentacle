@@ -2267,9 +2267,9 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   never a title card; a folder unless its newest is a title card) and, for
   `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo. Own
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
-  (set/left/theirs; `pending` = sent but the answer was lost: the tag column
-  holds `sha:` + the hash of what was sent, and the next pass (or Off) claims
-  the picture there only when its bytes are that, else `theirs`; logo `none` = TMDB has none, `logo_lang` = the
+  (set/left/theirs; `pending` = sent into an item with none but the answer
+  was lost or a 5xx: the next pass (or Off) takes one there as Tentacle's,
+  none = set again, two or more = `theirs`; a 4xx saved nothing; logo `none` = TMDB has none, `logo_lang` = the
   artwork language it was picked in, picked again when that changes, never
   while the language is only the fallback, `_art_language`). A failed TMDB
   logo download is tried again (one that isn't a picture or is gone: 3
@@ -2280,7 +2280,8 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   index **appends** (ImageSaver: index = count): Tentacle only uploads when
   the item has no backdrop (a replace deletes its own by index first, and
   only when it is the one backdrop). Follows the Thumb (`backdrop_from`):
-  a redraw replaces it, a title card instead of a game's frame removes it.
+  a redraw replaces it, a title card instead of a game's frame removes it,
+  and a game's older frame (`no_frame`) never becomes one.
   Off removes them like the two pictures.
 
 ## After a recording (`services/recording_check.py`, #869)

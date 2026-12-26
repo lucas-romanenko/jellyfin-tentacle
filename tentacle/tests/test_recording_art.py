@@ -2119,7 +2119,9 @@ class BackdropAndLogo(Base):
 
         def upload(iid, kind, data, content_type="image/jpeg"):
             if kind == "Backdrop":
-                raise J.requests.HTTPError("500")
+                e = J.requests.HTTPError("400")
+                e.response = mock.Mock(status_code=400)    # refused: nothing saved
+                raise e
             return real(iid, kind, data, content_type)
         with mock.patch.object(self.jf, "upload", side_effect=upload):
             self.run_pass()
@@ -2234,7 +2236,7 @@ class BackdropAndLogo(Base):
         self.assertIsNone(self.row("r1"))      # all of Tentacle's gone, nothing kept as a person's
         self.assertNotIn(("r1", "Logo"), self.jf.images)
 
-    def test_a_lost_upload_that_never_landed_never_claims_a_persons_picture(self):
+    def test_a_lost_upload_that_never_landed_is_sent_again(self):
         self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
 
         def upload(iid, kind, data, content_type="image/jpeg"):
@@ -2244,13 +2246,26 @@ class BackdropAndLogo(Base):
         with mock.patch.object(self.jf, "upload", side_effect=upload):
             self.run_pass()
         self.assertEqual("pending", self.row("r1").backdrop_state)
-        self.jf.put("r1", "Backdrop", "person", _jpeg((10, 200, 10)))
+        self.run_pass()      # none there: it didn't land
+        self.run_pass()      # sent again
+        self.assertEqual("set", self.row("r1").backdrop_state)
+        self.assertEqual("tentacle", self.backdrop("r1")[2])
+
+    def test_a_server_error_after_saving_is_still_ours(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        real = self.jf.upload
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            real(iid, kind, data, content_type)
+            if kind == "Backdrop":
+                e = J.requests.HTTPError("500")
+                e.response = mock.Mock(status_code=500)
+                raise e
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
         self.run_pass()
-        self.assertEqual("theirs", self.row("r1").backdrop_state)
-        from models.database import set_setting
-        set_setting(self.db, J.SETTING, "false")
-        self.run_pass()
-        self.assertEqual("person", self.backdrop("r1")[2])
+        self.assertEqual("set", self.row("r1").backdrop_state)
+        self.assertEqual(self.backdrop("r1")[0], self.row("r1").backdrop_tag)
 
     def test_jellyfin_refusing_every_upload_stops_after_two_errors(self):
         for i in range(6):
@@ -2279,3 +2294,30 @@ class BackdropAndLogo(Base):
             del self.jf.listing_tags["r1"]
             self.tmdb_pass()
         self.assertEqual(("set", "fr"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+
+    def test_an_older_frame_of_a_game_never_becomes_the_background(self):
+        from models.database import EPGProgram
+        start = NOW - timedelta(hours=3)
+        self.jf.add("r1", "Ferencváros - Újpest", start, minutes=120)
+        self.run_pass(grabber=lambda chunk: self.GOOD)       # a frame, before the guide said game
+        self.jf.remove("r1", "Backdrop")
+        row = self.row("r1")
+        row.backdrop_tag = row.backdrop_state = row.backdrop_from = None     # as before #905
+        self.db.add(EPGProgram(channel_id="m4.x", title="Ferencváros - Újpest", start=start,
+                               stop=start + timedelta(hours=2), category="Sports"))
+        self.db.commit()
+        self.jf.extra_writes.clear()
+        with mock.patch.object(J, "upgrade_games", return_value=0):     # not reached this pass
+            self.run_pass()
+        self.assertEqual("frame", self.row("r1").source)
+        self.assertEqual([], self.jf.extra_writes)
+
+    def test_tmdb_without_a_key_marks_nothing(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.tmdb_pass(dict(self.FOUND, logo_path=None))
+        self.row("r1").logo_state = None
+        self.db.commit()
+        off = self.tmdb(None)
+        off.enabled = False
+        self.run_pass(tmdb=off)
+        self.assertIsNone(self.row("r1").logo_state)
