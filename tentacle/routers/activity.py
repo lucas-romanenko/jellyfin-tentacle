@@ -593,6 +593,44 @@ def _format_size(size_bytes) -> str:
         return ""
 
 
+def _timeleft_seconds(timeleft) -> float:
+    """Radarr/Sonarr's time left ('00:09:00', '1.02:30:00', '00:00:10.5') in seconds."""
+    if not timeleft or not isinstance(timeleft, str):
+        return 0.0
+    try:
+        days = 0
+        head, _, rest = timeleft.partition(":")
+        if "." in head:
+            d, head = head.split(".", 1)
+            days = int(d)
+        m, s = rest.split(":")
+        return days * 86400 + int(head) * 3600 + int(m) * 60 + float(s)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _download_speed(sizeleft, timeleft) -> str:
+    """The download client's current rate (size left / time left), e.g. "7.1 MB/s" (#908).
+    No extra call: both come from the queue. "" when there's nothing to go on."""
+    seconds = _timeleft_seconds(timeleft)
+    try:
+        left = float(sizeleft or 0)
+    except (ValueError, TypeError):
+        return ""
+    if seconds <= 0 or left <= 0:
+        return ""
+    bps = left / seconds
+    if bps >= 1073741824:
+        return f"{bps / 1073741824:.1f} GB/s"
+    if bps >= 10 * 1048576:
+        return f"{bps / 1048576:.0f} MB/s"
+    if bps >= 1048576:
+        return f"{bps / 1048576:.1f} MB/s"
+    if bps >= 1024:
+        return f"{bps / 1024:.0f} KB/s"
+    return f"{bps:.0f} B/s"
+
+
 def _get_poster(db: Session, tmdb_id: int, media_type: str) -> Optional[str]:
     """Look up poster path from local DB."""
     if not tmdb_id:
@@ -697,6 +735,9 @@ def _build_downloads(db: Session) -> list:
                             "progress": round(progress, 1),
                             "size_remaining": _format_size(item.get("sizeleft")),
                             "eta": _format_time(item.get("timeleft", "")),
+                            # Only while it's really running: queued items get a time left too (SABnzbd).
+                            "speed": _download_speed(item.get("sizeleft"), item.get("timeleft"))
+                            if cls["status"] == "downloading" else "",
                             "quality": item.get("quality", {}).get("quality", {}).get("name", ""),
                         })
 
@@ -735,6 +776,9 @@ def _build_downloads(db: Session) -> list:
                             "progress": round(progress, 1),
                             "size_remaining": _format_size(item.get("sizeleft")),
                             "eta": _format_time(item.get("timeleft", "")),
+                            # Only while it's really running: queued items get a time left too (SABnzbd).
+                            "speed": _download_speed(item.get("sizeleft"), item.get("timeleft"))
+                            if cls["status"] == "downloading" else "",
                             "quality": item.get("quality", {}).get("quality", {}).get("name", ""),
                             "episode": ep_label,
                         })
@@ -1004,6 +1048,7 @@ def _getting_ready(downloads: list) -> list:
             "progress": 100.0,
             "size_remaining": "",
             "eta": "",
+            "speed": "",
             "quality": "",
             "episode": e["episode"],
         })
