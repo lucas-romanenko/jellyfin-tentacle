@@ -495,6 +495,23 @@ read that row.
   `_keeps_its_film()`): a new row would be a new Jellyfin series, every
   user's watched state gone. A wrong row is fixed by hand; a listing whose
   episodes aren't the row's (a reused series id) still moves (#796).
+- **Other-language versions** (#957, `services/dub_versions.py`), after
+  the films, Xtream only, never failing the run: the household's versions
+  are every person's "Films in" language minus the languages of the
+  provider's chosen movie categories, plus MULTI. Categories whose name
+  says one of them (`category_language()`: "FR - ", "|DE|", "[IT]",
+  "FRENCH", "(MULTI)"; subtitled ones like VOSTFR/SUBS never) are read
+  (paced like the rest); a copy whose provider TMDB id is one of this
+  provider's films (not by title) becomes `<stem> - French.strm` /
+  `<stem> - Multi-language.strm` beside the film's `.strm` (the lowest
+  stream number, or the one already written while listed; never the
+  film's own stream). Jellyfin shows one title with a version picker, bare
+  name first. Removed: languages nobody wants (no provider call), copies a
+  complete read no longer lists (one category unread removes nothing),
+  films without their own `.strm` (opted out, missing), and with the film
+  (`delete_movie_files`, dead-stream remove, Fix it). Only names it would
+  write are touched. Series get none: Jellyfin 10.11 lists an episode's
+  versions as separate episodes.
 - `.strm` files are written with `_write_strm()`: a hidden temp file in the
   same folder, then a rename, so a write cut short leaves the old file
   whole. An existing `.strm` that is empty or blank is rewritten like a

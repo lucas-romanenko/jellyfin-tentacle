@@ -932,6 +932,16 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   (`adopt_from_jellyfin`, #1004); topic "watch" reaches the
   plugin and open pages. Family page Subtitles & skipping (`static/js/watching.js`);
   Server → People "Subtitles & skipping to start with".
+- **Films in** (`audio_language`, #957): per person, on the same page (and a
+  household starting point under Server → People): `original` (the usual
+  version, default) or a language code. Written to Jellyfin's
+  AudioLanguagePreference (downloads start in that track; back to `original`
+  clears one that isn't their subtitle language). `audio_version` (e.g.
+  "French") tells the plugin which version to put first
+  (VersionOrderFilter). The household's wanted languages drive
+  `services/dub_versions.py` (pipelines.md "VOD sync runs"); a change that
+  alters that set starts the versions pass at once (`refresh_soon`, under
+  `_vod_sync_lock`).
 - **Offline**: `/api/offline/items/{id}/subtitles` gives the Offline page the
   person's languages as WebVTT; it keeps them with the saved title and its
   player adds them as tracks.
