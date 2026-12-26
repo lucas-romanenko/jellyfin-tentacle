@@ -1546,6 +1546,23 @@ User docs: `docs/features/live-tv.md`.
   saves the picture.
   Recordings keep the refusal (empty 503). Lines fit the 1280-wide picture
   at 48 / 56 characters.
+- Recording protection (`livetv_protect_recordings`, off by default; the
+  comment above `_protect_recordings` has the measurements) holds an account
+  only for a recording that needs it (#948, `_StreamSlots.holds`,
+  `_holds_account`): one over HLS, or on a channel whose recent raw-TS
+  re-dials are not known to join. `_ReplaySplicer` calls `note_redial` on
+  every join and every "re-dial not joined"; `_redials_join` is true with at
+  least 10 of the channel's last 20 seen and 90 % of them joined (in memory,
+  so a restart starts every channel unknown = held; an HLS stream
+  `forget_redials` its channel). A recording on a joining channel stops
+  nobody and refuses nobody; if its channel drops under 90 % while it runs,
+  `note_redial` enforces at once (viewers and films on its account stopped).
+  Unattended pulls (downloads, background reads: `_protected_from`) and
+  background provider work (`provider_activity`) still wait for and give
+  way to any recording (`recording_active`), as do the stream checker and
+  the Recordings page. A lease carries its `channel_id` from `_grant` on,
+  so it is never counted as holding before it is known. `tests/hermetic.py`
+  clears `_redial_record` after every test.
 - Stream format: Xtream channels (and M3U channels whose link is an Xtream panel's) open as continuous MPEG-TS (`.ts`) by
   default, HLS only when the account's `allowed_output_formats` lacks ts or
   the channel's ts open is refused outright (then remembered per channel

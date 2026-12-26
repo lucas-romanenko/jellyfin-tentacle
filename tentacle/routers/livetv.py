@@ -494,6 +494,7 @@ class _ReplaySplicer:
         if self._join is not None and len(hold) >= self._join:
             out = bytes(hold[self._join:])
             self.health["replays_joined"] += 1
+            note_redial(self.channel_id, True)
             self.health["replay_bytes_skipped"] += self._join
             self.health["_covered_seconds"] = (self.health.get("_covered_seconds", 0.0)
                                                + self._outage + self._carried)
@@ -524,6 +525,7 @@ class _ReplaySplicer:
         # Its torn last packet never goes out either: only whole packets do.
         skipped, self._hold = self._checked * 188, None
         self.health["replays_joined"] += 1
+        note_redial(self.channel_id, True)
         self.health["replay_bytes_skipped"] += skipped
         # Its wait is covered only if a later re-dial joins.
         self._carried += self._outage
@@ -579,6 +581,7 @@ class _ReplaySplicer:
                      "done": set(), "seen": {}}
         self._last_frame.clear()
         self.health["replays_joined"] += 1
+        note_redial(self.channel_id, True)
         out = self._mapped(held)
         self.health["_covered_seconds"] = (self.health.get("_covered_seconds", 0.0)
                                            + self._outage + self._carried)
@@ -700,6 +703,7 @@ class _ReplaySplicer:
         out, self._hold = bytes(self._hold), None
         self._carried = 0.0             # the waits before it were not covered
         self._breaks.append(self.sent_total)
+        note_redial(self.channel_id, False)
         logger.info(f"[LiveTV] Raw stream for channel {self.channel_id}: re-dial not joined ({why}); "
                     f"sent as it came")
         return out
@@ -1035,28 +1039,87 @@ _HANDOVER_WAIT_SECONDS = 20.0
 #
 # Some accounts carry ONE heavy connection well and punish a second one on
 # the stream that is already open, whatever max_connections says. Measured
-# on one household's Xtream account (2026-09-23/24): one continuous-TS
-# channel alone dropped once in 30 min; two TS recordings at once were
-# closed by the provider every ~8 s, in turn, for 1 h 45 min; a TV episode
-# played next to a TS recording closed the recording every ~20 s for as
-# long as it played; and every new connection (a film, a card preview, the
-# nightly sync) put a running HLS recording into a 509 storm of 30 s to
-# 3 min. A connection limit cannot express that -- "2" still lets a film
-# open next to a recording. With protection on, while a recording is being
-# pulled -- on that recording's account only (#923: the same server host and
-# username, else the same provider row; another account is left alone):
+# on one household's Xtream account (2026-09-23/24, before #368): two TS
+# recordings at once were closed by the provider every ~8 s, in turn; a TV
+# episode played next to a TS recording closed the recording every ~20 s;
+# and every new connection (a film, a card preview, the nightly sync) put a
+# running HLS recording into a 509 storm of 30 s to 3 min.
+#
+# Since the raw-TS replay join (#368) such a cut mostly costs nothing: the
+# re-dial takes ~2-3 s and the provider's replay of the last ~10-25 s is
+# joined exactly where the stream stopped. Measured on the same kind of
+# account (#948, six weeks): beside a recording everything is cut about
+# every 20 s, and on most channels every cut is joined -- but how well a
+# channel's re-dials join is the channel's own (of 19 busy channels, ten
+# joined 97-100 %, six only 24-69 %), and an HLS recording has no replay
+# join at all. So protection holds an account only for a recording that
+# NEEDS it (_StreamSlots.holds): one on HLS, or on a channel whose recent
+# re-dials are not known to join (_redials_join: fewer than
+# _JOIN_MIN_SAMPLES of its last _JOIN_WINDOW re-dials seen, or under
+# _JOIN_SHARE of them joined). A recording on a channel that joins is left
+# to share the account: blocking viewers there would cost viewing for
+# nothing. It errs towards the recording: no record (a fresh start, a
+# channel never re-dialled) holds the account as before.
+#
+# For a recording that holds its account -- that account only (#923: the
+# same server host and username, else the same provider row; another
+# account is left alone):
 #   * a NEW upstream for a viewer ("live") or a film ("vod") is refused
 #     with 503 -- except a viewer of a channel that is already being pulled,
 #     who attaches to that pull (_SharedUpstream) and costs the provider
 #     nothing;
-#   * a recording always opens, and when it does, every running viewer or
-#     film upstream is stopped first (cleanly: the viewer's stream ends, the
-#     film's connection closes) -- on that account a film left running cuts
-#     the recording every ~20 s until it ends;
-#   * Tentacle's own background provider work waits (services.provider_activity).
-# It errs towards the recording: when Jellyfin cannot say right now what is
-# being recorded, a live open is let through rather than refused (it may
-# BE the next recording) and only films are stopped for a recording.
+#   * when it opens, or when its channel's re-dials stop joining while it
+#     runs, every running viewer or film upstream is stopped first (cleanly:
+#     the viewer's stream ends, the film's connection closes);
+#   * Tentacle's own provider work nobody is watching waits for (and gives
+#     way to) any running recording, joining or not: syncs and guide
+#     downloads (services.provider_activity), offline downloads and
+#     background reads (_UNATTENDED_KINDS, _protected_from). Holding those
+#     back costs no viewing.
+# When Jellyfin cannot say right now what is being recorded, a live open is
+# let through rather than refused (it may BE the next recording) and only
+# films are stopped for a recording.
+_JOIN_WINDOW = 20
+_JOIN_MIN_SAMPLES = 10
+_JOIN_SHARE = 0.9
+# channel id -> its last _JOIN_WINDOW re-dial outcomes on raw TS (True:
+# joined where it stopped), in memory: a restart starts every channel unknown.
+_redial_record: "dict[int, deque]" = {}
+
+
+def note_redial(channel_id, joined: bool) -> None:
+    """A raw-TS re-dial on this channel was joined, or not (#948). When a
+    channel stops joining while a recording on it runs, protection takes
+    the account back for that recording at once."""
+    if channel_id is None:
+        return
+    rec = _redial_record.get(channel_id)
+    if rec is None:
+        rec = _redial_record[channel_id] = deque(maxlen=_JOIN_WINDOW)
+    was = _redials_join(channel_id)
+    rec.append(bool(joined))
+    if was and not joined and not _redials_join(channel_id):
+        logger.warning(f"[LiveTV] Channel {channel_id}: only {sum(rec)} of its last {len(rec)} re-dials "
+                       f"joined; recording protection holds the account for a recording on it")
+        _stream_slots._enforce_soon()
+
+
+def forget_redials(channel_id) -> None:
+    """The channel streams over HLS now: no replay join, so nothing is known.
+    A recording on it that shared its account (its TS re-dials joined, then
+    this open fell back to HLS) holds it from now on."""
+    was = _redials_join(channel_id)
+    _redial_record.pop(channel_id, None)
+    if was:
+        _stream_slots._enforce_soon()
+
+
+def _redials_join(channel_id) -> bool:
+    """This channel's recent re-dials are known to join where they stopped."""
+    rec = _redial_record.get(channel_id) if channel_id is not None else None
+    return bool(rec) and len(rec) >= _JOIN_MIN_SAMPLES and sum(rec) >= _JOIN_SHARE * len(rec)
+
+
 def _protect_recordings(db) -> bool:
     return (get_setting(db, "livetv_protect_recordings", "") or "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -1092,6 +1155,12 @@ def _one_account(pid_a, account_a, pid_b, account_b) -> bool:
     if pid_a is not None and pid_a == pid_b:
         return True
     return account_a is not None and account_a == account_b
+
+
+def _holds_account(lease) -> bool:
+    """A running recording recording protection holds its account for
+    (#948): not one on a channel whose recent re-dials join."""
+    return lease.kind == "recording" and not lease.preempted and not _redials_join(lease.channel_id)
 
 
 class _Lease:
@@ -1179,6 +1248,24 @@ class _StreamSlots:
                    and (everywhere or _one_account(l.provider_id, l.account, provider_id, account))
                    for l in list(self.leases.values()))
 
+    def holds(self, provider_id: "int | None" = None, account: "tuple | None" = None) -> bool:
+        """A recording that needs protection runs on this account (on any
+        account when none is given): one on HLS or on a channel whose
+        re-dials are not known to join (#948). What protection refuses and
+        stops for; recording_active is any recording at all."""
+        everywhere = provider_id is None and account is None
+        return any(_holds_account(l)
+                   and (everywhere or _one_account(l.provider_id, l.account, provider_id, account))
+                   for l in list(self.leases.values()))
+
+    def _protected_from(self, kind: str, provider_id, account) -> bool:
+        """Protection refuses this pull now: a viewer or film when a recording
+        that holds the account runs there, an unattended pull (download,
+        background read: nobody waits on it) when any recording does (#948)."""
+        if kind in _UNATTENDED_KINDS:
+            return self.recording_active(provider_id, account)
+        return self.holds(provider_id, account)
+
     def set_protect(self, on: bool) -> None:
         """Apply the current setting. Turned on while a recording runs, it
         clears the way for it at once, not at the next open."""
@@ -1202,7 +1289,8 @@ class _StreamSlots:
         raise RecordingProtected(kind, owner)
 
     def _protect_victims(self, films_only: bool, live_before: "float | None" = None,
-                         accounts: "list[tuple] | None" = None) -> "list[_Lease]":
+                         accounts: "list[tuple] | None" = None,
+                         unattended_only: bool = False) -> "list[_Lease]":
         """Take the running viewer and film pulls on a recording's account off
         the books (recording protection). `accounts`: the (provider_id,
         account) pairs recording -- by default every running recording's
@@ -1210,14 +1298,23 @@ class _StreamSlots:
         it is not certain which live pulls are recordings: a film never is.
         `live_before`: only live pulls that were already running then -- a
         lookup answer issued at that time cannot know about a pull (maybe a
-        recording) that opened after it."""
+        recording) that opened after it.
+        #948: by default viewers and films give way only to a recording that
+        holds its account (_holds_account), unattended pulls (downloads,
+        background reads) to any recording. `unattended_only`: stop only
+        those (a recording on a channel whose re-dials join)."""
         if accounts is None:
-            accounts = [(l.provider_id, l.account) for l in self.leases.values()
-                        if l.kind == "recording" and not l.preempted]
+            held = [(l.provider_id, l.account) for l in self.leases.values() if _holds_account(l)]
+            recs = [(l.provider_id, l.account) for l in self.leases.values()
+                    if l.kind == "recording" and not l.preempted]
+        else:
+            held = recs = accounts
         victims = [l for l in self.leases.values()
                    if l.kind != "recording" and not l.preempted
+                   and (not unattended_only or l.kind in _UNATTENDED_KINDS)
                    and (l.kind in _FILM_KINDS or (not films_only and (live_before is None or l.started < live_before)))
-                   and any(_one_account(l.provider_id, l.account, pid, acct) for pid, acct in accounts)]
+                   and any(_one_account(l.provider_id, l.account, pid, acct)
+                           for pid, acct in (recs if l.kind in _UNATTENDED_KINDS else held))]
         for victim in victims:
             victim.preempted = True
             self.leases.pop(victim.id, None)
@@ -1227,7 +1324,9 @@ class _StreamSlots:
 
     async def _clear_and_grant(self, kind: str, owner: "str | None", stream_key: "str | None",
                                films_only: bool, limit: int = 0, provider_id: "int | None" = None,
-                               provider_limit: int = 0, account: "tuple | None" = None) -> "_Lease | None":
+                               provider_limit: int = 0, account: "tuple | None" = None,
+                               unattended_only: bool = False,
+                               channel_id: "int | None" = None) -> "_Lease | None":
         """A recording under protection: stop every viewer and film pull and
         take a slot in the same step, before anything is awaited -- so a
         waiter woken while the victims stop finds a recording running (and
@@ -1236,14 +1335,14 @@ class _StreamSlots:
         freed may be another provider's (#704), and its own may be held by a
         recording. The ordinary path decides then."""
         victims = self._protect_victims(films_only, _recording_cache.get("answer_issued_at"),
-                                        accounts=[(provider_id, account)])
+                                        accounts=[(provider_id, account)], unattended_only=unattended_only)
         if not victims:
             return None
         if not self._fits(limit, provider_id, provider_limit):
             await self._stop_victims(victims, owner)
             self._wake()
             return None
-        lease = self._grant(kind, owner, stream_key, provider_id, account)
+        lease = self._grant(kind, owner, stream_key, provider_id, account, channel_id)
         try:
             await self._stop_victims(victims, owner)
         except asyncio.CancelledError:
@@ -1298,10 +1397,12 @@ class _StreamSlots:
         task.add_done_callback(self._enforcing.discard)
 
     def _grant(self, kind: str, owner: "str | None", stream_key: "str | None" = None,
-               provider_id: "int | None" = None, account: "tuple | None" = None) -> _Lease:
+               provider_id: "int | None" = None, account: "tuple | None" = None,
+               channel_id: "int | None" = None) -> _Lease:
         lease = _Lease(self._next_id, kind, owner, stream_key)
         lease.provider_id = provider_id
         lease.account = account
+        lease.channel_id = channel_id   # before anything is awaited: _holds_account reads it (#948)
         self._next_id += 1
         self.leases[lease.id] = lease
         if owner:
@@ -1370,7 +1471,8 @@ class _StreamSlots:
             out.append(max(movable, key=lambda l: (l.priority, l.started)))
 
     async def _grant_clear(self, kind: str, owner: "str | None", stream_key: "str | None",
-                           provider_id, cap: "int | None", account: "tuple | None" = None) -> _Lease:
+                           provider_id, cap: "int | None", account: "tuple | None" = None,
+                           channel_id: "int | None" = None) -> _Lease:
         """Grant a slot after stopping the unattended pulls in its way (#996),
         in one step before anything is awaited (as _clear_and_grant), then
         close their connections before the caller opens its own."""
@@ -1379,7 +1481,7 @@ class _StreamSlots:
         for v in victims:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id, account)
+        lease = self._grant(kind, owner, stream_key, provider_id, account, channel_id)
         lease.cap = cap
         if not victims:
             return lease
@@ -1503,7 +1605,8 @@ class _StreamSlots:
 
     async def _take_from(self, victim: _Lease, kind: str, owner: "str | None",
                          stream_key: "str | None", provider_id: "int | None" = None,
-                         cap: "int | None" = None, account: "tuple | None" = None) -> _Lease:
+                         cap: "int | None" = None, account: "tuple | None" = None,
+                         channel_id: "int | None" = None) -> _Lease:
         """Move the victim's slot to the newcomer in one step -- the slot is
         never free in between, so nobody woken meanwhile can take it and put
         the count over the limit -- then stop the victim (and any unattended
@@ -1515,7 +1618,7 @@ class _StreamSlots:
         for v in extra:
             v.preempted = True
             self.leases.pop(v.id, None)
-        lease = self._grant(kind, owner, stream_key, provider_id, account)
+        lease = self._grant(kind, owner, stream_key, provider_id, account, channel_id)
         lease.cap = cap
         self.preempted_since_start += 1 + len(extra)
         if victim.kind == "recording" and victim.phase == "post":
@@ -1567,7 +1670,8 @@ class _StreamSlots:
                             provider_limit: int = 0, phase: str = "programme",
                             fresh_since: "float | None" = None,
                             account_max: "int | None" = None,
-                            account: "tuple | None" = None) -> "_Lease | None":
+                            account: "tuple | None" = None,
+                            channel_id: "int | None" = None) -> "_Lease | None":
         """A slot for one upstream pull, or None when refused at capacity.
 
         With recording protection on (self.protect): a recording first stops
@@ -1590,7 +1694,16 @@ class _StreamSlots:
         that answer when a running recording's programme is just ending.
 
         `account_max` (#996): the panel's max_connections, for an unattended
-        pull ("download", "background") only -- see _UNATTENDED_KINDS."""
+        pull ("download", "background") only -- see _UNATTENDED_KINDS.
+
+        `channel_id` (#948): a recording on a channel whose re-dials join
+        (_redials_join) needs no protection: it stops nobody when it opens."""
+        lease = await self._acquire(limit, wait, kind, owner, stream_key, certain, provider_id,
+                                    provider_limit, phase, fresh_since, account_max, account, channel_id)
+        return lease
+
+    async def _acquire(self, limit, wait, kind, owner, stream_key, certain, provider_id, provider_limit,
+                       phase, fresh_since, account_max, account, channel_id) -> "_Lease | None":
         # The background stream checker never holds a connection anyone
         # wants: its check in flight is stopped (and closed) first.
         await _preempt_checker(f"{kind} '{owner}' is opening")
@@ -1599,20 +1712,23 @@ class _StreamSlots:
         cap = unattended_cap(plimit, account_max) if kind in _UNATTENDED_KINDS and pid is not None else None
         if self.protect:
             if kind == "recording":
+                # One on a channel whose re-dials join stops only the
+                # unattended pulls on its account (#948).
                 lease = await self._clear_and_grant(kind, owner, stream_key, films_only=not certain,
                                                     limit=limit, provider_id=pid, provider_limit=plimit,
-                                                    account=account)
+                                                    account=account, unattended_only=_redials_join(channel_id),
+                                                    channel_id=channel_id)
                 if lease is not None:
                     return lease
-            elif self.recording_active(pid, account) and (certain or kind in _FILM_KINDS):
+            elif self._protected_from(kind, pid, account) and (certain or kind in _FILM_KINDS):
                 self._refuse_protected(kind, owner)
         if limit <= 0 and (pid is None or plimit <= 0) and cap is None:
-            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account, channel_id)
         # A free slot goes to the newcomer only if nobody as important is
         # already waiting for one.
         if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) and not any(
                 p <= prio for k, (p, _) in self._waiting.items() if self._competes(k, pid)):
-            return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
+            return await self._grant_clear(kind, owner, stream_key, pid, cap, account, channel_id)
         def victim_now():
             if cap is not None:
                 # An unattended pull (#996) takes only from a less important
@@ -1630,7 +1746,7 @@ class _StreamSlots:
 
         victim = victim_now()
         if victim is not None:
-            return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
+            return await self._take_from(victim, kind, owner, stream_key, pid, cap, account, channel_id)
         if kind == "recording" and phase != "post" and self._handover_due():
             wait = max(wait, _HANDOVER_WAIT_SECONDS)
         if self._freed is None:
@@ -1644,17 +1760,17 @@ class _StreamSlots:
         try:
             while True:
                 freed = self._freed          # before checking: a set after this is not missed
-                if self.protect and kind != "recording" and self.recording_active(pid, account) \
+                if self.protect and kind != "recording" and self._protected_from(kind, pid, account) \
                         and (certain or kind in _FILM_KINDS):
                     self._refuse_protected(kind, owner)     # a recording started while we waited
                 if self._fits(limit, pid, plimit) and self._unattended_fits(kind, pid, cap) \
                         and self._first_in_line(me):
-                    return await self._grant_clear(kind, owner, stream_key, pid, cap, account)
+                    return await self._grant_clear(kind, owner, stream_key, pid, cap, account, channel_id)
                 # Something may have become takeable while we waited (a
                 # recording demoted back to a viewer when its timer ended).
                 victim = victim_now()
                 if victim is not None and self._first_in_line(me):
-                    return await self._take_from(victim, kind, owner, stream_key, pid, cap, account)
+                    return await self._take_from(victim, kind, owner, stream_key, pid, cap, account, channel_id)
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None
@@ -6227,7 +6343,7 @@ def _protecting_recordings(db, provider_id, account) -> list:
     until = _recording_cache.get("until") or {}
     out, seen = [], set()
     for lease in list(_stream_slots.leases.values()):
-        if lease.kind != "recording" or lease.preempted \
+        if not _holds_account(lease) \
                 or not _one_account(lease.provider_id, lease.account, provider_id, account):
             continue
         cid = lease.channel_id
@@ -6301,7 +6417,8 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   provider_id=ch.provider_id if ch else None,
                                                   provider_limit=provider_limit,
                                                   phase=phase, fresh_since=open_began,
-                                                  account=_account_key(ch_provider))
+                                                  account=_account_key(ch_provider),
+                                                  channel_id=channel_id)
     except RecordingProtected:
         if kind == "live" and _recording_answer_is_current(since=open_began) \
                 and stream_key not in (_recording_cache.get("sids") or set()) \
@@ -6934,6 +7051,7 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
         return response
 
     logger.info(f"[LiveTV] HLS stream for channel {channel_id} — proxying chunks as MPEG-TS")
+    forget_redials(channel_id)     # no replay join on HLS: protection holds for it (#948)
 
     health = _new_health()
 
