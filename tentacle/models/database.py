@@ -698,6 +698,30 @@ class ArtworkCheck(Base):
     __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_artwork_check"),)
 
 
+class ReleaseCheck(Base):
+    """What the release checks of a searching title have found so far
+    (services/arr_insight.py, #907), kept across restarts: how often its
+    automatic check runs (each answer the same as the last waits longer) and
+    when Activity calls it "Not found yet" (nobody has uploaded it for days).
+    key: arr_insight.title_key(). state: none | rejected | usable | delayed."""
+    __tablename__ = "release_checks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    key = Column(String, nullable=False, unique=True)
+    media_type = Column(String, nullable=False)        # movie | series
+    tmdb_id = Column(Integer, default=0)
+    tvdb_id = Column(Integer, default=0)
+    state = Column(String, nullable=True)              # the last check's answer
+    short = Column(String, nullable=True)              # its card line
+    summary = Column(String, nullable=True)
+    scope = Column(String, nullable=True)              # the episode a show's check was for ("S02E03")
+    checks = Column(Integer, default=0)                # every check of this title
+    same = Column(Integer, default=0)                  # checks in a row with this answer (and scope)
+    first_checked = Column(DateTime, nullable=True)
+    last_checked = Column(DateTime, nullable=True)
+    empty_since = Column(DateTime, nullable=True)      # first check of the current run of "none"
+    last_seen = Column(DateTime, nullable=True)        # the last check that found any release
+
+
 class OfflineSave(Base):
     """A title someone tapped Save offline on, whose copy the server makes
     first (services/offline_saves.py): one per person, title and kind of

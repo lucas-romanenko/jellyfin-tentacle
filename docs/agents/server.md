@@ -513,6 +513,28 @@ movies/series, then Sonarr/Radarr text-lookup titles TMDB lacks (TheTVDB).
   the background (`_search_jellyfin_ids`, `_search_arr_ids`), only a first
   fetch ever is waited for (up to the same 2 s).
 
+## Release checks and Not found yet (`services/arr_insight.py`, #907)
+
+- A release check = Radarr/Sonarr's interactive search (every indexer) for a
+  Searching title, summed up as none / rejected / usable / delayed. The full
+  answer (releases, for Pick) lives in memory (`_checks`, 12 h); what it
+  found is kept in `ReleaseCheck` (one row per `title_key`): the last answer
+  and card line, `checks`, `same` (answers in a row equal to this one, same
+  episode for a show), `empty_since`, `last_seen`.
+- Automatic checks (`run_auto_checks`, every 10 min, 2 per run) back off on a
+  repeated none/rejected: 12 h × 2^(same-1), at most weekly
+  (`next_check_in`). It survives restarts. A none/rejected title whose check
+  turns usable gets `ask_arr_search` (Radarr/Sonarr grab from their own
+  search, never from a check), so "keep waiting" downloads it by itself.
+- `not_found(row)`: state none for `NOT_FOUND_AFTER` (3 days, no setting)
+  and at least 2 checks. `/api/activity` puts it on the searching item as
+  `not_found: {since, checks, days, line}`; the item stays in `searching` so
+  clients from before it list it there. Web, Jellyfin Discover and the TV
+  app draw a "Not found yet" section. Per person: only cancelling their own
+  request (the existing remove / drop-own-interest path, which also drops
+  the row). Nothing to set. A row unchecked for 14 days is stale (an
+  earlier request); rows older than 30 days are deleted.
+
 ## Folders Radarr/Sonarr don't know about (`services/untracked.py`, #871)
 
 Sources → Radarr & Sonarr → **Not in Radarr/Sonarr** (admins,

@@ -39,6 +39,15 @@ _running: set = set()
 _inflight: dict = {}          # title key -> {"done": Event, "error": InsightError|None} of the running search
 _auto_failed: dict = {}       # title key -> when its last automatic check failed
 AUTO_FAIL_BACKOFF = 2 * 3600  # don't retry a failing automatic check every run
+# Each automatic check that says the same as the one before ("nothing found",
+# "found, none usable") waits twice as long: 12 h, 1 day, 2, 4, then weekly.
+# Every check asks every indexer, and many limit searches per day (#907).
+BACKOFF_MAX = 7 * 86400
+# A title whose checks have found nothing at all for this long is "Not found
+# yet" in Activity: nobody has uploaded it. A fixed default, not a setting.
+NOT_FOUND_AFTER = 3 * 86400
+# A check history older than this is about an earlier request of the title.
+HISTORY_STALE = 2 * BACKOFF_MAX
 
 
 class InsightError(Exception):
@@ -277,8 +286,117 @@ def _search(db: Session, k: str, media_type: str, tmdb_id: int, tvdb_id: int, st
                 took_seconds=round(time.time() - started, 1))
     with _checks_lock:
         _checks[k] = {"at": time.time(), "data": data, "ids": ids}
+    _record(db, k, media_type, tmdb_id, tvdb_id, data)
     logger.info(f"[Insight] Checked '{rec.get('title')}' {scope}: {data['summary']}")
     return data
+
+
+def _record(db: Session, k: str, media_type: str, tmdb_id: int, tvdb_id: int, data: dict) -> None:
+    """Keep what this check found in the title's history (ReleaseCheck).
+    Never raises: a check's answer matters more than its bookkeeping."""
+    from models.database import ReleaseCheck
+    now = datetime.utcnow()
+    try:
+        row = db.query(ReleaseCheck).filter(ReleaseCheck.key == k).first()
+        if row is not None and row.last_checked and now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+            db.delete(row)      # an earlier request of the title: start again
+            db.flush()
+            row = None
+        if row is None:
+            row = ReleaseCheck(key=k, media_type="series" if media_type == "series" else "movie",
+                               tmdb_id=tmdb_id or 0, tvdb_id=tvdb_id or 0, checks=0, same=0, first_checked=now)
+            db.add(row)
+        state, scope = data.get("state"), data.get("scope") or ""
+        repeat = row.state == state and (row.scope or "") == scope
+        row.same = (row.same or 0) + 1 if repeat else 1
+        if state == "none":
+            if not repeat or row.empty_since is None:
+                row.empty_since = now   # another episode not found is a new wait
+        else:
+            row.empty_since = None
+            row.last_seen = now
+        row.state, row.scope = state, scope
+        row.short, row.summary = data.get("short"), data.get("summary")
+        row.checks = (row.checks or 0) + 1
+        row.last_checked = now
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[Insight] Couldn't keep the check of {k}: {e}")
+
+
+def next_check_in(row) -> float:
+    """Seconds after its last check that a title's next automatic check is due."""
+    if row is None:
+        return 0
+    if row.state in ("none", "rejected"):
+        return min(CHECK_TTL * 2 ** max(0, (row.same or 1) - 1), BACKOFF_MAX)
+    return CHECK_TTL
+
+
+def _due(row, now: datetime) -> bool:
+    if row is None or not row.last_checked:
+        return True
+    if now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+        return True
+    return (now - row.last_checked).total_seconds() >= next_check_in(row)
+
+
+def history(db: Session, items: list) -> dict:
+    """The check history of these Activity items, by title key."""
+    from models.database import ReleaseCheck
+    keys = {title_key(x.get("media_type"), x.get("tmdb_id") or 0, x.get("tvdb_id") or 0) for x in items}
+    if not keys:
+        return {}
+    try:
+        rows = db.query(ReleaseCheck).filter(ReleaseCheck.key.in_(list(keys))).all()
+    except Exception as e:
+        logger.debug(f"[Insight] Check history unreadable: {e}")
+        return {}
+    return {r.key: r for r in rows}
+
+
+def history_line(row) -> Optional[dict]:
+    """The Searching card's line from the last kept check (after a restart,
+    or while the next check waits longer than CHECK_TTL)."""
+    if row is None or not row.state or not row.last_checked:
+        return None
+    if datetime.utcnow() - row.last_checked > timedelta(seconds=HISTORY_STALE):
+        return None
+    return {"state": row.state, "short": row.short or "", "summary": row.summary or "",
+            "checked_at": row.last_checked.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def _times(n: int) -> str:
+    return "once" if n == 1 else "twice" if n == 2 else f"{n} times"
+
+
+def not_found(row, now: Optional[datetime] = None) -> Optional[dict]:
+    """Activity's "Not found yet": every check for NOT_FOUND_AFTER or longer
+    found no release at all. None otherwise (never checked, found releases
+    even if none were usable, or not long enough yet)."""
+    if row is None or row.state != "none" or not row.empty_since or not row.last_checked:
+        return None
+    now = now or datetime.utcnow()
+    if now - row.last_checked > timedelta(seconds=HISTORY_STALE):
+        return None
+    waited = now - row.empty_since
+    if waited < timedelta(seconds=NOT_FOUND_AFTER) or (row.same or 0) < 2:
+        return None
+    days = max(1, waited.days)
+    what = row.scope if row.scope else "it"
+    return {"since": row.empty_since.strftime("%Y-%m-%dT%H:%M:%SZ"), "checks": row.same, "days": days,
+            "line": f"Searched {_times(row.same)} over {days} days. Nobody has uploaded {what} yet."}
+
+
+def drop_history(db: Session, media_type: str, tmdb_id: int = 0, tvdb_id: int = 0) -> None:
+    """The request is gone (cancelled): so is its check history."""
+    from models.database import ReleaseCheck
+    try:
+        db.query(ReleaseCheck).filter(ReleaseCheck.key == title_key(media_type, tmdb_id, tvdb_id)).delete()
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 def cached_line(media_type: str, tmdb_id: int = 0, tvdb_id: int = 0) -> Optional[dict]:
@@ -344,18 +462,27 @@ def grab(db: Session, media_type: str, tmdb_id: int, tvdb_id: int, guid: str, in
 
 
 def run_auto_checks() -> None:
-    """Check titles that have been searching a while, a couple per run."""
-    from models.database import SessionLocal
+    """Check titles that have been searching a while, a couple per run, each
+    again only when its back-off (next_check_in) says so. A title nobody had
+    uploaded that now has a usable release is searched for at once, so
+    Radarr/Sonarr download it ("keep waiting" means it comes by itself)."""
+    from models.database import SessionLocal, ReleaseCheck
     from routers.activity import _get_wanted
     db = SessionLocal()
     try:
         now = datetime.utcnow()
         done = 0
-        for item in list(_get_wanted(db).get("searching") or []):
+        items = list(_get_wanted(db).get("searching") or [])
+        kept = history(db, items)
+        for item in items:
             if done >= AUTO_CHECKS_PER_RUN:
                 break
             mt, tmdb, tvdb = item.get("media_type"), item.get("tmdb_id") or 0, item.get("tvdb_id") or 0
             if cached_line(mt, tmdb, tvdb) is not None:
+                continue
+            k = title_key(mt, tmdb, tvdb)
+            row = kept.get(k)
+            if not _due(row, now):
                 continue
             try:
                 since = datetime.strptime(item.get("waiting_since") or "", "%Y-%m-%dT%H:%M:%SZ")
@@ -363,7 +490,6 @@ def run_auto_checks() -> None:
                 continue
             if now - since < timedelta(seconds=AUTO_CHECK_AFTER):
                 continue
-            k = title_key(mt, tmdb, tvdb)
             if k in _running:
                 continue
             # A check that keeps failing (indexers timing out, Radarr erroring)
@@ -371,10 +497,13 @@ def run_auto_checks() -> None:
             # title after it.
             if time.time() - _auto_failed.get(k, 0) < AUTO_FAIL_BACKOFF:
                 continue
+            before = row.state if row is not None else None
             _running.add(k)
             try:
-                check(db, mt, tmdb, tvdb)
+                data = check(db, mt, tmdb, tvdb)
                 _auto_failed.pop(k, None)
+                if before in ("none", "rejected") and isinstance(data, dict) and data.get("state") == "usable":
+                    _turned_up(db, item)
             except InsightError as e:
                 _auto_failed[k] = time.time()
                 logger.info(f"[Insight] Auto-check of '{item.get('title')}' skipped: {e}")
@@ -384,8 +513,30 @@ def run_auto_checks() -> None:
             finally:
                 _running.discard(k)
             done += 1
+        # Histories nobody has looked at for a month: their titles were found
+        # or cancelled long ago.
+        try:
+            db.query(ReleaseCheck).filter(
+                ReleaseCheck.last_checked < now - timedelta(days=30)).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            db.rollback()
     finally:
         db.close()
+
+
+def _turned_up(db: Session, item: dict) -> None:
+    """A title that had no usable release has one now: ask Radarr/Sonarr to
+    search, which grabs the best one (they never grab from a check)."""
+    from routers.activity import ArrTitle, ask_arr_search
+    try:
+        ok, name, _what = ask_arr_search(db, ArrTitle(media_type=item.get("media_type"),
+                                                      tmdb_id=item.get("tmdb_id") or 0,
+                                                      tvdb_id=item.get("tvdb_id") or 0))
+        logger.info(f"[Insight] '{name}' has a usable release now: "
+                    + ("asked for a search to download it" if ok else "the search was refused"))
+    except Exception as e:
+        logger.warning(f"[Insight] '{item.get('title')}' turned up, but the search failed: {e}")
 
 
 # ── Problems ──────────────────────────────────────────────────────────────

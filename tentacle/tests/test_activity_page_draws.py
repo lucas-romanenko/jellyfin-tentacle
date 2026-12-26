@@ -57,6 +57,21 @@ class ActivityPageDraws(unittest.TestCase):
         [html] = self.draw({"recently_downloaded": SECTIONS["recently_downloaded"][0]})
         self.assertNotIn("Missing", html)
 
+    def test_not_found_yet_has_its_own_section(self):
+        # #907: flagged inside "searching", drawn apart, with a plain choice.
+        nf = {"line": "Searched 4 times over 5 days. Nobody has uploaded it yet.", "checks": 4, "days": 5}
+        [html] = self.draw({"searching": [FILM, {**FILM, "title": "Rare", "tmdb_id": 5, "not_found": nf}]})
+        self.assertEqual([], missing_text(["Searching", "Not found yet", "Nobody has uploaded it yet",
+                                           "Cancel request", "keeps looking"], [html]))
+        self.assertLess(html.index("Heat"), html.index("Not found yet"))
+        self.assertLess(html.index("Not found yet"), html.index("Rare"))
+
+    def test_only_not_found_titles_draw_no_empty_searching(self):
+        nf = {"line": "Searched twice over 3 days. Nobody has uploaded it yet.", "checks": 2, "days": 3}
+        [html] = self.draw({"searching": [{**FILM, "not_found": nf}]})
+        self.assertNotIn(">Searching<", html)
+        self.assertIn("Not found yet", html)
+
     def test_nothing_at_all(self):
         self.assertEqual([], missing_text(["No active downloads"], self.draw({})))
 
