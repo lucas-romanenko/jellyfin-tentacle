@@ -981,7 +981,7 @@ function _offSkips(wrap, video, rec) {
     }
     if (s !== current) {
       current = s;
-      btn.textContent = s ? (s.type === 'Intro' ? 'Skip intro' : 'Skip credits') : '';
+      btn.textContent = s ? (s.type === 'Intro' ? 'Skip intro' : s.type === 'Commercial' ? 'Skip commercial' : 'Skip credits') : '';
       btn.style.display = s ? '' : 'none';
     }
   });

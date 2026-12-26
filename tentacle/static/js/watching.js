@@ -46,7 +46,7 @@ function wchRender() {
   document.getElementById('wch-audio-hint').textContent = audio === 'original'
     ? 'Pick a language and the films your provider also has in it get that version. It plays first for you; anyone can pick it in the film’s versions.'
     : `Films your provider also has in ${_wchName(audio)} get a ${_wchName(audio)} version, which plays first for you.${d.subtitle_mode === 'foreign' ? '' : ` Downloaded films start in ${_wchName(audio)} when they have it.`} It reaches your films within a few minutes.`;
-  for (const [name, value] of [['wch-mode', d.subtitle_mode], ['wch-intro', d.skip_intro], ['wch-credits', d.skip_credits]]) {
+  for (const [name, value] of [['wch-mode', d.subtitle_mode], ['wch-intro', d.skip_intro], ['wch-credits', d.skip_credits], ['wch-ads', d.skip_ads]]) {
     document.querySelectorAll(`input[name="${name}"]`).forEach(r => { r.checked = r.value === value; });
   }
   const own = d.own || {};
@@ -116,6 +116,7 @@ const WCH_CHOICES = {
   subtitle_mode: [['off', 'Off until turned on'], ['always', 'Always'], ['foreign', 'When the sound isn’t in their language']],
   skip_intro: [['button', 'Show a Skip intro button'], ['auto', 'Skip by itself'], ['off', 'Off']],
   skip_credits: [['button', 'Show a Skip credits button'], ['auto', 'Skip by itself'], ['off', 'Off']],
+  skip_ads: [['button', 'Show a Skip commercial button'], ['auto', 'Skip by itself'], ['off', 'Off']],
 };
 
 async function famRenderWatchDefaults() {
@@ -142,7 +143,8 @@ async function famRenderWatchDefaults() {
       <div class="form-group"><label class="form-label">Subtitles show</label>${sel(who, 'subtitle_mode', p.subtitle_mode)}</div>
       <div class="form-group"><label class="form-label">Films in</label>${audio(who, p.audio_language)}</div>
       <div class="form-group"><label class="form-label">Intros</label>${sel(who, 'skip_intro', p.skip_intro)}</div>
-      <div class="form-group"><label class="form-label">End credits</label>${sel(who, 'skip_credits', p.skip_credits)}</div></div>`;
+      <div class="form-group"><label class="form-label">End credits</label>${sel(who, 'skip_credits', p.skip_credits)}</div>
+      <div class="form-group"><label class="form-label">Commercials in recordings</label>${sel(who, 'skip_ads', p.skip_ads)}</div></div>`;
   }).join('');
 }
 

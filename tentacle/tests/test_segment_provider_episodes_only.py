@@ -10,6 +10,8 @@ the provider logged one line per item.
 There is no C# test host in the repo; this reads the plugin source.
 
 - Supports() and the republisher take episodes, not films.
+- The provider also takes Live TV recordings and reads their ad breaks
+  as Commercial segments (#875).
 - A failed read is logged once per outage, not once per item.
 """
 import re
@@ -31,6 +33,13 @@ class SegmentProviderTakesEpisodesOnly(unittest.TestCase):
             src = (PLUGIN / name).read_text(encoding="utf-8")
             self.assertRegex(src, r"item is Episode\b", name)
             self.assertNotRegex(src, r"\bMovie\b", f"{name} still takes films")
+
+    def test_the_provider_takes_recordings_and_reads_commercial(self):
+        src = (PLUGIN / "SegmentProvider.cs").read_text(encoding="utf-8")
+        self.assertIn("RecordingFiles.IsRecording(item", src,
+                      "recordings' ad breaks never reach Jellyfin")
+        self.assertRegex(src, r'"Commercial"\s*=>\s*MediaSegmentType\.Commercial',
+                         "the provider drops Tentacle's Commercial rows")
 
     def test_a_failed_read_is_logged_once_per_outage(self):
         src = (PLUGIN / "SegmentProvider.cs").read_text(encoding="utf-8")

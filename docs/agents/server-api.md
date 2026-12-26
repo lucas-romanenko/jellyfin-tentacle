@@ -303,7 +303,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/offline/push` | user | offline.py:push_key (the server's VAPID public key) |
 | POST | `/api/offline/push` | user | offline.py:push_subscribe (`{endpoint, keys: {p256dh, auth}}`; 400 unless a browser push service's https address) |
 | DELETE | `/api/offline/push` | user | offline.py:push_unsubscribe |
-| GET | `/api/watch/prefs` | user | subtitles.py:my_prefs (their languages, mode, skip intro/credits, `own`, `menu_chosen` (false while their languages are only the built-in English; the plugin cuts the subtitle menu to `subtitle_languages` either way, a short list on a file on disk kept while false), `menu_languages` (for older plugins: their languages, [] while `menu_chosen` is false = uncut), `audio_language` ("Films in": `original` or a code) and `audio_version` (the version's name the plugin puts first), `kid`, the language list) |
+| GET | `/api/watch/prefs` | user | subtitles.py:my_prefs (their languages, mode, skip intro/credits/ads (`skip_ads`), `own`, `menu_chosen` (false while their languages are only the built-in English; the plugin cuts the subtitle menu to `subtitle_languages` either way, a short list on a file on disk kept while false), `menu_languages` (for older plugins: their languages, [] while `menu_chosen` is false = uncut), `audio_language` ("Films in": `original` or a code) and `audio_version` (the version's name the plugin puts first), `kid`, the language list) |
 | PUT | `/api/watch/prefs` | user | subtitles.py:save_my_prefs (also written to their Jellyfin user configuration; topic "watch" to their clients) |
 | POST | `/api/watch/prefs/reset` | user | subtitles.py:reset_my_prefs (back to the household's) |
 | GET | `/api/watch/defaults` | admin | subtitles.py:get_defaults (grown-ups' and kids' starting point) |
@@ -352,7 +352,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/settings/jellyfin-music/libraries` | admin | settings.py:jellyfin_music_libraries |
 | GET | `/api/settings/paths` | admin | settings.py:check_paths |
 | GET | `/api/settings/plugin-keys` | user | settings.py:get_plugin_keys |
-| GET | `/api/segments/{item_id}` | none (allowlisted: times only) | subtitles.py:segments_for (the plugin's media segment provider: `{segments: [{type: Intro|Outro, start_ms, end_ms, source}]}`) |
+| GET | `/api/segments/{item_id}` | none (allowlisted: times only) | subtitles.py:segments_for (the plugin's media segment provider: `{segments: [{type: Intro|Outro|Commercial, start_ms, end_ms, source}]}`; Commercial = a recording's ad breaks, services/ad_breaks.py) |
 | POST | `/api/subtitles/playing/{item_id}` | user | subtitles.py:playing (the plugin: someone started it; it and its season's next 6 episodes are queued) |
 | GET | `/api/subtitles/queue` | admin | subtitles.py:queue_list |
 | GET | `/api/subtitles/{item_id}/status` | user (titles Jellyfin shows them; all `{item_id}` routes, 404 otherwise) | subtitles.py:status (state, files, place in line, % read and seconds left) |

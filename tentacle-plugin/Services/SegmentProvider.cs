@@ -3,6 +3,7 @@ using System.Text.Json;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Model;
 using MediaBrowser.Model.MediaSegments;
@@ -19,11 +20,14 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// has that done (<c>/Tentacle/Segments/Refresh</c>) whenever it finds or
 /// changes them. Per item: a stream and a download of one episode are two
 /// items, each with its own times.
+/// Skip ad break (#875): a Live TV recording's ad breaks (services/ad_breaks.py)
+/// come the same way, as Commercial segments.
 /// </summary>
 public class SegmentProvider : IMediaSegmentProvider
 {
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly ILogger<SegmentProvider> _logger;
+    private readonly IRecordingsManager _recordings;
 
     // Reads that failed since the last one that worked: Jellyfin's "Extract
     // media segments" task asks for every episode, so Tentacle down would be
@@ -31,18 +35,20 @@ public class SegmentProvider : IMediaSegmentProvider
     // line when Tentacle answers again.
     private static int _misses;
 
-    public SegmentProvider(ILogger<SegmentProvider> logger)
+    public SegmentProvider(ILogger<SegmentProvider> logger, IRecordingsManager recordings)
     {
         _logger = logger;
+        _recordings = recordings;
     }
 
     /// <inheritdoc />
     public string Name => "Tentacle";
 
-    /// <summary>Episodes only: Tentacle looks for intros and credits in episodes,
-    /// never in films (services/segments.py on_play), so asking for every film
-    /// is a wasted call each (#1016).</summary>
-    public ValueTask<bool> Supports(BaseItem item) => ValueTask.FromResult(item is Episode);
+    /// <summary>Episodes (intros and credits) and Live TV recordings (ad breaks,
+    /// #875) only: Tentacle looks for nothing in films (services/segments.py
+    /// on_play), so asking for every film is a wasted call each (#1016).</summary>
+    public ValueTask<bool> Supports(BaseItem item)
+        => ValueTask.FromResult(item is Episode || RecordingFiles.IsRecording(item, _recordings));
 
     /// <summary>Jellyfin 12 added this to IMediaSegmentProvider (#1013); without
     /// it the plugin fails to load there ("does not have an implementation").
@@ -66,7 +72,7 @@ public class SegmentProvider : IMediaSegmentProvider
             var missed = Interlocked.Exchange(ref _misses, 0);
             if (missed > 0)
             {
-                _logger.LogInformation("[Tentacle] Skip intro/credits times read from Tentacle again ({Missed} item(s) missed meanwhile)", missed);
+                _logger.LogInformation("[Tentacle] Skip intro/credits/ad break times read from Tentacle again ({Missed} item(s) missed meanwhile)", missed);
             }
 
             return Parse(request.ItemId, body);
@@ -75,7 +81,7 @@ public class SegmentProvider : IMediaSegmentProvider
         {
             if (Interlocked.Increment(ref _misses) == 1)
             {
-                _logger.LogInformation("[Tentacle] Skip intro/credits times for {Item} not read from Tentacle: {Error} (further misses are counted, not logged, until it answers)", request.ItemId, ex.Message);
+                _logger.LogInformation("[Tentacle] Skip intro/credits/ad break times for {Item} not read from Tentacle: {Error} (further misses are counted, not logged, until it answers)", request.ItemId, ex.Message);
             }
 
             // What Jellyfin already has: it takes an empty answer as "none left" and
@@ -96,9 +102,13 @@ public class SegmentProvider : IMediaSegmentProvider
 
         foreach (var s in segs.EnumerateArray())
         {
-            var type = s.TryGetProperty("type", out var t) && t.GetString() == "Intro" ? MediaSegmentType.Intro
-                : s.TryGetProperty("type", out t) && t.GetString() == "Outro" ? MediaSegmentType.Outro
-                : (MediaSegmentType?)null;
+            var type = (s.TryGetProperty("type", out var t) ? t.GetString() : null) switch
+            {
+                "Intro" => MediaSegmentType.Intro,
+                "Outro" => MediaSegmentType.Outro,
+                "Commercial" => MediaSegmentType.Commercial,
+                _ => (MediaSegmentType?)null,
+            };
             if (type is null || !s.TryGetProperty("start_ms", out var a) || !s.TryGetProperty("end_ms", out var b))
             {
                 continue;

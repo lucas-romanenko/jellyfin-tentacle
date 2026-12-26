@@ -1005,6 +1005,10 @@ def setup_scheduler(db):
     from services import segments as _seg
     scheduler.add_job(_seg.prune_job, IntervalTrigger(days=7, start_date=datetime.now() + timedelta(hours=1)),
                       id="segments_prune", replace_existing=True, max_instances=1, coalesce=True)
+    # Skip ad break: rows of recordings Jellyfin no longer has, their ads kept (services/ad_breaks.prune, #875)
+    from services import ad_breaks as _ads
+    scheduler.add_job(_ads.prune_job, IntervalTrigger(days=7, start_date=datetime.now() + timedelta(hours=2)),
+                      id="ad_breaks_prune", replace_existing=True, max_instances=1, coalesce=True)
     from services import offline_convert as _offline_convert
     scheduler.add_job(_offline_convert.sweep_left_files, IntervalTrigger(minutes=_offline_convert.SWEEP_MINUTES,
                                                                          start_date=datetime.now() + timedelta(seconds=600)),
@@ -1175,6 +1179,9 @@ async def lifespan(app: FastAPI):
     # Skip intro / Skip credits found ahead of time (services/segments.py)
     from services import segments as _segments
     _segments.start()
+    # Skip ad break: the ad breaks in finished Live TV recordings (services/ad_breaks.py, #875)
+    from services import ad_breaks as _ad_breaks
+    _ad_breaks.start()
     # Save offline: copies the server makes first, picked up after a restart
     from services import offline_saves as _offline_saves
     _offline_saves.start()

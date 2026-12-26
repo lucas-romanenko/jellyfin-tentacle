@@ -27,6 +27,7 @@ class _Prefs(BaseModel):
     subtitle_mode: Optional[str] = None
     skip_intro: Optional[str] = None
     skip_credits: Optional[str] = None
+    skip_ads: Optional[str] = None
     audio_language: Optional[str] = None
 
 
@@ -258,6 +259,7 @@ def queue_list(db: Session = Depends(get_db)):
 @router.get("/api/segments/{item_id}")
 def segments_for(item_id: str, db: Session = Depends(get_db)):
     """The plugin's media segment provider (Jellyfin calls it with no person
-    behind it): where this item's intro and end credits are. Times only."""
-    from services import segments
-    return {"segments": segments.for_item(db, item_id)}
+    behind it): where this item's intro and end credits are, and a Live TV
+    recording's ad breaks (services/ad_breaks.py). Times only."""
+    from services import ad_breaks, segments
+    return {"segments": segments.for_item(db, item_id) + ad_breaks.for_item(db, item_id)}

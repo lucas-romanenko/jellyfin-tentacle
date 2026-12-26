@@ -125,13 +125,7 @@ public class RecordingRetimeController : ControllerBase
             return (null, NotFound(new { state = "missing" }));
         }
 
-        var roots = _recordingsManager.GetRecordingFolders()
-            .SelectMany(f => f.Locations ?? Array.Empty<string>())
-            .Where(l => !string.IsNullOrEmpty(l))
-            .Select(l => Path.TrimEndingDirectorySeparator(Path.GetFullPath(l)) + Path.DirectorySeparatorChar);
-        var path = Path.GetFullPath(item.Path);
-        if (!path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase)
-            || !roots.Any(r => path.StartsWith(r, StringComparison.Ordinal)))
+        if (!RecordingFiles.IsRecording(item, _recordingsManager))
         {
             return (null, BadRequest(new { state = "not_a_recording" }));
         }

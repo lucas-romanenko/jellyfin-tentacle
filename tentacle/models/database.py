@@ -627,6 +627,7 @@ class TentacleUser(Base):
     subtitle_mode = Column(String, nullable=True)      # off | always | foreign
     skip_intro = Column(String, nullable=True)         # button | auto | off
     skip_credits = Column(String, nullable=True)       # button | auto | off
+    skip_ads = Column(String, nullable=True)           # button | auto | off (ad breaks in recordings, #875)
     # "Films in" (#957): "original" or an ISO 639-2 code (their language's
     # version of a film first; services/dub_versions.py).
     audio_language = Column(String, nullable=True)
@@ -810,6 +811,41 @@ class MediaSegment(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (UniqueConstraint("jellyfin_item_id", "kind", name="uq_media_segment_item_kind"),)
+
+
+class AdBreakJob(Base):
+    """One finished Live TV recording whose ad breaks Tentacle looks for
+    (services/ad_breaks.py, #875): read once in the background, at idle
+    priority, when nothing plays or records. Its sound and picture series are
+    kept in /data/cache/ad_breaks, so the breaks are worked out again cheaply
+    when newer recordings arrive (an ad airs again)."""
+    __tablename__ = "ad_break_jobs"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    jellyfin_item_id = Column(String, nullable=False, unique=True, index=True)
+    name = Column(String, nullable=True)
+    recorded_at = Column(DateTime, nullable=True)       # Jellyfin's DateCreated: newest first
+    state = Column(String, nullable=False, default="queued", index=True)   # queued | running | done | failed
+    attempts = Column(Integer, default=0)
+    read_bytes = Column(Integer, default=0)             # how far the read got (a pause carries on here)
+    duration_s = Column(Integer, nullable=True)
+    cpu_s = Column(Integer, nullable=True)              # what reading it cost
+    detector = Column(Integer, nullable=True)           # ad_detect version its breaks come from
+    error = Column(String, nullable=True)
+    queued_at = Column(DateTime, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class AdBreak(Base):
+    """One ad break in a Live TV recording (published to Jellyfin as a
+    Commercial media segment by the plugin). how: repeat (its sound airs
+    elsewhere too) | black_silence (black frames with silence, logo off)."""
+    __tablename__ = "ad_breaks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    jellyfin_item_id = Column(String, nullable=False, index=True)
+    start_ms = Column(Integer, nullable=False)
+    end_ms = Column(Integer, nullable=False)
+    how = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class SubtitleTried(Base):
