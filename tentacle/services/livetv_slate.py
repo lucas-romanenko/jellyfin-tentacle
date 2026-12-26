@@ -126,7 +126,8 @@ def recording_protected(recordings: list, tz=None, now: Optional[datetime] = Non
     after = f"after {_clock(max(ends), tz)}" if ends else ("when it ends" if len(recs) == 1 else "when they end")
     if len(recs) == 1:
         channel, programme, _ = recs[0]
-        channel = _fit(channel, 18)
+        # The time is the point of the second line: the channel name gives way
+        channel = _fit(channel, min(18, _LINE2 - len(f"Watch  now, or anything else {after}")))
         first = (f"Recording {_fit(programme, _LINE1 - len(channel) - 14)} on {channel}" if programme
                  else f"{channel} is being recorded")
         return (title, first, _fit(f"Watch {channel} now, or anything else {after}", _LINE2))

@@ -2099,6 +2099,9 @@ class _RecordingAnswer(set):
         # GuideNumber -> the programme's name (the timer's Name), for the
         # viewer's "Live TV paused for a recording" picture (#915)
         self.titles: "dict[str, str]" = {}
+        # GuideNumber -> when its recording lets go of the connection: the
+        # latest EndDate + PostPaddingSeconds of its timers (UTC, naive)
+        self.until: "dict[str, datetime]" = {}
 
 
 _PHASE_ORDER = {"programme": 0, "pre": 1, "post": 2}
@@ -2128,7 +2131,13 @@ def _add_phase(phases: dict, number: str, phase: tuple) -> None:
 
 
 def _add_title(out: "_RecordingAnswer", number: str, timer: dict, now: "datetime") -> None:
-    """The programme name of the timer whose phase the channel took."""
+    """The programme name of the timer whose phase the channel took, and
+    when the channel's recording ends with its post-padding (#915)."""
+    end = _parse_timer_date(timer.get("EndDate"))
+    if end is not None:
+        end += timedelta(seconds=_timer_seconds(timer.get("PostPaddingSeconds")))
+        if out.until.get(number) is None or end > out.until[number]:
+            out.until[number] = end
     name = (timer.get("Name") or "").strip()
     if out.phases.get(number) == _timer_phase(timer, now):
         if name:
@@ -2465,7 +2474,7 @@ def _recording_lookup_done(task):
         cache["failures"] = cache.get("failures", 0) + 1
         cache["retry_at"] = now + min(60.0, _RECORDING_LOOKUP_TTL * 2 ** (cache["failures"] - 1))
         cache["phases"] = {}
-        cache["titles"] = {}
+        cache["titles"], cache["until"] = {}, {}
         _stream_slots.reset_phases()      # #300: no answer, every recording is inside its programme
         if cache["failures"] == 1:
             logger.warning(f"[LiveTV] Could not ask Jellyfin which channels are recording ({failure}); "
@@ -2484,6 +2493,7 @@ def _recording_lookup_done(task):
         cache["sids"] = set(sids) - gone
         cache["phases"] = {k: v for k, v in (getattr(sids, "phases", None) or {}).items() if k not in gone}
         cache["titles"] = {k: v for k, v in (getattr(sids, "titles", None) or {}).items() if k not in gone}
+        cache["until"] = {k: v for k, v in (getattr(sids, "until", None) or {}).items() if k not in gone}
         cache["answer_issued_at"] = issued if issued is not None else now
         reserved_keys = {r["stream_key"] for r in _reserved_channels.values() if r.get("stream_key")}
         _stream_slots.sync_recordings(cache["sids"] | reserved_keys, issued_at=cache["answer_issued_at"],
@@ -6084,6 +6094,7 @@ def _protecting_recordings(db, provider_id, account) -> list:
     running on this provider account: what recording protection is holding
     the connection for (#915)."""
     titles = _recording_cache.get("titles") or {}
+    until = _recording_cache.get("until") or {}
     out, seen = [], set()
     for lease in list(_stream_slots.leases.values()):
         if lease.kind != "recording" or lease.preempted \
@@ -6100,8 +6111,9 @@ def _protecting_recordings(db, provider_id, account) -> list:
         seen.add(cid)
         ch = db.get(LiveChannel, cid) if cid is not None else None
         name = (ch.guide_name or ch.name) if ch is not None else None
+        # Its padded end; a reservation ("record now") has none: no time is promised
         out.append((name or "another channel", titles.get(lease.stream_key) if lease.stream_key else None,
-                    lease.programme_end))
+                    until.get(lease.stream_key) if lease.stream_key else None))
     return out
 
 
@@ -6160,12 +6172,15 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
                                                   phase=phase, fresh_since=open_began,
                                                   account=_account_key(ch_provider))
     except RecordingProtected:
-        if kind == "live" and _recording_answer_is_current(since=open_began):
+        if kind == "live" and _recording_answer_is_current(since=open_began) \
+                and stream_key not in (_recording_cache.get("sids") or set()) \
+                and channel_id not in _reserved_channels:
             # A viewer is told, on the player, which recording holds the
             # connection and what can still be watched (#915). Only when a
             # Jellyfin answer issued after this open began says it is NOT a
-            # recording: one that opened just now could be taken for a viewer
-            # on an older answer, and must never save this picture.
+            # recording, and still says so now (an answer may have come in
+            # while the lease was asked for): a recording that opened just
+            # now could be taken for a viewer, and must never save this picture.
             from services import livetv_slate
             lines = livetv_slate.recording_protected(
                 _protecting_recordings(db, ch.provider_id if ch else None, _account_key(ch_provider)))

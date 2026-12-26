@@ -319,12 +319,14 @@ class RecordingProtection(_Db):
         self.addCleanup(p.stop)
         livetv._recording_cache["titles"] = {"208": "NHL Hockey"}
         self.addCleanup(livetv._recording_cache.pop, "titles", None)
+        # When the recording lets go (EndDate + post-padding), naive UTC as Jellyfin's
+        livetv._recording_cache["until"] = {"208": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)}
+        self.addCleanup(livetv._recording_cache.pop, "until", None)
 
     async def recording_on_8(self):
         self.recording = {8}
         rec = await self.slots.acquire_lease(0, 0, "recording", "channel:8", stream_key="208", provider_id=1)
         self.addCleanup(self.slots.release_lease, rec)
-        rec.programme_end = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)  # naive UTC, as Jellyfin's
         return rec
 
     async def test_a_viewer_is_told_which_recording_holds_the_connection(self):
@@ -356,6 +358,17 @@ class RecordingProtection(_Db):
                 await livetv.stream_proxy(9, db=self.db)
         self.assertEqual([], self.pictures)
         self.assertEqual(1, self.slots.protected_refusals)
+
+    async def test_a_channel_the_newest_answer_says_is_recording_gets_no_picture(self):
+        """An answer that came in while the lease was asked for may say this
+        open is a recording after all."""
+        await self.recording_on_8()
+        key = livetv.guide_number(self.db.get(livetv.LiveChannel, 9), livetv._offsets(self.db))
+        livetv._recording_cache["sids"] = {key}
+        self.addCleanup(livetv._recording_cache.__setitem__, "sids", set())
+        with self.assertRaises(livetv._TunerRefusal):
+            await livetv.stream_proxy(9, db=self.db)
+        self.assertEqual([], self.pictures)
 
     async def test_without_ffmpeg_the_empty_refusal_stands(self):
         await self.recording_on_8()
@@ -402,6 +415,11 @@ class ProtectionLines(unittest.TestCase):
     def test_no_time_when_one_end_is_unknown(self):
         lines = self.lines([("TSN 4", "A", self.END), ("CBC", "B", None)])
         self.assertEqual("Watch those now, or anything else when they end", lines[2])
+
+    def test_a_long_channel_name_gives_way_to_the_time(self):
+        lines = self.lines([("Sky Sports Main Event", "Premier League: Arsenal v Chelsea", self.END)])
+        self.assertTrue(lines[2].endswith("after 10:15 PM"), lines)
+        self.assertLessEqual(len(lines[2]), S._LINE2, lines)
 
     def test_long_names_fit_the_picture(self):
         lines = self.lines([("C" * 60, "T" * 120, self.END)])
