@@ -1951,9 +1951,8 @@ schedule or score service: games are found in the guide Tentacle serves.
   other team at home), a listing booked already (45 min), or an event slot
   making a regular listing a replay. Events that were the renamed
   listing's own replays are re-pointed to the game's first showing, so
-  `fit` still offers them as second chances. The same game within 45 min
-  on another channel under another name (same teams and description) is
-  made that event's other showing ("the same game as ...").
+  `fit` still offers them as second chances. Not merged: the same game at
+  the same time on two channels under two names (two events, as before).
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

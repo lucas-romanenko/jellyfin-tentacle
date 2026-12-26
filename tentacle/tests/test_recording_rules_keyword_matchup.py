@@ -116,8 +116,9 @@ class KeywordMatchup(unittest.TestCase):
         self.assertEqual(["c2"], kept(P.plan_rule(cup(skip_replays=False), items, NOW, None, done)))
 
     def test_a_booked_listing_isnt_undone(self):
-        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "Live: EuroCup: Team A - Team B"),
-                P.Recorded(datetime(2026, 12, 9, 13, 30), "European Cup: Team A - Team B", ok=False)]   # booked
+        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "Live: EuroCup: Team A - Team B", channel_raw="Sport 2"),
+                P.Recorded(datetime(2026, 12, 9, 13, 30), "European Cup: Team A - Team B", ok=False,
+                           channel_raw="Sport 2")]   # booked
         items = guide(airing("c2", datetime(2026, 12, 9, 13, 35), "European Cup: Team A - Team B"))
         self.assertEqual(["c2"], kept(P.plan_rule(cup(), items, NOW, None, done)))
 
@@ -197,13 +198,6 @@ class KeywordMatchup(unittest.TestCase):
                       # the first channel marks its live games: the next one says "Live:" too
                       airing("c1", datetime(2026, 12, 14, 23, 10), "Live: MLB: Yankees at Red Sox", about))
         self.assertEqual(["c1", "c2", "c3", "c1"], kept(P.plan_rule(y, items, NOW)))
-
-    def test_the_same_game_at_the_same_time_under_two_names_records_once(self):
-        items = guide(airing("c1", WED, "Live: EuroCup: Team A - Team B"),
-                      airing("c3", WED, "European Cup: Team A - Team B"))
-        p = P.plan_rule(cup(), items, NOW)
-        self.assertEqual(["c1"], kept(p))
-        self.assertIn("the same game as", [e for e in p.events if e.state == "replay"][0].reason)
 
     def test_a_tournament_at_a_venue_isnt_a_game(self):
         self.assertIsNone(M.game_key("Golf: The Masters at Augusta"))

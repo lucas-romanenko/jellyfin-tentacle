@@ -469,7 +469,7 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
         own = {x for x in d if len(teams_of.get(x, ())) == 1}
         regular = any(not a.from_event for a in listings)
         booked = any(M.same_game(k, M.game_key(x.title)) and abs(x.start - start) <= GAME_WINDOW
-                     for x in recorded)
+                     and _chan(x) in {_chan(a) for a in listings} for x in recorded)
         names = {M.fold(M.strip_prefix(a.title)) for a in listings}
         before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
                   and own & g[2] and not (regular and all(a.from_event for a in g[3]))
@@ -481,16 +481,6 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
         shown = any(getattr(a, "previously_shown", None) for a in listings)
         here = {_chan(a) for a in listings} - {""}
         before = [g for g in before if shown or any(M.is_live_title(a.title) and _chan(a) in here for a in g[3])]
-        # the same game at the same time on another channel, named otherwise
-        # ("Live: EuroCup: A - B" and "European Cup: A - B"): one recording
-        same_time = [g for g in games if g[5] is not None and abs(start - g[0]) <= GAME_WINDOW
-                     and M.same_game(g[1], k) and own & g[2] and not series(g[3]) and not series(listings)]
-        if same_time and not booked:
-            g_ev = same_time[-1][5]
-            a = g_ev.best.airing
-            ev.replay_of, ev.state = g_ev.best, "replay"
-            ev.reason = f"the same game as “{M.strip_prefix(a.title)}” on {a.channel}"
-            continue
         if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
             g_start, _, _, _, g_rec, g_ev = before[-1]
             if g_ev is not None:
