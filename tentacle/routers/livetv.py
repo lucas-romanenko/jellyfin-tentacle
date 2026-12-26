@@ -4808,6 +4808,10 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
             # Replace guide data — quick transaction, no network inside it
             if resolved:
                 with_programmes = {p["channel_id"] for p in programs}
+                # An extra TV guide may have matched a channel while the feed
+                # downloaded (#960): its match as stored now, not as read.
+                stored_match = dict(db.query(LiveChannel.id, LiveChannel.epg_name_match).filter(
+                    LiveChannel.provider_id == pid))
                 # The parser kept programmes for every name match, including
                 # the ones dropped below: their ids go into the delete set too,
                 # so rows an earlier sync stored under them can't collide (#467).
@@ -4830,11 +4834,12 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
                         match = None
                         resolved[r.id] = {**resolved[r.id], "method": "tvg-id", "guide_id": tvg,
                                           "name_match": None}
-                    if (is_extra(r.epg_name_match) and tvg not in with_programmes
+                    extra_match = stored_match.get(r.id)
+                    if (is_extra(extra_match) and tvg not in with_programmes
                             and not (match and match in with_programmes)):
                         # Listings from an extra TV guide stay until this
                         # provider has programmes for the channel (#960).
-                        match = r.epg_name_match
+                        match = extra_match
                     r.epg_name_match = match
                 guide_ids = {v["guide_id"] for v in resolved.values() if v["guide_id"]}
                 provider_channel_epg_ids |= matched_ids | guide_ids
@@ -4978,7 +4983,7 @@ def delete_guide_source(source_id: int, db: Session = Depends(get_db)):
     from services import extra_guides
     if not extra_guides.remove(db, source_id):
         raise HTTPException(404, "That extra TV guide has been removed")
-    threading.Thread(target=_refresh_guide_quietly, daemon=True).start()
+    extra_guides._refresh_jellyfin_soon()
     return {"success": True}
 
 
@@ -5010,16 +5015,9 @@ def guide_source_for_channel(channel_id: int, db: Session = Depends(get_db)):
         "from": "extra" if sid else ("provider" if gid else None),
         "picked": bool((ch.epg_id_override or "").strip()),
         "source": src.name if src else None, "listing": listing,
+        "reading": bool(sid) and extra_guides.reading(sid),
         "sources": db.query(GuideSource).count(),
     }
-
-
-def _refresh_guide_quietly() -> None:
-    db = SessionLocal()
-    try:
-        refresh_jellyfin_guide_after_sync(db)
-    finally:
-        db.close()
 
 
 # ─── Guide top-up and retry ─────────────────────────────────────────────────

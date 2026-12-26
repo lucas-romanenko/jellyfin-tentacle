@@ -570,21 +570,40 @@ function _poolListings(e, net) {
     <div class="pool-listings" data-ch="${cid}" aria-live="polite"><span class="muted">Looking…</span></div>`;
 }
 
-async function _poolLoadListings(key) {
-  const box = [...document.querySelectorAll('.pool-detail')].find(x => x.dataset.key === key)?.querySelector('.pool-listings');
-  if (!box) return;
-  let d;
-  try { d = await api(`/api/live/guide-sources/channel/${box.dataset.ch}`); } catch (err) { box.innerHTML = ''; return; }
+function _poolListingLine(d) {
   let line;
   if (d.from === 'extra') {
     line = `From <strong>${escHtml(d.source || 'an extra TV guide')}</strong>: ${escHtml(d.listing || '')}${d.picked ? ' (picked by you)' : ' (found by name)'}`
-      + (d.has_listings ? '' : '. Nothing on in it yet.');
+      + (d.has_listings ? '' : d.reading ? '. Reading its listings…' : '. Nothing on in it yet.');
   } else if (d.has_listings) {
     line = d.picked ? 'From the provider’s guide (a guide id you set).' : 'From the provider’s guide.';
   } else {
     line = 'No listings: the provider’s guide has nothing for this channel.';
   }
-  let html = `<div class="pool-listings-now">${line}</div>`;
+  return line;
+}
+
+function _poolListingsBox(key) {
+  return [...document.querySelectorAll('.pool-detail')].find(x => x.dataset.key === key)?.querySelector('.pool-listings');
+}
+
+// While its guide is read (a pick just made), only the line follows, every 3 s.
+async function _poolFollowListings(key) {
+  const box = _poolListingsBox(key);
+  if (!box) return;
+  let d;
+  try { d = await api(`/api/live/guide-sources/channel/${box.dataset.ch}`); } catch (err) { return; }
+  const now = box.querySelector('.pool-listings-now');
+  if (now) now.innerHTML = _poolListingLine(d);
+  if (d.reading) setTimeout(() => _poolFollowListings(key), 3000);
+}
+
+async function _poolLoadListings(key) {
+  const box = _poolListingsBox(key);
+  if (!box) return;
+  let d;
+  try { d = await api(`/api/live/guide-sources/channel/${box.dataset.ch}`); } catch (err) { box.innerHTML = ''; return; }
+  let html = `<div class="pool-listings-now">${_poolListingLine(d)}</div>`;
   if (d.sources) {
     html += `<div class="pool-namelogo">
         <input class="form-input pool-listings-q" placeholder="Search the extra TV guides’ channels" aria-label="Search the extra TV guides’ channels">
@@ -596,6 +615,7 @@ async function _poolLoadListings(key) {
   }
   box.innerHTML = html;
   if (d.sources) _poolSearchListings(box);
+  if (d.reading) setTimeout(() => _poolFollowListings(key), 3000);
 }
 
 let _poolListingsTimer = null;

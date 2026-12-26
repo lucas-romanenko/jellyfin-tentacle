@@ -290,7 +290,7 @@ class ExtraGuides(unittest.TestCase):
         self.ch["3"].epg_id_override = f"guide{sid}:Go3.Sport1.lt"
         self.db.commit()
         self.assertTrue(X.sync(sid, fresh=False))
-        with mock.patch.object(livetv_router, "_refresh_guide_quietly"):
+        with mock.patch.object(X, "_refresh_jellyfin_soon"):
             self.assertEqual(200, self._client().delete(f"/api/live/guide-sources/{sid}").status_code)
         self.assertEqual(0, self.db.query(mdb.EPGProgram).filter(
             mdb.EPGProgram.channel_id.like("guide%")).count())

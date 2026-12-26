@@ -1309,8 +1309,8 @@ User docs: `docs/features/live-tv.md`.
   several languages: the household's (`artwork_language.content_language`)
   is `title`, the rest `epg_programs.other_titles` (U+001F-joined), which
   recording rules match (`match.Listing.other_titles`). The address is never
-  returned by the API (only a name made from its host and file) and is not
-  in backups.
+  returned by the API (only a name made from its host) and is not in
+  backups.
 
 - **New from your provider** (admin; `services/provider_new.py`,
   `routers/provider_new.py`, dashboard `static/js/newgroups.js`, Sources →

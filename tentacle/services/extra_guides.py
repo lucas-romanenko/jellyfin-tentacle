@@ -54,6 +54,10 @@ _reading = {"id": None}
 _pending: set = set()
 _pending_lock = threading.Lock()
 _refresh = {"timer": None}
+# What each guide's last good read stored (programmes and matches), so a
+# read that changes nothing doesn't make Jellyfin read the whole guide again.
+_last_stored: dict = {}
+_changed: dict = {}
 _refresh_lock = threading.Lock()
 # Several picks in a row make one Jellyfin guide refresh, this long after
 # the last read: each one re-creates Jellyfin's listing provider.
@@ -366,7 +370,18 @@ def sync(source_id: int, fresh: bool = True) -> bool:
                 return _fail(db, src, "its listings couldn't be saved; trying again soon")
         finally:
             _reading["id"] = None
+            try:
+                gone = db.query(GuideSource.id).filter(GuideSource.id == source_id).first() is None
+            except Exception:
+                gone = False
             db.close()
+            if gone:
+                # Removed while it was read: what the read wrote to disk goes too.
+                for path in (cache_path(source_id), good_path(source_id)):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
 
 
 def _store(db: Session, src: GuideSource, rows: list, candidates: list, matches: dict, explicit: set,
@@ -421,6 +436,15 @@ def _store(db: Session, src: GuideSource, rows: list, candidates: list, matches:
             # match left behind would point at listings not stored.
             r.epg_name_match = None
 
+    import hashlib
+    fp = hashlib.sha256(repr((
+        sorted((p["channel_id"], p["start"], p["stop"], p["title"] or "", p.get("sub_title") or "")
+               for p in programs),
+        sorted((r.id, r.epg_name_match) for r in rows if source_of(r.epg_name_match) == source_id),
+    )).encode()).hexdigest()
+    _changed[source_id] = _last_stored.get(source_id) != fp
+    _last_stored[source_id] = fp
+
     src.last_ok_at = datetime.utcnow()
     src.failures = 0
     src.last_error = None
@@ -453,10 +477,19 @@ def sync_due(db: Session) -> bool:
     synced = False
     for sid in ids:
         try:
-            synced = sync(sid) or synced
+            synced = (sync(sid) and changed(sid)) or synced
         except Exception as e:
             logger.error(f"[Guide] Extra TV guide {sid} failed: {type(e).__name__}")
     return synced
+
+
+def changed(source_id: int) -> bool:
+    """Whether the guide's last good read stored anything new."""
+    return _changed.get(source_id, True)
+
+
+def reading(source_id: int) -> bool:
+    return _reading["id"] == source_id or source_id in _pending
 
 
 def _refresh_jellyfin_soon() -> None:
@@ -466,12 +499,25 @@ def _refresh_jellyfin_soon() -> None:
     def _go():
         db = SessionLocal()
         try:
-            from routers.livetv import refresh_jellyfin_guide_after_sync
+            from routers.livetv import _recording_starts_soon, refresh_jellyfin_guide_after_sync
+            from services.provider_activity import recording_protected
+            if recording_protected(db) or _recording_starts_soon(db):
+                # As the guide top-up does: a moved listing must not make
+                # Jellyfin drop a timer about to fire. Later.
+                db.close()
+                db = None
+                with _refresh_lock:
+                    t = threading.Timer(300.0, _go)
+                    t.daemon = True
+                    _refresh["timer"] = t
+                    t.start()
+                return
             refresh_jellyfin_guide_after_sync(db)
         except Exception as e:
             logger.error(f"[Guide] Jellyfin guide refresh after an extra TV guide failed: {type(e).__name__}")
         finally:
-            db.close()
+            if db is not None:
+                db.close()
     with _refresh_lock:
         if _refresh["timer"] is not None:
             _refresh["timer"].cancel()
@@ -495,7 +541,7 @@ def sync_in_background(source_id: int, fresh: bool = True) -> None:
             with _sync_lock:
                 with _pending_lock:
                     _pending.discard(source_id)
-                ok = sync(source_id, fresh=fresh)
+                ok = sync(source_id, fresh=fresh) and changed(source_id)
             if ok:
                 _refresh_jellyfin_soon()
         except Exception as e:
@@ -515,6 +561,6 @@ def status(db: Session) -> list:
             "failures": s.failures or 0, "error": s.last_error,
             "channels": s.feed_channels, "programmes": s.programmes, "filled": s.filled,
             "stale": bool(s.last_ok_at and now - s.last_ok_at > STALE_AFTER),
-            "reading": _reading["id"] == s.id or s.id in _pending,
+            "reading": reading(s.id),
         })
     return out
