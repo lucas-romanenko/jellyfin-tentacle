@@ -52,6 +52,7 @@
 
   var PAGE = 500;                 // favourites per request (paged to the end)
   var POLL_MS = 10000;            // no websocket: read again this often
+  var RETRY_MS = 5000;            // a read that failed is asked again after this
   var CHANNEL_REFRESH_MS = 60000; // what's on now / progress bars
   var FIELDS = 'PrimaryImageAspectRatio,ProductionYear,PremiereDate,Tags,SortName';
   var SEE_ALL_OVER = 20;          // a row longer than this also opens as a page (#1123)
@@ -183,6 +184,13 @@
     FAV.load.timer = setTimeout(function () { FAV.load.timer = null; loadAll(); }, delay);
   }
 
+  // Jellyfin didn't answer (busy, restarting): ask again while the page is open.
+  // Without it one failed read left the films and shows out, or a spinner, until
+  // the page was left. A read that is due sooner stays as it is.
+  function retryLater() {
+    if (FAV.active && !FAV.load.timer) scheduleLoad(RETRY_MS);
+  }
+
   function loadAll() {
     if (!FAV.active || !api()) return;
     var uid = learnUser();
@@ -231,7 +239,7 @@
       if (FAV.load.again) { FAV.load.again = false; scheduleLoad(0); }
     };
     Promise.all([
-      items.catch(function (e) { console.warn('[Tentacle Favorites] favourites unavailable', e); }),
+      items.catch(function (e) { console.warn('[Tentacle Favorites] favourites unavailable', e); retryLater(); }),
       channels, recordings,
     ]).then(done, done);
   }
@@ -709,7 +717,7 @@
         FAV.data.unplayedIds = ids;
         renderPage();
       })
-      .catch(function (e) { console.warn('[Tentacle Favorites] watched state unavailable', e); });
+      .catch(function (e) { console.warn('[Tentacle Favorites] watched state unavailable', e); retryLater(); });
   }
 
   function onPageInput(e) {
