@@ -1013,6 +1013,12 @@ def setup_scheduler(db):
     scheduler.add_job(_logos.run_scheduled, IntervalTrigger(minutes=_logos.PASS_MINUTES,
                                                             start_date=datetime.now() + timedelta(seconds=420)),
                       id="channel_logos", replace_existing=True, max_instances=1, coalesce=True)
+    # Logos in the household's artwork language for titles Jellyfin already
+    # has (services/artwork_check.py, #888), a few titles per pass.
+    from services import artwork_check as _artwork
+    scheduler.add_job(_artwork.run_scheduled, IntervalTrigger(minutes=_artwork.PASS_MINUTES,
+                                                              start_date=datetime.now() + timedelta(seconds=540)),
+                      id="artwork_check", replace_existing=True, max_instances=1, coalesce=True)
     # The welcome's "You now have access to N movies, N TV shows and N live TV
     # channels" for everyone it is still due for, kept counted (services/welcome.py).
     # Backup & restore (services/backup.py, #870): the setup (categories,

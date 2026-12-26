@@ -26,6 +26,18 @@ TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
 TMDB_DEFAULT_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzYTExMzFlMWZlOGQxODdiMzI2OGZkY2RkOWZjYWU0ZiIsIm5iZiI6MTc3NDU2MTU0Ny4zOSwic3ViIjoiNjljNWE5MGJjM2JjMTcwYjg5YWQ4OThjIiwic2NvcGVzIjpbImFwaV9yZWFkIl0sInZlcnNpb24iOjF9._Fi__rAY1Qd5PcpA0KNF6iN1mXLI0Rs2AvDZwmW53Rw"
 
 
+# Characters that show as nothing (zero-width space, joiners, word joiner,
+# BOM). TMDB titles carry them now and then ("The Birthday\u200b Gift\u200b"),
+# and in a folder name, .nfo title or item name they stop a search for the
+# words from finding it (#888).
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+
+
+def visible(text):
+    """`text` without invisible characters (None stays None)."""
+    return text.translate(_INVISIBLE).strip() if isinstance(text, str) else text
+
+
 def get_tmdb_token(db) -> str:
     """Get TMDB token: user override from settings, or built-in default."""
     from models.database import get_setting
@@ -427,16 +439,55 @@ class TMDBService:
         self._cache_set(cache_key, out, ttl_seconds=ttl)
         return out
 
+    # ── Artwork in the household's language (#888) ──────────────────────
+
+    @staticmethod
+    def _details_params() -> dict:
+        """Credits, videos and the images in the household's language or
+        without text, in the one details request (a few KB more)."""
+        from services.artwork_language import current
+        return {"append_to_response": "credits,videos,images",
+                "include_image_language": f"{current()},null"}
+
+    @staticmethod
+    def _other_art_language(cached) -> bool:
+        """A cached details answer whose pictures were picked for another
+        household language (an admin changed it). Entries from before
+        artwork languages carry none and are kept until they expire."""
+        from services.artwork_language import current
+        lang = (cached or {}).get("art_lang") if isinstance(cached, dict) else None
+        return bool(lang) and lang != current()
+
+    @staticmethod
+    def _apply_artwork(result: dict, data: dict) -> None:
+        """Poster, backdrop and logo out of the appended images, in the
+        order services/artwork_language.py gives; TMDB's own poster and
+        backdrop stay when no image fits."""
+        from services import artwork_language as A
+        lang = A.current()
+        images = data.get("images") or {}
+        original = data.get("original_language")
+        result["art_lang"] = lang
+        poster = A.pick_poster(images.get("posters"), lang, original)
+        if poster:
+            result["poster_path"] = poster["file_path"]
+        backdrop = A.pick_backdrop(images.get("backdrops"), lang, original)
+        if backdrop:
+            result["backdrop_path"] = backdrop["file_path"]
+        logo = A.pick_logo(images.get("logos"), lang, original)
+        result["logo_path"] = logo["file_path"] if logo else None
+        result["logo_lang"] = (logo.get("iso_639_1") or "") if logo else None
+
     def get_movie_details(self, tmdb_id: int) -> Optional[dict]:
         if not self._valid_id(tmdb_id):
             return None
         cache_key = f"movie_details:{tmdb_id}"
         hit, cached = self._cache_lookup(cache_key)
-        if hit:
+        if hit and not self._other_art_language(cached):
             return cached or None
 
         self._tl.status = None
-        data = self._request(f"movie/{tmdb_id}", {"append_to_response": "credits,videos"})
+        data = self._request(f"movie/{tmdb_id}", self._details_params())
         if not data:
             if getattr(self._tl, "status", None) == 404:
                 self._cache_set(cache_key, None, ttl_seconds=self.MISSING_DETAILS_TTL_SECONDS)
@@ -444,7 +495,7 @@ class TMDBService:
 
         result = {
             "tmdb_id": data.get("id"),
-            "title": data.get("title", ""),
+            "title": visible(data.get("title", "")),
             "year": data.get("release_date", "")[:4] if data.get("release_date") else None,
             "overview": data.get("overview", ""),
             "runtime": data.get("runtime"),
@@ -469,6 +520,7 @@ class TMDBService:
             "trailer_url": self._extract_trailer_url(data.get("videos", {})),
             "media_type": "movie",
         }
+        self._apply_artwork(result, data)
 
         self._cache_set(cache_key, result)
         return result
@@ -480,11 +532,11 @@ class TMDBService:
         hit, cached = self._cache_lookup(cache_key, ttl_seconds=7 * 86400)
         if hit and cached is None:
             return None  # TMDB said 404 a moment ago
-        if hit and "seasons" in cached:
+        if hit and "seasons" in cached and not self._other_art_language(cached):
             return cached
 
         self._tl.status = None
-        data = self._request(f"tv/{tmdb_id}", {"append_to_response": "credits,videos"})
+        data = self._request(f"tv/{tmdb_id}", self._details_params())
         if not data:
             if getattr(self._tl, "status", None) == 404:
                 self._cache_set(cache_key, None, ttl_seconds=self.MISSING_DETAILS_TTL_SECONDS)
@@ -492,7 +544,7 @@ class TMDBService:
 
         result = {
             "tmdb_id": data.get("id"),
-            "title": data.get("name", ""),
+            "title": visible(data.get("name", "")),
             "year": data.get("first_air_date", "")[:4] if data.get("first_air_date") else None,
             "overview": data.get("overview", ""),
             "rating": round(data.get("vote_average", 0), 1),
@@ -523,6 +575,7 @@ class TMDBService:
                 for s in data.get("seasons", [])
             ],
         }
+        self._apply_artwork(result, data)
 
         self._cache_set(cache_key, result)
         return result

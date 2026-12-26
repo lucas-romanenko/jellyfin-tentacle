@@ -681,6 +681,23 @@ class SubtitleFile(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class ArtworkCheck(Base):
+    """A title whose logo in Jellyfin was checked against the household's
+    artwork language (services/artwork_check.py, #888)."""
+    __tablename__ = "artwork_checks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_type = Column(String, nullable=False)        # movie | series
+    tmdb_id = Column(Integer, nullable=False)
+    language = Column(String, nullable=False)          # the household language it was checked for ("en")
+    # The language of the logo it has now: "en", "de", "" (a logo without
+    # text), None (none fits: no logo), "other" (one Tentacle can't place,
+    # such as one an admin uploaded: left as it is).
+    logo_language = Column(String, nullable=True)
+    action = Column(String, nullable=True)             # kept | set | removed | left
+    checked_at = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_artwork_check"),)
+
+
 class OfflineSave(Base):
     """A title someone tapped Save offline on, whose copy the server makes
     first (services/offline_saves.py): one per person, title and kind of

@@ -785,6 +785,7 @@ function showSettingsSection(name) {
   if (state.currentPage === 'settings') setRoute('settings', name);
   if (name === 'signin' && typeof famLoadServer === 'function') famLoadServer();
   if (name === 'about') loadAbout();
+  if (name === 'advanced') loadArtworkLanguage();
   if (name === 'backup' && typeof bkLoad === 'function') bkLoad();
 }
 
@@ -1705,6 +1706,35 @@ const SERVICE_PICKERS = {
 const SETTINGS_PICKER_FIELDS = [
   ...Object.values(SERVICE_PICKERS).flatMap(p => Object.values(p)), 'jellyfin_music_library_id',
 ];
+
+// Artwork language (#888): one choice for the household, saved on pick.
+function _artworkLanguageShow(r) {
+  const el = document.getElementById('artwork_language');
+  if (!el) return;
+  const jf = (r.choices.find(c => c.code === r.jellyfin_language) || {}).name || r.jellyfin_language;
+  el.innerHTML = `<option value="">Same as Jellyfin (${escHtml(jf)})</option>` +
+    r.choices.map(c => `<option value="${escHtml(c.code)}">${escHtml(c.name)}${c.own !== c.name ? ' · ' + escHtml(c.own) : ''}</option>`).join('');
+  el.value = r.language || '';
+  const p = r.progress || {};
+  const prog = document.getElementById('artwork-language-progress');
+  if (prog) prog.textContent = p.titles
+    ? `Logos checked: ${Math.min(p.checked, p.titles).toLocaleString()} of ${p.titles.toLocaleString()} titles` +
+      (p.set ? ` · ${p.set.toLocaleString()} changed to a better one` : '') +
+      (p.removed ? ` · ${p.removed.toLocaleString()} in another language taken off` : '')
+    : '';
+}
+
+async function loadArtworkLanguage() {
+  try { _artworkLanguageShow(await api('/api/settings/artwork-language')); } catch (e) { /* the hint stays */ }
+}
+
+async function saveArtworkLanguage() {
+  const el = document.getElementById('artwork_language');
+  try {
+    _artworkLanguageShow(await api('/api/settings/artwork-language', { method: 'POST', body: JSON.stringify({ language: el.value }) }));
+    toast('Artwork language saved. Logos change over the next hours.', 'success');
+  } catch (e) { toast(e.message, 'error'); loadArtworkLanguage(); }
+}
 
 async function loadSettings() {
   // What each field holds before the read answers: a field typed into (or
