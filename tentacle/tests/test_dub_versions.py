@@ -260,6 +260,31 @@ class Versions(Base):
         self.run_sync(fail={"20"})                 # even on an incomplete read
         self.assertFalse(old.exists())
 
+    def test_two_rows_on_one_file_are_left_alone(self):
+        from models.database import Movie
+        self.db.add(Movie(tmdb_id=1, title="Heat", year="1995", source=f"provider_{self.p.id}",
+                          provider_id=self.p.id, strm_path=self.heat.strm_path))
+        self.db.commit()
+        self.pick(self.gran, "fre")
+        stats = self.run_sync()
+        self.assertEqual(self.files(self.heat), ["Heat (1995).strm"])
+        self.assertEqual(stats["removed"], 0)
+
+    def test_the_background_pass_stands_aside_for_live_tv(self):
+        from services.dub_versions import sync_versions
+
+        class Busy:
+            def would_wait(self):
+                return True
+
+            def __call__(self):
+                raise AssertionError("waited")
+        self.pick(self.gran, "fre")
+        c = Client(self.listings)
+        c.job_pause = Busy()
+        sync_versions(self.db, self.p, c, stand_aside=True)
+        self.assertEqual(c.read, [])
+
     def test_someone_elses_file_is_never_touched(self):
         self.pick(self.gran, "fre")
         other = Path(self.heat.strm_path).with_name("Heat (1995) - Directors Cut.strm")

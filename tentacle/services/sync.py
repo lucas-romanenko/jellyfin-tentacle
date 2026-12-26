@@ -2486,7 +2486,7 @@ def sync_provider(
                     raise
                 except Exception as e:
                     db.rollback()
-                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}: {e}")
+                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}")  # never the text: it can carry the login
 
         if sync_type in ("full", "series"):
             s_stats, s_feed, s_cat_stats, s_cleanup = _sync_series(

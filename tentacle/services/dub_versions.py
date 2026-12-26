@@ -241,11 +241,14 @@ def _plays_provider(f: Path, provider) -> bool:
 
 
 def sync_versions(db, provider, client, cancel_check=None, progress_callback=None,
-                  progress_stats: dict = None) -> dict:
+                  progress_stats: dict = None, stand_aside: bool = False) -> dict:
     """Write and prune the language versions of this provider's films.
     Never raises for a provider error: a category that can't be read (or
     answers with nothing) keeps the versions it gave; only a complete read
-    removes one. `progress_stats`: the film counts shown while it waits."""
+    removes one. `progress_stats`: the film counts shown while it waits.
+    `stand_aside` (the pass a "Films in" change starts): live TV or a
+    recording ends the pass instead of waiting with the sync lock held; what
+    it wrote stays, the nightly sync does the rest."""
     from models.database import Movie, ProviderCategory, get_setting, set_setting
     from services.sync import (_read_category, _pause_between_categories, _refused_reason,
                                _provider_tmdb_hint, _write_strm, chown_path)
@@ -291,6 +294,10 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         if _refused_reason(client):
             complete = False
             break
+        pause = getattr(client, "job_pause", None)
+        if stand_aside and pause is not None and pause.would_wait():
+            complete = False
+            break
         _pause_between_categories(client, db, progress_callback, "movies",
                                   f"Other languages: {cat.category_name}", progress_stats or {})
         try:
@@ -318,7 +325,14 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             if tid in ours:
                 found.setdefault(tid, {}).setdefault(code, []).append(s)
 
+    # Two rows on one .strm (a layout from before #155): which film the
+    # versions would be is unclear, so they are left as they are.
+    counts = {}
     for row in rows:
+        counts[row.strm_path] = counts.get(row.strm_path, 0) + 1
+    for row in rows:
+        if counts.get(row.strm_path, 0) > 1:
+            continue
         main = main_of(row)
         if main is None:
             stats["removed"] += remove_versions(row.strm_path)
@@ -363,6 +377,7 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
 # ── a person picked a language: their films get it now, not tomorrow ──────
 
 _soon = {"running": False, "again": False}
+PASS_GAP_SECONDS = 120
 
 
 def refresh_soon() -> None:
@@ -385,13 +400,17 @@ def refresh_soon() -> None:
             try:
                 changed = _run_all()
             except Exception as e:
-                logger.warning(f"[Versions] {type(e).__name__}: {e}")
+                logger.warning(f"[Versions] {type(e).__name__}")
             if changed:
                 _scan_jellyfin()
             with _soon_guard:
                 if not _soon["again"]:
                     _soon["running"] = False
                     return
+            # Several changes in a row: one pass at most every PASS_GAP
+            # seconds, gentle on the provider.
+            import time
+            time.sleep(PASS_GAP_SECONDS)
 
     threading.Thread(target=work, name="tentacle-versions", daemon=True).start()
 
@@ -431,11 +450,12 @@ def _run_all() -> int:
                     client.job_pause = JobPause(db, "the other-language versions", None)
                     client.job_pause.provider = provider
                     client.vod_links = sync.vod_links_for(db, provider)
-                    s = sync_versions(db, provider, client)
+                    s = sync_versions(db, provider, client, stand_aside=True)
                     changed += s["written"] + s["removed"]
                 except Exception as e:
                     db.rollback()
-                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}: {e}")
+                    # The type only: a requests error's text can carry the login
+                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}")
                 finally:
                     sync._vod_sync_holder = None
     finally:
