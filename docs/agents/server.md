@@ -2269,7 +2269,9 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
   (set/left/theirs; `pending` = sent into an item with none but the answer
   was lost or a 5xx: the next pass (or Off) takes one there as Tentacle's,
-  none = set again, two or more = `theirs`; a 4xx saved nothing; logo `none` = TMDB has none, `logo_lang` = the
+  none = set again, two or more = `theirs`; a 4xx saved nothing, 3 of them
+  = `refused`; `removing` = a delete on record before it is sent, so a lost
+  answer is never read as a person's removal; both committed first; logo `none` = TMDB has none, `logo_lang` = the
   artwork language it was picked in, picked again when that changes, never
   while the language is only the fallback, `_art_language`). A failed TMDB
   logo download is tried again (one that isn't a picture or is gone: 3

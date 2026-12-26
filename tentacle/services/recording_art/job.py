@@ -1203,20 +1203,43 @@ def _refused(e: Exception) -> bool:
     return status is not None and 400 <= status < 500
 
 
+_refusals: dict = {}     # (item id, "Backdrop" | "Logo") → uploads Jellyfin refused (3: given up)
+REFUSALS = 3
+
+
+def _save(db: Optional[Session]) -> None:
+    """What is about to happen is on record first: a lost answer or a
+    restart midway is never read back as a person's doing."""
+    if db is not None:
+        db.commit()
+
+
+def _refusal(row: RecordingArtwork, kind: str) -> bool:
+    """One more refused upload; True once it is given up."""
+    key = (row.item_id, kind)
+    _refusals[key] = _refusals.get(key, 0) + 1
+    if _refusals[key] < REFUSALS:
+        return False
+    _refusals.pop(key, None)
+    return True
+
+
 def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Optional[Session] = None) -> int:
     """The Backdrop of one item whose pictures are Tentacle's. Returns writes.
     Jellyfin appends a Backdrop uploaded without an index, so one is only
     ever uploaded into an item with none (a replace removes Tentacle's own
-    first, and only when it is the item's one Backdrop)."""
-    if row.backdrop_state in ("left", "theirs"):
+    first, and only when it is the item's one Backdrop). States on record
+    before each write: pending (an upload), removing (a delete)."""
+    if row.backdrop_state in ("left", "theirs", "refused"):
         return 0
     want = wants_backdrop(row, rows)
     if want and row.source == "frame" and db is not None:
         ctx = context(db, item)
         want = not no_frame(subject_of(ctx), ctx)    # an older frame of a game: could show the score (#1148)
-    if not row.backdrop_tag and not want and row.backdrop_state != "pending":
+    if not row.backdrop_tag and not want and row.backdrop_state not in ("pending", "removing"):
         return 0
-    if row.backdrop_tag and want and row.backdrop_from == row.thumb_tag and row.backdrop_tag in _backdrops(item):
+    if row.backdrop_tag and want and row.backdrop_state == "set" and row.backdrop_from == row.thumb_tag \
+            and row.backdrop_tag in _backdrops(item):
         return 0    # up to date (the listing says so; anything else is asked by id)
     iid = row.item_id
     fresh = _item(jf, iid)
@@ -1226,11 +1249,18 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
     if row.backdrop_state == "pending":
         _settle_backdrop(row, tags)
         return 0     # the next pass goes on from what it is now
+    if row.backdrop_state == "removing":
+        if row.backdrop_tag not in tags:
+            _clear_backdrop(row)        # Tentacle's delete went through, its answer lost
+            return 0
+        row.backdrop_state = "set"      # it didn't: as before
     if row.backdrop_tag:
         if row.backdrop_tag not in tags:
             _clear_backdrop(row, "left")    # a person removed or changed it: theirs from now on
             return 0
         if not want:
+            row.backdrop_state = "removing"
+            _save(db)
             jf.remove(iid, "Backdrop", tags.index(row.backdrop_tag))
             _clear_backdrop(row)
             logger.info(f"[Recording art] “{item.get('Name')}”: its background removed (now a title card)")
@@ -1241,6 +1271,8 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
             row.backdrop_from = row.thumb_tag    # someone added one of their own: ours stays as it is
             return 0
         data = jf.image(iid, "Thumb")          # before the old one goes: a failed read changes nothing
+        row.backdrop_state = "removing"
+        _save(db)
         jf.remove(iid, "Backdrop", 0)
         _clear_backdrop(row)
         writes = 2
@@ -1250,14 +1282,16 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
             return 0
         data = jf.image(iid, "Thumb")
         writes = 1
-    # should the answer be lost, the next pass looks at what is there
+    # should the answer be lost (or Tentacle restart), the next pass looks at what is there
     row.backdrop_state, row.backdrop_from = "pending", row.thumb_tag
+    _save(db)
     try:
         jf.upload(iid, "Backdrop", data)
     except requests.HTTPError as e:
         if _refused(e):
-            _clear_backdrop(row)
+            _clear_backdrop(row, "refused" if _refusal(row, "Backdrop") else None)
         raise
+    _refusals.pop((iid, "Backdrop"), None)
     after = _backdrops(_item(jf, iid))
     if not after:
         return writes    # not listed yet: settled next pass
@@ -1319,6 +1353,14 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         if fresh is not None:
             _settle_logo(row, _logo(fresh))
         return 0
+    if row.logo_state == "removing":
+        fresh = _item(jf, iid)
+        if fresh is None:
+            return 0
+        if _logo(fresh) != row.logo_tag:
+            row.logo_tag = row.logo_state = row.logo_lang = None    # Tentacle's delete went through
+            return 0
+        row.logo_state = "set"
     if row.logo_state == "none":
         if not want or not _other_language(row.logo_lang, lang):
             return 0
@@ -1335,7 +1377,9 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
             return 0
         if want and not _other_language(row.logo_lang, lang):
             return 0
-        jf.remove(iid, "Logo")     # no longer a TMDB match, or another language: picked again
+        row.logo_state = "removing"     # no longer a TMDB match, or another language: picked again
+        _save(db)
+        jf.remove(iid, "Logo")
         row.logo_tag = row.logo_state = row.logo_lang = None
         return 1
     if not want:
@@ -1352,10 +1396,7 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     if errors:
         pass_state["tmdb_down"] = True
         return 1    # TMDB down: the next pass
-    if not found or not found.get("logo_path"):
-        row.logo_state, row.logo_lang = "none", lang    # no match any more, or no logo: asked again in another language
-        return 1
-    if lang and found.get("art_lang") and found["art_lang"] != lang:
+    if found and lang and found.get("art_lang") != lang:
         # TMDB's answer from before the language changed (its details not
         # read now): the next pass, and given up in this language after 3
         pass_state["tmdb_down"] = True
@@ -1363,6 +1404,10 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         if _logo_misses[iid] >= 3:
             row.logo_state, row.logo_lang = "none", lang
             _logo_misses.pop(iid, None)
+        return 1
+    if not found or not found.get("logo_path"):
+        row.logo_state, row.logo_lang = "none", lang    # no match any more, or no logo: asked again in another language
+        _logo_misses.pop(iid, None)
         return 1
     data = _tmdb_image(subject, found["logo_path"], LOGO_SIZE)
     if data is None:
@@ -1384,12 +1429,15 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         row.logo_state = "theirs"
         return 1
     row.logo_state, row.logo_lang = "pending", lang    # as the Backdrop
+    _save(db)
     try:
         jf.upload(iid, "Logo", png, content_type="image/png")
     except requests.HTTPError as e:
         if _refused(e):
-            row.logo_state = row.logo_lang = None
+            row.logo_state = "none" if _refusal(row, "Logo") else None
+            row.logo_lang = lang if row.logo_state else None
         raise
+    _refusals.pop((iid, "Logo"), None)
     after = _item(jf, iid)
     if after is None or not _logo(after):
         return 1     # not listed yet: settled next pass
@@ -1410,6 +1458,10 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
     todo = [(row, items[iid]) for iid, row in rows.items()
             if iid in items and row.state == "set" and row.while_recording != 1 and row.thumb_tag]
     todo.sort(key=lambda ri: ri[1].get("DateCreated") or "", reverse=True)
+    for key in [k for k in _logo_misses if k not in items]:
+        _logo_misses.pop(key, None)     # items gone
+    for key in [k for k in _refusals if k[0] not in items]:
+        _refusals.pop(key, None)
     for row, item in todo:
         if n >= limit or errors >= 2:
             break
@@ -1444,7 +1496,7 @@ def remove_all(db: Session, jf) -> int:
     n = 0
     rows = db.query(RecordingArtwork).filter(RecordingArtwork.state.in_(("set", "left"))).all()
     for row in [r for r in rows if r.primary_tag or r.thumb_tag or r.backdrop_tag or r.logo_tag
-                or "pending" in (r.backdrop_state, r.logo_state)]:
+                or "pending" in (r.backdrop_state, r.logo_state)]:     # ("removing" keeps its tag)
         item = _item(jf, row.item_id)
         if item is not None and row.backdrop_state == "pending":
             _settle_backdrop(row, _backdrops(item))     # sent, its answer lost
@@ -1452,18 +1504,26 @@ def remove_all(db: Session, jf) -> int:
             _settle_logo(row, _logo(item))
         if item is not None and row.backdrop_tag:
             if row.backdrop_tag in _backdrops(item):
+                row.backdrop_state = "removing"
+                db.commit()      # on record first: never read back as a person's
                 jf.remove(row.item_id, "Backdrop", _backdrops(item).index(row.backdrop_tag))
                 _clear_backdrop(row)
-                db.commit()      # gone by Tentacle's hand: never read back as a person's
+                db.commit()
                 n += 1
+            elif row.backdrop_state == "removing":
+                _clear_backdrop(row)             # Tentacle's own delete went through
             else:
                 row.backdrop_state = "left"      # a person removed or changed it
         if item is not None and row.logo_tag:
             if _logo(item) == row.logo_tag:
+                row.logo_state = "removing"
+                db.commit()
                 jf.remove(row.item_id, "Logo")
                 row.logo_tag = row.logo_state = row.logo_lang = None
                 db.commit()
                 n += 1
+            elif row.logo_state == "removing":
+                row.logo_tag = row.logo_state = row.logo_lang = None
             else:
                 row.logo_state = "left"
         # a person's background or logo choice ("left", "theirs") is kept for when it is on again

@@ -480,6 +480,8 @@ class Base(unittest.TestCase):
         J._last.update(blocked=None, note=None)
         J._viewer.update(id=None, at=None)
         J._teams_checked.clear()
+        J._logo_misses.clear()
+        J._refusals.clear()
         lookup = mock.patch.object(J, "schedule_of", None)     # no schedules unless a test gives some
         lookup.start()
         self.addCleanup(lookup.stop)
@@ -1785,9 +1787,15 @@ class BackdropAndLogo(Base):
     GOOD = (_jpeg(), {"YAVG": 100, "YLOW": 20, "YHIGH": 200})
 
     def tmdb(self, found):
+        """TMDB answering `found`, picked in the household's language of the
+        moment (a test's _art_language) unless it says otherwise."""
+        def search(title, year=None, strict=False):
+            if found and "art_lang" not in found and isinstance(J._art_language, mock.Mock):
+                return dict(found, art_lang=J._art_language(None))
+            return found
         t = mock.Mock()
-        t.search_series.side_effect = lambda title, year=None, strict=False: found
-        t.search_movie.side_effect = lambda title, year=None, strict=False: found
+        t.search_series.side_effect = search
+        t.search_movie.side_effect = search
         return t
 
     def tmdb_get(self, logo=None):
@@ -2321,3 +2329,52 @@ class BackdropAndLogo(Base):
         off.enabled = False
         self.run_pass(tmdb=off)
         self.assertIsNone(self.row("r1").logo_state)
+
+    def test_a_deleted_background_whose_answer_was_lost_is_not_taken_for_a_person(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.row("r1").primary_shape = "poster"     # redrawn: the background is replaced
+        self.db.commit()
+        real = self.jf.remove
+
+        def remove(iid, kind, index=None):
+            real(iid, kind, index)
+            if kind == "Backdrop":
+                raise J.requests.Timeout("deleted, no answer")
+        with mock.patch.object(self.jf, "remove", side_effect=remove):
+            self.run_pass()
+        self.assertEqual("removing", self.row("r1").backdrop_state)
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").backdrop_state)
+        self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
+
+    def test_an_upload_jellyfin_keeps_refusing_is_given_up(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        tried = []
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            if kind == "Backdrop":
+                tried.append(iid)
+                e = J.requests.HTTPError("400")
+                e.response = mock.Mock(status_code=400)
+                raise e
+            self.jf.put(iid, kind, "tentacle", data)
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            for _ in range(5):
+                self.run_pass()
+        self.assertEqual(J.REFUSALS, len(tried))
+        self.assertEqual("refused", self.row("r1").backdrop_state)
+
+    def test_the_pending_state_is_on_record_before_the_upload(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        seen = []
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            if kind == "Backdrop":
+                self.db.expire_all()     # what the database has (anything not committed is lost here)
+                seen.append(self.row("r1").backdrop_state)
+            self.jf.put(iid, kind, "tentacle", data)
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
+        self.assertEqual(["pending"], seen)
