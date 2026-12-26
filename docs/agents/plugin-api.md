@@ -93,7 +93,7 @@ Gotchas:
 | GET | `/Tentacle/Offline` | user | GetOffline (asks Tentacle's `/api/offline/where` with the caller's own token: the Offline page's address, can_download) |  |
 | GET | `/Tentacle/MdbList/Ratings` | user | GetRatings |  |
 | POST | `/Tentacle/Notify` | admin | Notify |  |
-| POST | `/Tentacle/Segments/Refresh` | admin | SegmentsController.Refresh (`?itemIds=`: Tentacle found or changed their intro/credits; Jellyfin runs its segment providers for them, overwriting) |  |
+| POST | `/Tentacle/Segments/Refresh` | admin | SegmentsController.Refresh (`?itemIds=`: Tentacle found or changed their intro/credits or a recording's ad breaks; Jellyfin runs its segment providers for them, overwriting) |  |
 | GET | `/Tentacle/TimerCancelled/{timerId}` | admin | TimerCancelled (Tentacle confirms a cancel the plugin passed on) |  |
 | POST | `/Tentacle/Recordings/{itemId}/Retime` | admin | RecordingRetimeController.Retime (Tentacle's after-recording clock check, #869; `?dryRun=true` copies and checks only; `?start=` the programme's start, UTC; 409 while it records) |  |
 | POST | `/Tentacle/Recordings/{itemId}/Premiere` | admin | RecordingRetimeController.Premiere (`?date=` UTC; only when PremiereDate is empty) |  |
@@ -177,7 +177,7 @@ Gotchas:
 | GET | `/TentacleDiscover/RadarrProfiles` | user | GetRadarrProfiles | yes |
 | POST | `/TentacleDiscover/ReplaceCopy/{mediaType}/{tmdbId}` | user | ReplaceCopy | yes |
 | GET | `/TentacleDiscover/Search` | user | SearchDiscover | yes |
-| GET | `/TentacleSubs/Prefs` | user | SubtitlesController.Prefs (`/api/watch/prefs`, caller's token: their languages, when, skip intro/credits) | web |
+| GET | `/TentacleSubs/Prefs` | user | SubtitlesController.Prefs (`/api/watch/prefs`, caller's token: their languages, when, skip intro/credits/ads) | web |
 | GET | `/TentacleSubs/Status/{itemId}` | user | SubtitlesController.Status (`/api/subtitles/{id}/status`: being read / ready, % and time left) | web |
 | POST | `/TentacleSubs/Another/{itemId}` | user | SubtitlesController.Another (body `{"language"}`; `/api/subtitles/{id}/another`, 20-min client: may read the title's sound first) | web |
 | GET | `/TentacleDiscover/Season/{tmdbId}/{seasonNumber}` | user | GetSeasonEpisodes | yes |

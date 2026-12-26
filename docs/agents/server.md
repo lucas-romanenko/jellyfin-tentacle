@@ -922,7 +922,8 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
 - **Per person** (`watch_prefs`, columns on `tentacle_users`, None = the
   starting point; starting points in settings `watch_defaults_*` and
   `watch_defaults_kids_*`): languages (several; the first is theirs), when
-  (off / always / foreign), skip intro and skip credits (button / auto / off).
+  (off / always / foreign), skip intro, skip credits and skip commercials in
+  recordings (`skip_ads`) (button / auto / off; commercials: a button for everyone).
   Defaults: English, off, buttons (kids: intros skip by themselves). Only
   the subtitle fields the person chose, or that an admin set in the starting
   point they follow, go to Jellyfin's user configuration
@@ -1010,6 +1011,39 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   in its MediaSegments, which Jellyfin Web, the phone apps and the TV app
   read. Jellyfin Web's skip action per type is per device: the plugin's
   tentacle-subs.js writes each person's choice into it.
+
+## Skip commercial in recordings (`services/ad_breaks.py`, `ad_detect.py`, #875)
+
+- **Why.** Live TV recordings of games carry the broadcaster's ad breaks;
+  Lucas didn't want Comskip or any other program the admin installs, so
+  Tentacle finds them itself with its own ffmpeg. Ads exist only in
+  recordings (provider films/episodes and downloads have none).
+- **Which.** Every finished recording whose RecordingCheck (#869) is done
+  (`ok` / `retimed` / `no_window`; never one still written), newest first,
+  one at a time, already-finished ones too (tables `ad_break_jobs`,
+  `ad_breaks`; `DETECTOR` version: a newer detector works older ones out again
+  from the kept series, no new read). Woken by recording_check after a pass,
+  and on start (after `START_DELAY_S`).
+- **Read.** `/Items/{id}/File` through Jellyfin (key in a header) streamed
+  into one `nice 19` + `ionice idle` ffmpeg pass (`-threads 2`): blackdetect on
+  320x180 grey, RMS every 0.1 s, one grey frame a second (station logo
+  mask), chromaprint fingerprint. While `provider_activity.something_busy()`
+  the feeder stops and closes the response, then resumes with a Range from
+  the same byte. The log line `[Ads] read …` has the CPU seconds.
+- **Detect** (the research's method 5, `Library/Code/Tentacle/Ad breaks
+  research.md` outside the repo): audio repeated in another recording or a
+  kept ad piece (not at the same place in both: show opens), edges grown to
+  black frames while the logo is off; black + silence chains with the logo
+  off between them; nothing in the first/last minute, 20 s to 8 min, every
+  break ends 1 s early. Pure functions, tested on synthetic series.
+- **Kept** in /data/cache/ad_breaks: `<id>.fp` and `<id>.json` per recording;
+  after each read the newest recordings are worked out again (an ad found
+  when it airs again). A recording Jellyfin no longer has loses its rows and
+  files, but its breaks found by repetition are kept as `ads/<id>.fp`
+  (newest `MAX_PIECES`). Weekly `ad_breaks_prune`.
+- **Shown** as Commercial segments by the plugin's provider (recordings
+  supported, `RecordingFiles.IsRecording`); Jellyfin Web's Commercial action
+  and the TV app's COMMERCIAL action follow each person's `skip_ads`.
 
 ## Provider health (`services/provider_health.py`)
 
