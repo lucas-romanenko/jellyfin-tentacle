@@ -59,6 +59,18 @@ In the guide (the Tentacle Android TV app and Jellyfin's web app), **Multi-view*
 - Each channel uses one of your provider's connections (**Streams at once**), unless someone is already watching or recording it. Multi-view starts only when enough are free and never takes one a recording needs: a recording starting within 30 minutes keeps its connection, and one that starts later takes a multi-view channel's connection, like it would a viewer's. Every connection is given back when you leave.
 - Tentacle makes the grid as one picture (1080p, every channel's sound as its own track), so the TV plays one stream. Each channel has its own buffer: when the provider interrupts one (accounts that allow one connection cut the others every few seconds), that tile keeps its last picture and goes quiet until the channel is back, and the rest of the grid plays on. A channel whose picture is stuck (the same few frames over and over) switches to another feed of the same channel when your provider has one. With an Intel CPU it is made on the GPU (Quick Sync) when the container has `/dev/dri` (see [Docker Compose](../getting-started/docker-compose.md#gpu-for-multi-view)); otherwise on the CPU (about one core).
 
+## Replay and Start from beginning
+
+Many providers keep what some channels aired for a few days. Tentacle finds out which ones by itself; there is nothing to set up. Those channels show **↺** next to their number in the guide (the TV app and Jellyfin's web app).
+
+- **Start from beginning:** on a programme that's on now (in the guide's menu for it, or with the ↺ button in the player while you watch it live), it plays from its start. **Watch live** takes you back to live.
+- **Play from the start:** on a programme in the guide that has already aired.
+- **Replay earlier programmes:** in a channel's menu, everything the channel aired that your provider still has, by day (Today, Yesterday, ...).
+- Moving through a replay goes by whole minutes (the provider addresses replays by the minute): press left/right (each press is a minute, they add up) or click the bar.
+- A replay uses one of your provider's connections, like a film. A recording that needs it takes it (the replay stops and says so); a recording never waits for a replay.
+- The list of earlier programmes comes from the guide Tentacle keeps, so right after Tentacle is set up it only goes back as far as your provider's guide does; it fills in over the following days.
+- Providers that send replays as HLS aren't supported yet.
+
 ## Recordings: my teams and rules
 
 **Recordings** (in the sidebar, for everyone) records from the TV guide by itself.

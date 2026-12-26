@@ -1823,6 +1823,55 @@ User docs: `docs/features/live-tv.md`.
   everything and served 95% of the known titles (`may_prune`,
   `end_probation`, setting `provider_address_probation_<pid>`).
 
+### Catch-up (`services/catchup.py`, `routers/catchup.py`, #867)
+
+Replay what a channel aired, or the programme on now from its beginning,
+from the provider's own archive. Nothing to set (no switch, per person or
+household): a channel whose provider keeps an archive has it.
+
+- Which channels: `LiveChannel.catchup_days` / `catchup_source`, rewritten
+  by every channel sync. Xtream: `tv_archive` + `tv_archive_duration` from
+  get_live_streams (source "xc"). M3U: `catchup` (xc, default, append,
+  shift, flussonic/fs) + `catchup-days` + `catchup-source`, or the older
+  `tvg-rec` / `timeshift` (xc) (`m3u_parser.parse_m3u` → `catchup_attrs`).
+  Days are capped at 14 (`MAX_DAYS`).
+- The panel's clock: `_remember_output_formats` keeps
+  `catchup.panel_clock(login answer)` in `livetv_panel_clock_<pid>`
+  (`server_info.timezone` when its offset now agrees with `time_now` vs
+  `timestamp_now`, else the measured offset to 15 min). An M3U provider
+  with an xc archive is logged in once at its first replay to learn it.
+  Xtream timeshift starts are in the panel's LOCAL time: a wrong clock
+  replays the wrong hour.
+- Address (server-side only): xc = `{base}/timeshift/{u}/{p}/{minutes}/
+  {YYYY-MM-DD:HH-MM}/{id}.ts` built from the channel's own stream URL
+  (`/live/u/p/id.ext` or `/u/p/id`); default/append fill the template's
+  placeholders; shift adds `utc=&lutc=`; flussonic
+  `<stream>/archive-<start>-<seconds>.ts`. A provider answering HLS is
+  refused with a plain message (not supported). Redacted like live URLs.
+- What can be replayed (`catchup.plan`): a start inside
+  [now - days, now - 60 s], floored to the minute; the read asks for the
+  programme's end + 15 min (games run over), at least 5 min.
+- What aired: Jellyfin's guide drops programmes once they've aired, so the
+  list comes from `epg_programs`. The guide sync keeps, for catch-up
+  channels' guide ids, the stored programmes that ended before the new
+  feed's first listing for the id (`_keep_aired`), and drops them after 14
+  days; other ids are replaced as before.
+- A replay: POST opens an in-memory session (unguessable id, 12 h); each
+  read takes a "vod" lease (`catchup:<id>`) with the provider's account
+  and limit, so it ranks like a film: a recording takes it
+  (`on_preempt` ends the read), recording protection refuses it. A new
+  read of the same replay (a seek) closes the one before first, so a
+  seek never needs a second connection. Responses give the lease back
+  however they end (`_ReadResponse`).
+- Clients: Jellyfin Web (tentacle-livetv.js: ↺ mark on the channel,
+  "Start from beginning" / "Play from the start" in the programme menu,
+  "Replay earlier programmes" in the channel menu, a "Start from
+  beginning" button in the player while a channel with catch-up plays;
+  its own player `#tentacleReplay` reads web.mp4, minute steps, a bar to
+  click) and the TV app (the same choices, stream.ts in Media3).
+- Live TV only: streamed and downloaded films and episodes already play
+  from anywhere.
+
 ### Multi-view (`services/multiview.py`, `routers/multiview.py`)
 
 The TV app's multi-view: 2-4 channels as one 1920x1080 MPEG-TS picture
