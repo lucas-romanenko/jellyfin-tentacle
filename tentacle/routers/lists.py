@@ -462,7 +462,9 @@ def _fetch_imdb_servarr(list_id: str) -> "ListFetch":
         data = r.json()
         result = []
         for item in data:
-            entry = {}
+            # Said here, not left to TMDB: an untyped title whose film isn't in
+            # the library tagged the show with the same TMDB number.
+            entry = {"media_type": "movie"}
             if item.get("ImdbId"):
                 entry["imdb_id"] = item["ImdbId"]
             if item.get("TmdbId"):
@@ -716,10 +718,12 @@ def store_list_items(lst: ListSubscription, items: list, db: Session) -> dict:
     separately, so a film and a show with the same number are two items (#365).
     An item without a type is a film."""
     # Snapshot existing items before replacing
-    old_keys = {
-        (row.tmdb_id, row.media_type or "movie") for row in
-        db.query(ListItem.tmdb_id, ListItem.media_type).filter(ListItem.list_id == lst.id).all()
+    old = {
+        (row.tmdb_id, row.media_type or "movie"): row for row in
+        db.query(ListItem.tmdb_id, ListItem.media_type, ListItem.poster_path, ListItem.year)
+        .filter(ListItem.list_id == lst.id).all()
     }
+    old_keys = set(old)
     db.query(ListItem).filter(ListItem.list_id == lst.id).delete()
     seen = set()
     stored = 0
@@ -741,14 +745,18 @@ def store_list_items(lst: ListSubscription, items: list, db: Session) -> dict:
         seen.add((tmdb_id, media_type))
         # Clean HTML entities + trailing " (YYYY)" from list-sourced titles
         clean_name, clean_year = clean_list_title(item.get("title"), item.get("year"))
+        # Letterboxd and Trakt give no poster: it comes from TMDB, and when that
+        # doesn't answer the one we had stays (Discover's "From My Lists" shows
+        # only titles with a poster).
+        was = old.get((tmdb_id, media_type))
         db.add(ListItem(
             list_id=lst.id,
             tmdb_id=tmdb_id,
             imdb_id=imdb_id,
             media_type=media_type,
             title=clean_name,
-            year=clean_year,
-            poster_path=item.get("poster_path"),
+            year=clean_year or (was.year if was else None),
+            poster_path=item.get("poster_path") or (was.poster_path if was else None),
         ))
         stored += 1
     db.flush()
