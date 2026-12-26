@@ -550,6 +550,10 @@ def _folder_is_this_copys(db: Session, row: Movie) -> bool:
     strm = Path(row.strm_path)
     folder = strm.parent
     own = {strm.name, strm.with_suffix(".nfo").name}
+    # Its other-language versions (#957) are this copy's own: the in-place
+    # fix removes them, the next sync writes the right film's.
+    from services.dub_versions import version_files
+    own |= {f.name for f in version_files(strm).values()}
     if row.nfo_path:
         own.add(Path(row.nfo_path).name)
     try:
@@ -820,6 +824,10 @@ def _rematch_in_place(db: Session, row: Movie, key: str, new: dict, tags: list, 
             jf.trigger_library_scan(None)
         except Exception:
             pass
+    # Its other-language versions were the wrong film's copies (#957): the
+    # next sync writes the right film's.
+    from services.dub_versions import remove_versions
+    remove_versions(strm)
     _audit_rematch(db, key, old_title, row, tmdb_id, new_tmdb_id, user_name)
     if refreshed is False:
         from models.database import log_activity
@@ -985,6 +993,9 @@ def _rematch_movie(db: Session, tmdb_id: int, new_tmdb_id: int, user_name: Optio
     write_movie_nfo(new_nfo, new, tags)
     chown_path(new_nfo)
     moved = Path(old_strm) != new_strm
+    if not moved:
+        from services.dub_versions import remove_versions
+        remove_versions(new_strm)   # the wrong film's versions (#957)
     if moved:
         delete_movie_files(old_strm)
         if Path(old_strm).exists():

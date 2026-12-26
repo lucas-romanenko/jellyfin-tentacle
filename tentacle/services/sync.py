@@ -1220,6 +1220,12 @@ def _take_over_files(db: Session, media_type: str, tmdb_id: int, client, item: d
     pass like any title's (#154)."""
     if media_type == "movie":
         _repair_movie_strm(client, item, tmdb_id, provider, db)
+        # The other provider's language versions (#957) go with it; this
+        # provider's pass writes its own.
+        row = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+        if row is not None and row.strm_path:
+            from services.dub_versions import remove_versions
+            remove_versions(row.strm_path)
     else:
         _backfill_series_episodes(client, item, tmdb_id, provider, db, slots)
     logger.info(f"[Sync] tmdb:{tmdb_id} now plays from {provider.name} (higher priority)")
@@ -2083,6 +2089,9 @@ def _sweep_one_type(db: Session, Model, media_type: str, root: Path, now: dateti
     for r in confirmed:
         logger.info(f"[VOD sweep] Removing orphaned {media_type}: {r.title} (missing: {r.strm_path})")
         titles.append(r.title)
+        if media_type == "movie":
+            from services.dub_versions import remove_versions
+            remove_versions(r.strm_path)   # #957: alone, one would become the film
         db.delete(r)
     return len(confirmed), titles
 
@@ -2466,6 +2475,18 @@ def sync_provider(
             run.movies_skipped = m_stats["skipped"]
             new_movies_feed = m_feed
             category_stats.update(m_cat_stats)
+            if isinstance(client, XtreamClient):
+                # Other-language copies as versions of the same films (#957).
+                # Never fails the run: what it can't read stays as it was.
+                from services import dub_versions
+                db.commit()   # the run's film counts are kept whatever happens next
+                try:
+                    dub_versions.sync_versions(db, provider, client, cancel_check, progress_callback, m_stats)
+                except SyncCancelledError:
+                    raise
+                except Exception as e:
+                    db.rollback()
+                    logger.warning(f"[Versions] {provider.name}: {type(e).__name__}")  # never the text: it can carry the login
 
         if sync_type in ("full", "series"):
             s_stats, s_feed, s_cat_stats, s_cleanup = _sync_series(

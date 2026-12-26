@@ -32,7 +32,11 @@ public static class WatchPrefs
     /// <param name="SubtitleMode">off | always | foreign.</param>
     /// <param name="SkipIntro">button | auto | off.</param>
     /// <param name="SkipCredits">button | auto | off.</param>
-    public sealed record Prefs(IReadOnlyList<string> Languages, string SubtitleMode, string SkipIntro, string SkipCredits);
+    public sealed record Prefs(IReadOnlyList<string> Languages, string SubtitleMode, string SkipIntro, string SkipCredits)
+    {
+        /// <summary>Gets the name of the film version in their language ("French", #957); empty for the household's own.</summary>
+        public string AudioVersion { get; init; } = string.Empty;
+    }
 
     /// <summary>Forget these people's answers (they changed something).</summary>
     public static void Forget(IEnumerable<Guid> userIds)
@@ -122,6 +126,9 @@ public static class WatchPrefs
             langs.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList(),
             Text("subtitle_mode", "off"),
             Text("skip_intro", "button"),
-            Text("skip_credits", "button"));
+            Text("skip_credits", "button"))
+        {
+            AudioVersion = Text("audio_version", string.Empty),
+        };
     }
 }

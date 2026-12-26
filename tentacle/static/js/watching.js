@@ -40,6 +40,12 @@ function wchRender() {
   add.innerHTML = '<option value="">+ Add a language</option>' + (d.languages || [])
     .filter(l => !langs.includes(l.code))
     .map(l => `<option value="${escHtml(l.code)}">${escHtml(l.name)}${l.own_name && l.own_name !== l.name ? ' · ' + escHtml(l.own_name) : ''}</option>`).join('');
+  const audio = d.audio_language || 'original';
+  document.getElementById('wch-audio').innerHTML = `<option value="original"${audio === 'original' ? ' selected' : ''}>The usual version</option>` +
+    (d.languages || []).map(l => `<option value="${escHtml(l.code)}"${l.code === audio ? ' selected' : ''}>${escHtml(l.name)}${l.own_name && l.own_name !== l.name ? ' · ' + escHtml(l.own_name) : ''}</option>`).join('');
+  document.getElementById('wch-audio-hint').textContent = audio === 'original'
+    ? 'Pick a language and the films your provider also has in it get that version. It plays first for you; anyone can pick it in the film’s versions.'
+    : `Films your provider also has in ${_wchName(audio)} get a ${_wchName(audio)} version, which plays first for you.${d.subtitle_mode === 'foreign' ? '' : ` Downloaded films start in ${_wchName(audio)} when they have it.`} It reaches your films within a few minutes.`;
   for (const [name, value] of [['wch-mode', d.subtitle_mode], ['wch-intro', d.skip_intro], ['wch-credits', d.skip_credits]]) {
     document.querySelectorAll(`input[name="${name}"]`).forEach(r => { r.checked = r.value === value; });
   }
@@ -126,11 +132,15 @@ async function famRenderWatchDefaults() {
     WCH_CHOICES[field].map(([v, t]) => `<option value="${v}"${v === value ? ' selected' : ''}>${escHtml(t)}</option>`).join('') + '</select>';
   const lang = (who, value) => `<select class="form-input" data-who="${who}" data-field="subtitle_languages" onchange="famSaveWatchDefault(this)" aria-label="Subtitle language">` +
     d.languages.map(l => `<option value="${l.code}"${l.code === value ? ' selected' : ''}>${escHtml(l.name)}</option>`).join('') + '</select>';
+  const audio = (who, value) => `<select class="form-input" data-who="${who}" data-field="audio_language" onchange="famSaveWatchDefault(this)" aria-label="Films in">` +
+    `<option value="original"${value === 'original' ? ' selected' : ''}>The usual version</option>` +
+    d.languages.map(l => `<option value="${l.code}"${l.code === value ? ' selected' : ''}>${escHtml(l.name)}</option>`).join('') + '</select>';
   box.innerHTML = [['grownups', 'Grown-ups'], ['kids', 'Kids']].map(([who, label]) => {
     const p = d[who];
     return `<div class="wch-col"><div class="wch-who">${label}</div>
       <div class="form-group"><label class="form-label">Subtitles in</label>${lang(who, p.subtitle_languages[0])}</div>
       <div class="form-group"><label class="form-label">Subtitles show</label>${sel(who, 'subtitle_mode', p.subtitle_mode)}</div>
+      <div class="form-group"><label class="form-label">Films in</label>${audio(who, p.audio_language)}</div>
       <div class="form-group"><label class="form-label">Intros</label>${sel(who, 'skip_intro', p.skip_intro)}</div>
       <div class="form-group"><label class="form-label">End credits</label>${sel(who, 'skip_credits', p.skip_credits)}</div></div>`;
   }).join('');

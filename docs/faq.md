@@ -66,6 +66,17 @@ At 3 AM, Tentacle:
 
 Yes. In **Settings → Schedule & notifications**, click **Sync now**: it runs the whole nightly sync (providers, Radarr, Sonarr, lists, TV guide, Jellyfin) right away. To bring in only Radarr/Sonarr, use **Check Radarr** / **Check Sonarr** under Sources → Radarr & Sonarr. Webhook events also trigger immediate syncs.
 
+### Can films play in another language?
+
+Yes, when your provider lists the same films in other-language categories
+(for example "FR - ACTION" or "MOVIES (MULTI)"). Each person picks **Films
+in** on their own Subtitles & skipping page. Films the provider also has in
+that language get it as a version of the same title (nothing new appears
+in the library), and it plays first for that person; anyone can pick it
+from the film's versions. Downloaded films start in that language when
+the file has it. Nobody picks a language: nothing changes. Series aren't
+covered yet (Jellyfin 10.11 would list each language as its own episode).
+
 ### Why was some content skipped during sync?
 
 By default, content that can't be matched to TMDB is skipped. This filters out placeholder entries and garbled titles. You can disable "Require TMDB Match" in the provider settings to include everything.

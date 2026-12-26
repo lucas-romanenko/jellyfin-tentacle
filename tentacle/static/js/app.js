@@ -596,7 +596,7 @@ const PAGE_TITLES = {
   discover: ['Discover', 'Find something new and add it'],
   jellyfin: ['My Home Screen', 'Your Jellyfin home rows and playlists'],
   mychannels: ['My Channels', 'Your favourite Live TV channels'],
-  watching: ['Subtitles & skipping', 'Your subtitles and Skip intro, on every device'],
+  watching: ['Subtitles & skipping', 'Your subtitles, film language and Skip intro, on every device'],
   myyoutube: ['My YouTube', 'Your YouTube channels'],
   recordings: ['Recordings', 'Your teams and what will record'],
   offline: ['Offline', 'Saved on this device to watch with no internet'],
