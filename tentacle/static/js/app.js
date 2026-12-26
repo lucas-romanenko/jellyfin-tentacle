@@ -682,7 +682,11 @@ function showPage(name, tab) {
     : name === 'sources' ? state.sourcesTab : name === 'offline' ? null : tab);
 }
 
-window.addEventListener('popstate', () => { if (state.currentUser) showRouteFromHash(); });
+window.addEventListener('popstate', () => {
+  if (!state.currentUser) return;
+  closeModalsLeftBehind();
+  showRouteFromHash();
+});
 window.addEventListener('hashchange', () => {
   if (!state.currentUser) return;
   const { page, tab } = _routeFromHash();
@@ -2223,8 +2227,17 @@ async function testSonarrWebhookUrl() { await _testWebhook(getSonarrWebhookUrl()
 // keyboard focus, keep Tab inside and give the focus back to the opener (#552)
 let _modalTitleSeq = 0;
 
+// Dialogs filled in and then saved with a button: closing one by accident would
+// lose what was typed, so Escape, Back and a click beside it ask first.
+const MODAL_FORMS = new Set(['modal-add-provider', 'modal-add-list', 'modal-tag-rule', 'modal-rec-rule',
+  'modal-rec-space', 'modal-invite', 'modal-kidschannels', 'modal-categories', 'modal-add-to-radarr']);
+
 function _modalShown(o) {
   return getComputedStyle(o).display !== 'none';
+}
+
+function _openModals() {
+  return [...document.querySelectorAll('.modal-overlay')].filter(m => m.id !== 'setup-overlay' && _modalShown(m));
 }
 
 function _modalTabbables(root) {
@@ -2248,6 +2261,7 @@ function showModal(id) {
       box.setAttribute('aria-labelledby', title.id);
     }
   }
+  watchForBack();
   if (wasOpen) return;
   m._opener = document.activeElement;
   // First control, not ✕ (in a confirmation that is Cancel); ✕ only when there's nothing else yet
@@ -2267,6 +2281,7 @@ function _hideModal(m) {
   m.style.display = 'none';
   const opener = m._opener;
   m._opener = null;
+  m._leaveAsk = null;
   if (hadFocus && opener && opener !== document.body && opener.isConnected) opener.focus();
 }
 
@@ -2274,23 +2289,70 @@ function _hideModal(m) {
 function _syncModalLock() {
   const anyOpen = [...document.querySelectorAll('.modal-overlay')].some(_modalShown);
   document.body.classList.toggle('modal-open', anyOpen);
+  watchForBack();
 }
 
-// Close modal on overlay click
-document.addEventListener('click', e => {
-  if (e.target.classList.contains('modal-overlay')) {
-    _hideModal(e.target);
-    _syncModalLock();
+// Closed by the person, not by its own buttons: ask when that would lose something
+function _dismissModal(m) {
+  if (m._leaveAsk && !confirm(m._leaveAsk)) return;
+  _hideModal(m);
+  _syncModalLock();
+}
+
+// Escape and Back close one thing: the trailer, else the dialog on top. False when nothing was open.
+function _dismissTop() {
+  const trailer = document.getElementById('trailer-overlay');
+  const top = _openModals().pop();
+  if (trailer) trailer.remove();
+  else if (top) _dismissModal(top);
+  return !!(trailer || top);
+}
+
+// Android's Back (button or swipe) closes what is open instead of leaving the
+// page, in browsers that hand it over (CloseWatcher).
+let _backWatcher = null;
+function watchForBack() {
+  if (typeof CloseWatcher === 'undefined') return;
+  const open = !!document.getElementById('trailer-overlay') || _openModals().length > 0;
+  if (open && !_backWatcher) {
+    _backWatcher = new CloseWatcher();
+    _backWatcher.onclose = () => { _backWatcher = null; _dismissTop(); watchForBack(); };
+  } else if (!open && _backWatcher) {
+    _backWatcher.destroy();
+    _backWatcher = null;
   }
+}
+
+// Back went to another page all the same: a dialog about the old one goes with
+// it. One with something filled in stays, so it can still be saved.
+function closeModalsLeftBehind() {
+  document.getElementById('trailer-overlay')?.remove();
+  _openModals().reverse().forEach(m => { if (!m._leaveAsk) _hideModal(m); });
+  _syncModalLock();
+}
+
+// While capturing: a form that redraws itself on a change drops the control it came from
+function _markModalChanged(e) {
+  if (e.type === 'click' && !e.target.matches?.('.genre-chip, .rec-ha')) return;
+  const m = e.target.closest?.('.modal-overlay');
+  if (m && MODAL_FORMS.has(m.id) && !/search/.test(e.target.id || '')) m._leaveAsk = 'Close this without saving? What you filled in is lost.';
+}
+for (const type of ['input', 'change', 'click']) document.addEventListener(type, _markModalChanged, true);
+
+// Close modal on overlay click. Selecting text and letting go beside the box is
+// a click on the overlay too, so the press has to have started there.
+let _pressedOn = null;
+document.addEventListener('mousedown', e => { _pressedOn = e.target; });
+document.addEventListener('click', e => {
+  const pressed = _pressedOn;
+  _pressedOn = null;
+  if (e.target.classList.contains('modal-overlay') && (!pressed || pressed === e.target)) _dismissModal(e.target);
 });
 
 document.addEventListener('keydown', e => {
-  // Close modals on Escape, the top one first so each hands the focus back down the chain
   if (e.key === 'Escape') {
-    [...document.querySelectorAll('.modal-overlay')].reverse().forEach(m => {
-      if (m.id !== 'setup-overlay' && _modalShown(m)) _hideModal(m);
-    });
-    _syncModalLock();
+    // Handled here: the browser would hand the same Escape to the CloseWatcher as well
+    if (_dismissTop()) { e.preventDefault(); watchForBack(); }
     return;
   }
   if (e.key !== 'Tab') return;

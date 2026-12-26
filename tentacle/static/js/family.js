@@ -747,6 +747,7 @@ function famRenderInviteCard(card, lead) {
   document.getElementById('invite-card-note').textContent = 'This is the only time the password is shown. You can give them a new one under People.';
   document.getElementById('invite-share').style.display = navigator.share ? '' : 'none';
   fam.lastCard = card;
+  document.getElementById('modal-invite')._leaveAsk = 'Close this? The password is not shown again.';
 }
 
 function famCopyInvite() { if (fam.lastCard) famCopy(fam.lastCard.message || ''); }
