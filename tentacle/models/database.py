@@ -851,6 +851,28 @@ class DownloadRequest(Base):
     )
 
 
+class PendingFavourite(Base):
+    """A title someone asked for with "Add to my favourites too" (#956): it
+    becomes a favourite of theirs in Jellyfin as soon as it is there, from a
+    download or a provider stream alike (services/pending_favourites.py). One
+    per person per title; the row goes once the favourite is set, or when
+    nothing is coming any more (request cancelled or declined)."""
+    __tablename__ = "pending_favourites"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("tentacle_users.id"), nullable=False, index=True)
+    tmdb_id = Column(Integer, nullable=False, index=True)
+    media_type = Column(String, nullable=False, default="movie")  # movie | series
+    # The person had a request of their own when they asked (a download
+    # request or one waiting for an admin): once it's gone, so is the wish.
+    # False: Radarr/Sonarr already had it (the admin's own add).
+    own_request = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "tmdb_id", "media_type", name="uq_pending_favourite"),
+    )
+
+
 class DownloadHistory(Base):
     """Every download a person sent to Radarr/Sonarr, straight away or approved
     (services/download_history.py). Unlike DownloadRequest (one per person per title,

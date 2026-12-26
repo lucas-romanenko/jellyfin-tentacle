@@ -4980,6 +4980,10 @@ body.offline-mode .sidebar-footer button { display: none !important; }
       <div id="episode-picker-seasons" class="ep-picker-seasons"></div>
       <div id="episode-picker-loading" style="text-align:center;padding:16px;color:var(--text3);display:none">Loading seasons...</div>
     </div>
+    <div class="form-group" id="add-arr-favourite-row" style="display:none;align-items:center;gap:8px">
+      <input type="checkbox" id="add-arr-favourite">
+      <label class="form-label" for="add-arr-favourite" style="margin:0;cursor:pointer">Add to my favourites too</label>
+    </div>
     <div class="modal-footer">
       <button class="btn btn-secondary" onclick="closeModal('modal-add-to-radarr')">Cancel</button>
       <button class="btn btn-primary" id="add-radarr-confirm-btn" onclick="confirmAddToArr()">Add</button>

@@ -111,6 +111,20 @@ the row's own `date_added` is in the window), then triggers a Jellyfin
 library scan. Sonarr not answering keeps the download path. Keep VOD on a series
 duplicate releases the row the same way and deletes the request.
 
+**"Add to my favourites too"** (#956): `favourite: true` on add-to-radarr/sonarr
+(also kept when the request waits for an admin) stores a `PendingFavourite`
+(person, tmdb id, kind). `services/pending_favourites.settle()` sets the
+favourite in Jellyfin as that person (`POST /UserFavoriteItems/{id}?userId=`)
+once the title is in Jellyfin (fresh TMDB → item map or the stored
+`jellyfin_item_id`, never while `download_readiness` holds it back) and the
+person may open it. A row goes when the person's own request is gone
+(DownloadRequest, pending/failed MediaRequest; someone else's copy doesn't
+count; `own_request` false = Radarr/Sonarr already had it, kept while they do),
+after 90 days, or with the person. Wishes are only kept for adds that went
+through (added, already there, or waiting for an admin). It runs right
+after the add, on `download_readiness.end(ready=True)` and every 10 minutes
+(the stream path: the VOD sync's .strm shows up in Jellyfin's map).
+
 **"Download more episodes"** on a VOD series: the client loads TMDB seasons,
 VOD episodes and Sonarr episodes in parallel; the picker shows VOD
 episodes ("VOD") and downloaded ones ("DL") as checked and disabled, and

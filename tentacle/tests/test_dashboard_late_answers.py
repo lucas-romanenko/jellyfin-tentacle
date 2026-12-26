@@ -17,7 +17,8 @@ from dashboard_js import DOM_STUB, HAVE_NODE, functions, node
 
 SRC = functions("pages.js", [
     "_detailOpening", "showMediaDetail", "_watchOk", "_watchTarget", "watchButtons",
-    "_resetEpisodePicker", "_resetManageMode", "_profileOptionsHtml", "_arrAddLabel", "showAddToArrModal",
+    "_resetEpisodePicker", "_resetManageMode", "_profileOptionsHtml", "_arrAddLabel", "_arrFavouriteRow",
+    "showAddToArrModal",
 ])
 
 HARNESS = DOM_STUB + r"""
