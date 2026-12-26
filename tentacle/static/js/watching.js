@@ -45,7 +45,7 @@ function wchRender() {
     (d.languages || []).map(l => `<option value="${escHtml(l.code)}"${l.code === audio ? ' selected' : ''}>${escHtml(l.name)}${l.own_name && l.own_name !== l.name ? ' · ' + escHtml(l.own_name) : ''}</option>`).join('');
   document.getElementById('wch-audio-hint').textContent = audio === 'original'
     ? 'Pick a language and the films your provider also has in it get that version. It plays first for you; anyone can pick it in the film’s versions.'
-    : `Films your provider also has in ${_wchName(audio)} get a ${_wchName(audio)} version, which plays first for you. Downloaded films start in ${_wchName(audio)} when they have it. It reaches your films within a few minutes.`;
+    : `Films your provider also has in ${_wchName(audio)} get a ${_wchName(audio)} version, which plays first for you.${d.subtitle_mode === 'foreign' ? '' : ` Downloaded films start in ${_wchName(audio)} when they have it.`} It reaches your films within a few minutes.`;
   for (const [name, value] of [['wch-mode', d.subtitle_mode], ['wch-intro', d.skip_intro], ['wch-credits', d.skip_credits]]) {
     document.querySelectorAll(`input[name="${name}"]`).forEach(r => { r.checked = r.value === value; });
   }

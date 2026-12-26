@@ -211,7 +211,7 @@ JELLYFIN_MODE = {"off": "OnlyForced", "always": "Always", "foreign": "Smart"}
 # What a mode set in Jellyfin means here. "Default" (Jellyfin's own, the
 # file's default-flagged track) has no counterpart: it is left as it is.
 FROM_JELLYFIN_MODE = {"None": "off", "OnlyForced": "off", "Always": "always", "Smart": "foreign"}
-SUBTITLE_FIELDS = ("subtitle_languages", "subtitle_mode", "audio_language")
+SUBTITLE_FIELDS = ("subtitle_languages", "subtitle_mode")
 
 
 def chosen_defaults(db, kids: bool = False) -> set:
@@ -229,15 +229,6 @@ def jellyfin_configuration(current: dict, prefs: dict, fields=SUBTITLE_FIELDS) -
     A field already meaning the same in Jellyfin is left as it is."""
     conf = dict(current or {})
     first = prefs["subtitle_languages"][0]
-    if "audio_language" in fields and "audio_language" in prefs:
-        audio = prefs["audio_language"]
-        if audio != ORIGINAL:
-            if normalize(conf.get("AudioLanguagePreference")) != audio:
-                conf["AudioLanguagePreference"] = audio
-        elif normalize(conf.get("AudioLanguagePreference")) not in ("", first):
-            # Back to the household's version: no other audio first. (Subtitles
-            # "only when the audio isn't mine" sets their language again below.)
-            conf["AudioLanguagePreference"] = None
     if "subtitle_languages" in fields and normalize(conf.get("SubtitleLanguagePreference")) != first:
         conf["SubtitleLanguagePreference"] = first
     if "subtitle_mode" in fields:
@@ -246,6 +237,31 @@ def jellyfin_configuration(current: dict, prefs: dict, fields=SUBTITLE_FIELDS) -
         if prefs["subtitle_mode"] == "foreign" and not (conf.get("AudioLanguagePreference") or "").strip():
             conf["AudioLanguagePreference"] = normalize(conf.get("SubtitleLanguagePreference")) or first
     return conf
+
+
+def _audio_written_key(user: TentacleUser) -> str:
+    return f"watch_audio_written_{user.id}"
+
+
+def jellyfin_audio(current: dict, prefs: dict, written: str) -> tuple:
+    """(configuration, what Tentacle has written now) for "Films in" (#957):
+    their language becomes Jellyfin's audio preference, so a downloaded file
+    starts in it. Not with subtitles "only when the sound isn't in my
+    language": Jellyfin's Smart mode compares the sound with that same
+    preference, which must stay their subtitle language. Only a value
+    Tentacle wrote itself (`written`) is ever taken back; one a person set
+    in Jellyfin stays."""
+    conf = dict(current or {})
+    audio = prefs.get("audio_language") or ORIGINAL
+    have = normalize(conf.get("AudioLanguagePreference"))
+    if audio != ORIGINAL and prefs.get("subtitle_mode") != "foreign":
+        if have != audio:
+            conf["AudioLanguagePreference"] = audio
+        return conf, audio
+    if written and have == written:
+        conf["AudioLanguagePreference"] = (prefs["subtitle_languages"][0]
+                                           if prefs.get("subtitle_mode") == "foreign" else None)
+    return conf, ""
 
 
 def adopt_from_jellyfin(db, user: TentacleUser, current: dict) -> bool:
@@ -298,10 +314,14 @@ def sync_to_jellyfin(db, user: TentacleUser, reset: bool = False) -> bool:
         chosen = chosen_defaults(db, kids=bool(user.kids_level))
         fields = [f for f in SUBTITLE_FIELDS if reset or prefs["own"][f] or f in chosen]
         wanted = jellyfin_configuration(current, prefs, fields)
-        if wanted == current:
-            return True
-        r = requests.post(f"{url}/Users/{user.jellyfin_user_id}/Configuration", json=wanted, headers=headers, timeout=10)
-        r.raise_for_status()
+        written = get_setting(db, _audio_written_key(user), "") or ""
+        wanted, now_written = jellyfin_audio(wanted, prefs, written)
+        if wanted != current:
+            r = requests.post(f"{url}/Users/{user.jellyfin_user_id}/Configuration", json=wanted, headers=headers,
+                              timeout=10)
+            r.raise_for_status()
+        if now_written != written:
+            set_setting(db, _audio_written_key(user), now_written)
         return True
     except Exception as e:
         logger.warning(f"[Watch] {user.display_name}'s subtitle choice not written to Jellyfin: {type(e).__name__}")

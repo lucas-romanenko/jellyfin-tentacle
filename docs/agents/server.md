@@ -935,8 +935,10 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
 - **Films in** (`audio_language`, #957): per person, on the same page (and a
   household starting point under Server → People): `original` (the usual
   version, default) or a language code. Written to Jellyfin's
-  AudioLanguagePreference (downloads start in that track; back to `original`
-  clears one that isn't their subtitle language). `audio_version` (e.g.
+  AudioLanguagePreference (downloads start in that track), except with
+  subtitles "foreign" (Smart compares the sound with that preference, so it
+  stays their subtitle language); only a value Tentacle wrote
+  (`watch_audio_written_<id>`) is ever taken back. `audio_version` (e.g.
   "French") tells the plugin which version to put first
   (VersionOrderFilter). The household's wanted languages drive
   `services/dub_versions.py` (pipelines.md "VOD sync runs"); a change that

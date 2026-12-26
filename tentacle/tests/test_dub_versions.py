@@ -175,13 +175,34 @@ class Versions(Base):
     def test_gone_from_a_complete_read_removed_kept_on_a_failed_one(self):
         self.pick(self.gran, "fre")
         self.run_sync()
-        self.listings["10"], self.listings["11"] = [], []
+        other = [{"stream_id": 901, "name": "FR - Autre", "tmdb": "2"}]
+        self.listings["10"], self.listings["11"] = list(other), list(other)
         self.run_sync(fail={"30"})                 # one category down: nothing removed
         self.assertIn("Heat (1995) - French.strm", self.files(self.heat))
         self.assertIn("Up (2009) - Multi-language.strm", self.files(self.up))
         self.run_sync()                            # everything read: the French copy is gone
         self.assertEqual(self.files(self.heat), ["Heat (1995).strm"])
         self.assertIn("Up (2009) - Multi-language.strm", self.files(self.up))
+
+    def test_an_empty_answer_removes_nothing(self):
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.listings["10"], self.listings["11"] = [], []
+        self.run_sync()                            # FR categories answer []: kept
+        self.assertIn("Heat (1995) - French.strm", self.files(self.heat))
+
+    def test_nothing_ever_written_no_folder_is_listed(self):
+        from services import dub_versions
+        from unittest import mock
+        with mock.patch.object(dub_versions, "version_files", side_effect=AssertionError("listed")):
+            self.run_sync()
+
+    def test_fix_it_in_place_still_possible_with_versions(self):
+        from services.wrong_match import _folder_is_this_copys
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.assertIn("Heat (1995) - French.strm", self.files(self.heat))
+        self.assertTrue(_folder_is_this_copys(self.db, self.heat))
 
     def test_film_without_its_own_file_loses_its_versions(self):
         self.pick(self.gran, "fre")
@@ -199,13 +220,24 @@ class Versions(Base):
         delete_movie_files(self.heat.strm_path)
         self.assertFalse(folder.exists())
 
+    def test_waiting_shows_the_film_counts(self):
+        from services import dub_versions, sync
+        from unittest import mock
+        seen = []
+        self.pick(self.gran, "fre")
+        with mock.patch.object(sync, "_pause_between_categories",
+                               side_effect=lambda c, db, cb, phase, cat, stats: seen.append(stats)):
+            dub_versions.sync_versions(self.db, self.p, Client(self.listings), progress_stats={"new": 40})
+        self.assertTrue(seen and all(s == {"new": 40} for s in seen))
+
     def test_someone_elses_file_is_never_touched(self):
         self.pick(self.gran, "fre")
         other = Path(self.heat.strm_path).with_name("Heat (1995) - Directors Cut.strm")
         other.write_text("x")
         self.run_sync()
-        self.listings["10"], self.listings["11"] = [], []
+        self.listings["10"] = self.listings["11"] = [{"stream_id": 901, "name": "FR - Autre", "tmdb": "2"}]
         self.run_sync()
+        self.assertNotIn("Heat (1995) - French.strm", self.files(self.heat))
         self.assertTrue(other.exists())
 
 
@@ -227,15 +259,28 @@ class Prefs(Base):
         self.assertEqual(W.for_person(self.db, self.me)["audio_language"], "spa")
         self.assertEqual(dub_versions.wanted_languages(self.db), {"spa"})
 
-    def test_jellyfin_gets_the_audio_language(self):
+    def test_jellyfin_gets_the_audio_language_and_takes_back_only_its_own(self):
         from services import watch_prefs as W
         W.save_person(self.db, self.gran, {"audio_language": "fre"})
-        conf = W.jellyfin_configuration({"AudioLanguagePreference": None}, W.for_person(self.db, self.gran),
-                                        ("audio_language",))
-        self.assertEqual(conf["AudioLanguagePreference"], "fre")
+        conf, written = W.jellyfin_audio({"AudioLanguagePreference": None}, W.for_person(self.db, self.gran), "")
+        self.assertEqual((conf["AudioLanguagePreference"], written), ("fre", "fre"))
         W.save_person(self.db, self.gran, {"audio_language": "original"})
-        conf = W.jellyfin_configuration(conf, W.for_person(self.db, self.gran), ("audio_language",))
-        self.assertIsNone(conf["AudioLanguagePreference"])
+        conf, written = W.jellyfin_audio(conf, W.for_person(self.db, self.gran), written)
+        self.assertEqual((conf["AudioLanguagePreference"], written), (None, ""))
+        # One they set in Jellyfin themselves (anime in Japanese) is never cleared
+        conf, written = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
+        self.assertEqual((conf["AudioLanguagePreference"], written), ("jpn", ""))
+        W.reset_person(self.db, self.gran)
+        conf, _ = W.jellyfin_audio({"AudioLanguagePreference": "jpn"}, W.for_person(self.db, self.gran), "")
+        self.assertEqual(conf["AudioLanguagePreference"], "jpn")
+
+    def test_subtitles_when_the_sound_isnt_mine_keep_the_comparison(self):
+        from services import watch_prefs as W
+        W.save_person(self.db, self.gran, {"audio_language": "fre", "subtitle_mode": "foreign"})
+        p = W.for_person(self.db, self.gran)
+        conf = W.jellyfin_configuration({}, p, W.SUBTITLE_FIELDS)
+        conf, written = W.jellyfin_audio(conf, p, "")
+        self.assertEqual((conf["AudioLanguagePreference"], written), ("eng", ""))
 
     def test_route_accepts_films_in(self):
         from routers.subtitles import _Prefs, _set

@@ -507,7 +507,8 @@ read that row.
   stream number, or the one already written while listed; never the
   film's own stream). Jellyfin shows one title with a version picker, bare
   name first. Removed: languages nobody wants (no provider call), copies a
-  complete read no longer lists (one category unread removes nothing),
+  complete read no longer lists (one category unread or answering with
+  nothing removes nothing),
   films without their own `.strm` (opted out, missing), and with the film
   (`delete_movie_files`, dead-stream remove, Fix it). Only names it would
   write are touched. Series get none: Jellyfin 10.11 lists an episode's

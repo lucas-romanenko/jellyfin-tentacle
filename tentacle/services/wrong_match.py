@@ -550,6 +550,10 @@ def _folder_is_this_copys(db: Session, row: Movie) -> bool:
     strm = Path(row.strm_path)
     folder = strm.parent
     own = {strm.name, strm.with_suffix(".nfo").name}
+    # Its other-language versions (#957) are this copy's own: the in-place
+    # fix removes them, the next sync writes the right film's.
+    from services.dub_versions import version_files
+    own |= {f.name for f in version_files(strm).values()}
     if row.nfo_path:
         own.add(Path(row.nfo_path).name)
     try:

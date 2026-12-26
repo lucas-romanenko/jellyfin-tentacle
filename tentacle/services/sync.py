@@ -2470,8 +2470,9 @@ def sync_provider(
                 # Other-language copies as versions of the same films (#957).
                 # Never fails the run: what it can't read stays as it was.
                 from services import dub_versions
+                db.commit()   # the run's film counts are kept whatever happens next
                 try:
-                    dub_versions.sync_versions(db, provider, client, cancel_check, progress_callback)
+                    dub_versions.sync_versions(db, provider, client, cancel_check, progress_callback, m_stats)
                 except SyncCancelledError:
                     raise
                 except Exception as e:

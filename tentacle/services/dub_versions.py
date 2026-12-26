@@ -34,10 +34,13 @@ nothing is read and nothing is written (the sync writes exactly what it did).
 """
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
+
+_soon_guard = threading.Lock()
 
 MULTI = "multi"
 MULTI_LABEL = "Multi-language"
@@ -202,11 +205,18 @@ def _stream_number(strm: Path) -> Optional[int]:
     return ref[1] if ref else None
 
 
-def sync_versions(db, provider, client, cancel_check=None, progress_callback=None) -> dict:
+# Set once a version was written: with nobody picking a language, the sync
+# looks for versions to remove only while this says there may be some.
+WRITTEN_SETTING = "dub_versions_written"
+
+
+def sync_versions(db, provider, client, cancel_check=None, progress_callback=None,
+                  progress_stats: dict = None) -> dict:
     """Write and prune the language versions of this provider's films.
-    Never raises for a provider error: a category that can't be read keeps
-    the versions it gave (only a complete read removes one)."""
-    from models.database import Movie, ProviderCategory
+    Never raises for a provider error: a category that can't be read (or
+    answers with nothing) keeps the versions it gave; only a complete read
+    removes one. `progress_stats`: the film counts shown while it waits."""
+    from models.database import Movie, ProviderCategory, get_setting, set_setting
     from services.sync import (_read_category, _pause_between_categories, _refused_reason,
                                _provider_tmdb_hint, _write_strm, chown_path)
     stats = {"written": 0, "removed": 0, "categories": 0, "unread": 0}
@@ -218,8 +228,14 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         return None if row.strm_disabled or row.tmdb_id <= 0 or not p.is_file() else p
 
     if not codes:
+        if (get_setting(db, WRITTEN_SETTING, "") or "") != "1":
+            return stats
         for row in rows:
             stats["removed"] += remove_versions(row.strm_path)
+        others = db.query(Movie.id).filter(Movie.provider_id != provider.id, Movie.strm_path.isnot(None),
+                                           Movie.provider_id.isnot(None)).first()
+        if not others:
+            set_setting(db, WRITTEN_SETTING, "")
         if stats["removed"]:
             logger.info(f"[Versions] {provider.name}: {stats['removed']} language version(s) removed "
                         f"(nobody picks another language)")
@@ -239,7 +255,7 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             complete = False
             break
         _pause_between_categories(client, db, progress_callback, "movies",
-                                  f"Other languages: {cat.category_name}", stats)
+                                  f"Other languages: {cat.category_name}", progress_stats or {})
         try:
             streams = _read_category(client, client.get_vod_streams, cat, cancel_check)
         except Exception as e:
@@ -248,6 +264,12 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             complete = False
             stats["unread"] += 1
             logger.info(f"[Versions] {cat.category_name}: not read ({type(e).__name__})")
+            continue
+        if not streams:
+            # One empty answer is no proof the copies are gone (the films'
+            # own sync guards the same way): nothing is removed this time.
+            complete = False
+            stats["unread"] += 1
             continue
         stats["categories"] += 1
         code = category_language(cat.category_name)
@@ -275,6 +297,8 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             path = version_path(main, code)
             try:
                 if not (path.is_file() and path.read_text(encoding="utf-8").strip() == url):
+                    if (get_setting(db, WRITTEN_SETTING, "") or "") != "1":
+                        set_setting(db, WRITTEN_SETTING, "1")
                     _write_strm(path, url)
                     chown_path(path)
                     stats["written"] += 1
@@ -293,39 +317,60 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
 
 # ── a person picked a language: their films get it now, not tomorrow ──────
 
-_soon_lock = None
-_soon_again = False
+_soon = {"running": False, "again": False}
 
 
 def refresh_soon() -> None:
     """Run the versions pass for every Xtream provider in the background
-    (one at a time, after any VOD sync running now). Called when someone's
-    "Films in" changes."""
+    (one at a time, after any VOD sync running now), then have Jellyfin scan
+    for the files it added or removed. Called when the household's film
+    languages change; a change during a pass runs one more pass."""
     import threading
-    global _soon_lock, _soon_again
-    if _soon_lock is None:
-        _soon_lock = threading.Lock()
-    if not _soon_lock.acquire(blocking=False):
-        _soon_again = True
-        return
+    with _soon_guard:
+        if _soon["running"]:
+            _soon["again"] = True
+            return
+        _soon["running"] = True
 
     def work():
-        global _soon_again
-        try:
-            while True:
-                _soon_again = False
-                _run_all()
-                if not _soon_again:
-                    break
-        finally:
-            _soon_lock.release()
+        while True:
+            with _soon_guard:
+                _soon["again"] = False
+            changed = 0
+            try:
+                changed = _run_all()
+            except Exception as e:
+                logger.warning(f"[Versions] {type(e).__name__}: {e}")
+            if changed:
+                _scan_jellyfin()
+            with _soon_guard:
+                if not _soon["again"]:
+                    _soon["running"] = False
+                    return
 
     threading.Thread(target=work, name="tentacle-versions", daemon=True).start()
 
 
-def _run_all() -> None:
+def _scan_jellyfin() -> None:
+    import models.database as mdb
+    from services.jellyfin import JellyfinService
+    db = mdb.SessionLocal()
+    try:
+        url = mdb.get_setting(db, "jellyfin_url", "") or ""
+        key = mdb.get_setting(db, "jellyfin_api_key", "") or ""
+        if url and key:
+            JellyfinService(url, key).scan_library_without_cancelling()
+    except Exception as e:
+        logger.warning(f"[Versions] Jellyfin wasn't asked to scan: {type(e).__name__}")
+    finally:
+        db.close()
+
+
+def _run_all() -> int:
+    """Files written or removed, over every provider."""
     import models.database as mdb
     from services import sync
+    changed = 0
     db = mdb.SessionLocal()
     try:
         providers = [p for p in db.query(mdb.Provider).all()
@@ -341,7 +386,8 @@ def _run_all() -> None:
                     client.job_pause = JobPause(db, "the other-language versions", None)
                     client.job_pause.provider = provider
                     client.vod_links = sync.vod_links_for(db, provider)
-                    sync_versions(db, provider, client)
+                    s = sync_versions(db, provider, client)
+                    changed += s["written"] + s["removed"]
                 except Exception as e:
                     db.rollback()
                     logger.warning(f"[Versions] {provider.name}: {type(e).__name__}: {e}")
@@ -349,3 +395,4 @@ def _run_all() -> None:
                     sync._vod_sync_holder = None
     finally:
         db.close()
+    return changed
