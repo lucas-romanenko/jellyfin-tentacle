@@ -7,6 +7,8 @@
 //   Skip or None), at start and whenever Tentacle says they changed.
 // - The subtitles menu shows plain names ("English", "English SDH"): the
 //   plugin already cut it to the person's languages; Jellyfin adds the format.
+//   A title with none in their languages has no subtitles button: with
+//   subtitles always on, a note says "No English subtitles for this title".
 // - Under it: "Subtitles wrong? Get another" (the next one from the subtitle
 //   site, lined up with the sound), for the language that is on.
 // - Jellyfin's "Skip Outro" button says "Skip credits".
@@ -18,7 +20,7 @@
 
   var ACTION = { button: 'AskToSkip', auto: 'Skip', off: 'None' };
   var FORMATS = /\s+-\s+(SUBRIP|SRT|ASS|SSA|WEBVTT|VTT|MOV_TEXT|TX3G|TEXT)$/i;
-  var S = { prefs: null, item: null, asked: 0, note: null, poll: null, busy: false };
+  var S = { prefs: null, item: null, checked: null, asked: 0, note: null, poll: null, busy: false };
 
   function api() { return window.ApiClient; }
   function signedIn() {
@@ -46,7 +48,7 @@
   }
   function loadPrefs() {
     if (!signedIn()) return;
-    call('GET', 'TentacleSubs/Prefs').then(function (p) { S.prefs = p; applySkip(p); }).catch(function () { });
+    call('GET', 'TentacleSubs/Prefs').then(function (p) { S.prefs = p; S.checked = null; applySkip(p); }).catch(function () { });
   }
 
   // ── The player: what plays here ───────────────────────────────────────
@@ -56,9 +58,18 @@
     if (!a || !onPlayer() || Date.now() - S.asked < 3000) return Promise.resolve(S.item);
     S.asked = Date.now();
     return a.getJSON(a.getUrl('Sessions', { DeviceId: a.deviceId() })).then(function (list) {
-      var item = null;
-      (list || []).forEach(function (s) { if (s.NowPlayingItem) item = s.NowPlayingItem; });
+      var item = null, source = null;
+      (list || []).forEach(function (s) {
+        if (s.NowPlayingItem) { item = s.NowPlayingItem; source = s.PlayState && s.PlayState.MediaSourceId; }
+      });
       S.item = item;
+      S.source = source;
+      // Checked once per play of a title and prefs (a prefs reload or leaving the title clears it).
+      if (!item) { S.checked = null; S.checkAt = 0; }
+      // A new title (autoplay's next episode) is checked at once.
+      if (item && item.Id !== S.last) { S.last = item.Id; S.checkAt = 0; S.again = false; }
+      // While Tentacle still reads the title, looked at again at most once a minute.
+      if (item && S.prefs && item.Id !== S.checked && Date.now() >= (S.checkAt || 0)) { S.checked = item.Id; checkNone(item.Id, source); }
       return item;
     }).catch(function () { return S.item; });
   }
@@ -87,7 +98,7 @@
       t.textContent = t.textContent.replace(FORMATS, '');
       var check = el.querySelector('.actionsheetMenuItemIcon, .check');
       if (check && getComputedStyle(check).visibility !== 'hidden' && el.dataset.id !== '-1') selected = t.textContent.trim();
-      el.addEventListener('click', function () { if (el.dataset.id !== '-1') setTimeout(watchReady, 1500); });
+      el.addEventListener('click', function () { if (el.dataset.id !== '-1') setTimeout(function () { watchReady(+el.dataset.id); }, 1500); });
     });
     var lang = selected && langOf(selected);
     var box = sheet.querySelector('.actionSheetScroller') || sheet;
@@ -144,19 +155,30 @@
   }
 
   // A subtitle was picked: say so while Tentacle is still reading it.
-  function watchReady() {
+  function watchReady(index) {
     clearInterval(S.poll);
     askPlaying().then(function (item) {
       if (!item) return;
-      var id = item.Id;
+      var id = item.Id, failed = false;
       var tick = function () {
         if (!onPlayer() || !S.item || S.item.Id !== id) { clearInterval(S.poll); hideNote(); return; }
         call('GET', 'TentacleSubs/Status/' + id).then(function (st) {
           if (st.state === 'running') {
             var left = st.seconds_left != null ? ' — ' + minutes(st.seconds_left) + ' left' : '';
+            failed = false;
             showNote('Getting the subtitles ready' + (st.percent != null ? ' (' + st.percent + '%)' : '') + left + '. They appear by themselves.', true);
           } else if (st.state === 'queued') {
+            failed = false;
             showNote('Getting the subtitles ready: starting' + (st.ahead ? ' after ' + st.ahead + ' other title' + (st.ahead === 1 ? '' : 's') : '') + '. They appear by themselves.', true);
+          } else if (st.state === 'failed') {
+            // Only for a track inside the file (the one Tentacle failed to read), not a file beside it.
+            // Still looked at: the pick may put the title back in line (then the progress shows again).
+            if (failed) { if (++failed > 15) clearInterval(S.poll); return; }
+            failed = 1;
+            stream(id, S.source, index).then(function (m) {
+              if (!failed || !S.item || S.item.Id !== id) return;
+              if (m && !m.IsExternal) showNote('Tentacle couldn’t get these subtitles ready yet. If they don’t appear in a few minutes, this title’s subtitles can’t be read.'); else hideNote();
+            });
           } else {
             clearInterval(S.poll);
             hideNote();
@@ -166,6 +188,54 @@
       tick();
       S.poll = setInterval(tick, 4000);
     });
+  }
+
+  // Their languages in words: "English", "English or French".
+  function theirLanguages() {
+    var p = S.prefs || {}, codes = (p.menu_languages && p.menu_languages.length ? p.menu_languages : p.subtitle_languages) || [];
+    var names = codes.map(function (c) {
+      var hit = (p.languages || []).filter(function (l) { return l.code === c; })[0];
+      return hit ? hit.name : c;
+    });
+    return names.length > 1 ? names.slice(0, -1).join(', ') + ' or ' + names[names.length - 1] : (names[0] || '');
+  }
+
+  // Subtitles always on, and the title has none in their languages (the plugin
+  // lists only theirs, so there is no subtitles button): say so plainly.
+  // The playing version of a title (its source id from the session), else the first.
+  function playingSource(item, sourceId) {
+    var all = (item && item.MediaSources) || [];
+    return all.filter(function (m) { return m.Id === sourceId; })[0] || all[0];
+  }
+  function stream(id, sourceId, index) {
+    var a = api();
+    if (!a) return Promise.resolve(null);
+    return a.getItem(a.getCurrentUserId(), id).then(function (item) {
+      var src = playingSource(item, sourceId);
+      return ((src && src.MediaStreams) || []).filter(function (m) { return m.Index === index; })[0] || null;
+    }).catch(function () { return null; });
+  }
+  function checkNone(id, sourceId) {
+    var a = api(), p = S.prefs;
+    if (!a || !p || p.subtitle_mode !== 'always') return;
+    // Only once Tentacle is done with the title: while it reads or fetches, a
+    // subtitle in their language may still come (checked again on the next look).
+    call('GET', 'TentacleSubs/Status/' + id).then(function (st) {
+      if (st.state === 'queued' || st.state === 'running') { S.again = false; if (S.checked === id) { S.checked = null; S.checkAt = Date.now() + 60000; } return null; }
+      return a.getItem(a.getCurrentUserId(), id);
+    }).then(function (item) {
+      // Only films and episodes: Tentacle reads those (a Live TV channel's
+      // streams are empty until it is opened, and live captions aren't tracks).
+      if (!item || (item.Type !== 'Movie' && item.Type !== 'Episode')) return;
+      var src = playingSource(item, sourceId);
+      if (!src || !S.item || S.item.Id !== id) return;
+      var any = (src.MediaStreams || []).some(function (m) { return m.Type === 'Subtitle'; });
+      if (any || !theirLanguages()) return;
+      // Jellyfin picks up a file Tentacle just wrote a little later: look
+      // once more before saying there are none.
+      if (!S.again) { S.again = true; S.checked = null; S.checkAt = Date.now() + 30000; return; }
+      showNote('No ' + theirLanguages() + ' subtitles for this title.');
+    }).catch(function () { });
   }
 
   function getAnother(lang, label) {
@@ -193,6 +263,8 @@
     document.querySelectorAll('.actionSheet').forEach(tidy);
     creditsWords();
     if (onPlayer()) askPlaying();
+    // Leaving the player starts the next play's check afresh.
+    else if (S.last) { S.checked = null; S.checkAt = 0; S.last = null; }
   }).observe(document.documentElement, { childList: true, subtree: true });
 
   // Tentacle says this person's choices changed (POST /Tentacle/Notify, topic

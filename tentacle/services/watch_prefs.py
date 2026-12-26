@@ -167,12 +167,15 @@ def for_person(db, user: TentacleUser) -> dict:
     # which the plugin puts first for them; "" for the household's own.
     from services.dub_versions import label
     out["audio_version"] = label(out["audio_language"]) or "" if out["audio_language"] != ORIGINAL else ""
-    # What the player's subtitle menu is cut to (the plugin): their own
-    # languages, or the household's an admin set. Empty while both are only
-    # the built-in English: most people never set a subtitle language in
-    # Jellyfin, and cutting to English hid every other track (#1017).
-    chosen = "subtitle_languages" in chosen_defaults(db, kids=bool(user.kids_level))
-    out["menu_languages"] = list(out["subtitle_languages"]) if (langs or chosen) else []
+    # Whether the languages are a choice (theirs or the household's) or only
+    # the built-in starting point. This plugin cuts the menu to
+    # subtitle_languages either way (other languages are never read, so
+    # listing them only offered tracks that sat on "fetching", 26 Dec 2026);
+    # a file on disk with a short list keeps its tracks until someone chooses.
+    out["menu_chosen"] = bool(langs) or "subtitle_languages" in chosen_defaults(db, kids=bool(user.kids_level))
+    # Older plugins read menu_languages, [] meaning "leave the menu as
+    # Jellyfin lists it" (#1017): keep that for them while nobody chose.
+    out["menu_languages"] = list(out["subtitle_languages"]) if out["menu_chosen"] else []
     return out
 
 

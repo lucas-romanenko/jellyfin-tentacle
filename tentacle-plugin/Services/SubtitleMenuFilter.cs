@@ -26,9 +26,11 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// reading Jellyfin would start again. Names are plain ("English",
 /// "English SDH"). The default track Jellyfin picked by the person's
 /// language and mode is kept, or moved to the entry that stands for it.
-/// Nothing changes when Tentacle can't say what the person reads, while
-/// neither they nor the household chose languages, or when the title has
-/// no subtitle in their languages (#1017).
+/// A streamed title (Tentacle VOD) with no subtitle in their languages lists
+/// none; a file on disk keeps the tracks it has (#1017), and while nobody
+/// chose languages (only the built-in English) a file on disk with a short
+/// list (a few languages) is left as it is too. Nothing changes when
+/// Tentacle can't say what the person reads.
 ///
 /// A play (PlaybackInfo) also tells Tentacle the person started the title
 /// (<c>/api/subtitles/playing</c>): it gets that title's subtitles ready
@@ -116,7 +118,7 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
 
             foreach (var source in sources)
             {
-                Filter(source, prefs.Languages);
+                Filter(source, prefs.Languages, prefs.Chosen);
             }
         }
         catch (Exception ex)
@@ -196,11 +198,16 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
         });
     }
 
+    // How many subtitle languages a file on disk may have and still be left
+    // uncut while nobody chose (#1017).
+    public const int ShortList = 4;
+
     /// <summary>
     /// Cut one source's subtitle streams to <paramref name="languages"/>
-    /// (see the class). Returns how many were removed.
+    /// (see the class); <paramref name="chosen"/> false while they are only the
+    /// built-in English. Returns how many were removed.
     /// </summary>
-    public static int Filter(MediaSourceInfo source, IReadOnlyList<string> languages)
+    public static int Filter(MediaSourceInfo source, IReadOnlyList<string> languages, bool chosen = true)
     {
         var streams = source.MediaStreams;
         if (streams is null)
@@ -211,6 +218,15 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
         var wanted = languages.Select(Languages.Normalize).Where(l => l.Length > 0).ToList();
         var subs = streams.Where(s => s.Type == MediaStreamType.Subtitle).ToList();
         if (subs.Count == 0 || wanted.Count == 0)
+        {
+            return 0;
+        }
+
+        var vod = VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path);
+        // Nobody chose (the built-in English): a file on disk with a few
+        // languages ("English · Lithuanian") keeps them (#1017); the cut is
+        // for long lists (a download with 40 languages) and streamed titles.
+        if (!chosen && !vod && subs.Select(s => KeyOf(s).Item1).Distinct().Count() <= ShortList)
         {
             return 0;
         }
@@ -230,12 +246,29 @@ public sealed class SubtitleMenuFilter : IAsyncActionFilter
             keep.Add(s);
         }
 
-        // None of their languages (a film with only Lithuanian subtitles, a
-        // dub with only French ones): the tracks it has, as Jellyfin listed
-        // them, rather than an empty menu (#1017). The cut is for long lists.
-        if (keep.Count == 0)
+        // None of their languages. A streamed title (Tentacle VOD): no
+        // subtitles at all, also while nobody chose (a deliberate change
+        // from #1017 for streams): tracks in other languages or untagged
+        // are never read by Tentacle (subtitles.choose), so picking one sat
+        // on "fetching" while Jellyfin read the whole provider stream; the
+        // web player says "No English subtitles for this title" instead.
+        // A file on disk or a channel:
+        // the tracks it has, as Jellyfin listed them, rather than an empty
+        // menu (#1017: a film with only Lithuanian or untagged subtitles).
+        if (keep.Count == 0 && !vod)
         {
             return 0;
+        }
+
+        // A streamed title with none of theirs still keeps files beside it
+        // (Bazarr's or a person's, in another language): they play without
+        // reading the stream. Only the tracks inside the stream go.
+        if (keep.Count == 0)
+        {
+            foreach (var s in subs.Where(s => s.IsExternal))
+            {
+                keep.Add(s);
+            }
         }
 
         var removed = subs.Where(s => !keep.Contains(s)).ToList();
