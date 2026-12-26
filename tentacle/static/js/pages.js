@@ -5769,10 +5769,13 @@ function renderActivity(data) {
     html += '</div>';
   }
 
-  const searching = data.searching || [];
-  if (searching.length > 0) {
-    html += '<div class="activity-section-title">Searching</div><div class="activity-grid">';
-    html += searching.map(item => {
+  // Not found yet (#907): searched for days, nobody has uploaded it. The
+  // server flags these inside "searching" (older clients list them there).
+  const allSearching = data.searching || [];
+  const searching = allSearching.filter(x => !x.not_found);
+  const notFound = allSearching.filter(x => x.not_found);
+  const searchingCard = item => {
+      const nf = item.not_found;
       const poster = _activityPoster(item.poster_path);
       const waited = _activityWaited(item.waiting_since);
       const reqByLabel = _actFor(item);
@@ -5782,18 +5785,20 @@ function renderActivity(data) {
       const arr = item.media_type === 'series' ? 'Sonarr' : 'Radarr';
       const isShow = item.media_type === 'series';
       const disk = isShow ? (item.episodes_on_disk || 0) : 0;
-      const removeText = busy === 'remove' ? 'Removing…'
-        : armed ? (disk ? `Click again: delete show + ${disk} episode${disk === 1 ? '' : 's'}` : 'Click again: delete + folder')
-        : (disk ? 'Delete show' : 'Remove');
+      const removeText = busy === 'remove' ? (nf ? 'Cancelling…' : 'Removing…')
+        : armed ? (disk ? `Click again: delete show + ${disk} episode${disk === 1 ? '' : 's'}` : (nf ? `Click again: cancel + remove from ${arr}` : 'Click again: delete + folder'))
+        : (disk ? 'Delete show' : (nf ? 'Cancel request' : 'Remove'));
       const removeTitle = disk ? `Delete the whole show from ${arr}, including ${disk} downloaded episode${disk === 1 ? '' : 's'}`
         : `Remove from ${arr}, folder included`;
-      return `<div class="activity-card" data-morph-key="s:${escapeAttr(key)}"${_actOpenAttrs(item)}>
+      return `<div class="activity-card" data-morph-key="${nf ? 'n' : 's'}:${escapeAttr(key)}"${_actOpenAttrs(item)}>
         <div class="activity-poster">${poster}</div>
         <div class="activity-info">
           ${_actTitle(item, escapeAttr(item.title) + (isShow && item.episode ? ' · ' + escapeAttr(_actSearchingLine(item)) : (item.episode ? ' · ' + escapeAttr(item.episode) : '')))}
-          <div class="activity-meta">${escapeAttr(item.year || '')} · Looking for a release ${reqByLabel}</div>
-          ${item.check ? `<div class="activity-check ${escapeAttr(item.check.state)}" title="${escapeAttr(item.check.summary)}">${escapeAttr(item.check.short)}</div>` : ''}
-          <div class="activity-countdown activity-searching">${waited ? 'Searching for ' + escapeAttr(waited) : 'Searching'}</div>
+          <div class="activity-meta">${escapeAttr(item.year || '')} · ${nf ? 'Nobody has it yet' : 'Looking for a release'} ${reqByLabel}</div>
+          ${nf ? `<div class="activity-check none">${escapeAttr(nf.line)}</div>
+          <div class="activity-countdown activity-not-found">Tentacle keeps looking and downloads it when it turns up</div>`
+          : `${item.check ? `<div class="activity-check ${escapeAttr(item.check.state)}" title="${escapeAttr(item.check.summary)}">${escapeAttr(item.check.short)}</div>` : ''}
+          <div class="activity-countdown activity-searching">${waited ? 'Searching for ' + escapeAttr(waited) : 'Searching'}</div>`}
           <div class="activity-actions">
             <button class="activity-act-btn" ${busy ? 'disabled' : ''} onclick="activitySearchAgain('${escapeJS(key)}')">${busy === 'search' ? 'Searching…' : 'Search again'}</button>
             <button class="activity-act-btn" ${busy ? 'disabled' : ''} title="Check what your indexers have and why nothing downloaded; pick a release yourself"
@@ -5805,7 +5810,17 @@ function renderActivity(data) {
           </div>
         </div>
       </div>`;
-    }).join('');
+  };
+  if (searching.length > 0) {
+    html += '<div class="activity-section-title">Searching</div><div class="activity-grid">';
+    html += searching.map(searchingCard).join('');
+    html += '</div>';
+  }
+  if (notFound.length > 0) {
+    html += '<div class="activity-section-title">Not found yet</div>'
+      + '<div class="activity-section-note">Searched for days, and nobody has uploaded these yet. Keep waiting and they download by themselves when they turn up, or cancel the request.</div>'
+      + '<div class="activity-grid">';
+    html += notFound.map(searchingCard).join('');
     html += '</div>';
   }
 

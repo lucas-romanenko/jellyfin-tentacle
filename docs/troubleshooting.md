@@ -68,7 +68,11 @@ Radarr and Sonarr don't record why their automatic searches came up empty, so Te
 - **Held back by your delay profile.** One will be grabbed when the delay ends.
 - **None usable**, with the reasons counted, for example "9 quality not in your profile (best was HDTV-720p), 3 wrong size". Widening the quality profile or size limits in Radarr/Sonarr fixes this for next time.
 
-For a show, the check covers its newest missing episode. Tentacle also runs this check by itself for titles that have been searching for 45 minutes or more, at most every 12 hours per title, so the Searching card shows a short reason ("None usable: quality not in your profile") without you asking.
+For a show, the check covers its newest missing episode. Tentacle also runs this check by itself for titles that have been searching for 45 minutes or more, so the Searching card shows a short reason ("None usable: quality not in your profile") without you asking. It checks again after 12 hours, and each check that says the same as the last waits twice as long for the next (1 day, 2, 4, then weekly), because every check asks every indexer and many limit searches per day. What the checks found is kept when Tentacle restarts.
+
+#### Not found yet
+
+A title whose checks have found no release at all for three days moves from **Searching** to **Not found yet**, with how often and for how long it was searched ("Searched 4 times over 5 days. Nobody has uploaded it yet."). Nobody has to do anything: Radarr/Sonarr keep watching for new uploads, and Tentacle keeps checking, so when it turns up it downloads by itself and whoever asked for it is told when it's ready. If you no longer want it, **Cancel request** (on the dashboard; in Jellyfin and on the TV, open the title and remove it) takes it off your list, and out of Radarr/Sonarr unless someone else asked for it too. Titles whose releases were all turned down by your settings stay under **Searching** with the reasons, since those can be downloaded.
 
 The check lists every release it found. **Download** (or **Download anyway** for one your settings turned down) sends that release straight to your download client, like Interactive Search in Radarr/Sonarr. The list goes stale after about half an hour; if a download says so, press **Check again**.
 
