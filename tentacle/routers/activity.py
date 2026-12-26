@@ -595,7 +595,7 @@ def _format_size(size_bytes) -> str:
 
 def _timeleft_seconds(timeleft) -> float:
     """Radarr/Sonarr's time left ('00:09:00', '1.02:30:00', '00:00:10.5') in seconds."""
-    if not timeleft or not isinstance(timeleft, str):
+    if not timeleft or not isinstance(timeleft, str) or timeleft.startswith("-"):
         return 0.0
     try:
         days = 0
@@ -617,16 +617,19 @@ def _download_speed(sizeleft, timeleft) -> str:
         left = float(sizeleft or 0)
     except (ValueError, TypeError):
         return ""
-    if seconds <= 0 or left <= 0:
+    # The last seconds are rounded to whole seconds by the client: 1.5 s read as
+    # 1 s shows half again the real rate, so the final moments show none.
+    if seconds < 5 or left <= 0:
         return ""
     bps = left / seconds
-    if bps >= 1073741824:
+    # Unit chosen from the rounded figure: 1023.7 KB/s is "1.0 MB/s", not "1024 KB/s".
+    if round(bps / 1048576, 1) >= 1024:
         return f"{bps / 1073741824:.1f} GB/s"
-    if bps >= 10 * 1048576:
+    if round(bps / 1048576, 1) >= 10:
         return f"{bps / 1048576:.0f} MB/s"
-    if bps >= 1048576:
+    if round(bps / 1024) >= 1024:
         return f"{bps / 1048576:.1f} MB/s"
-    if bps >= 1024:
+    if round(bps) >= 1024:
         return f"{bps / 1024:.0f} KB/s"
     return f"{bps:.0f} B/s"
 

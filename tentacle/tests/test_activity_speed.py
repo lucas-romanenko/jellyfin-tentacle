@@ -21,8 +21,18 @@ class SpeedText(unittest.TestCase):
         self.assertEqual(activity._download_speed(3800 * MB, "00:09:00"), "7.0 MB/s")
         self.assertEqual(activity._download_speed(12 * 1024 * 60, "00:01:00"), "12 KB/s")
         self.assertEqual(activity._download_speed(30 * MB * 100, "00:01:40"), "30 MB/s")
-        self.assertEqual(activity._download_speed(2 * 1073741824, "00:00:01"), "2.0 GB/s")
+        self.assertEqual(activity._download_speed(20 * 1073741824, "00:00:10"), "2.0 GB/s")
         self.assertEqual(activity._download_speed(100, "00:01:40"), "1 B/s")
+
+    def test_just_under_a_unit_reads_as_the_next_unit(self):
+        self.assertEqual(activity._download_speed(1023.7 * 1024 * 10, "00:00:10"), "1.0 MB/s")
+        self.assertEqual(activity._download_speed((10 * MB - 1) * 10, "00:00:10"), "10 MB/s")
+        self.assertEqual(activity._download_speed((1024 * MB - 1) * 10, "00:00:10"), "1.0 GB/s")
+
+    def test_the_last_seconds_show_none(self):
+        # whole seconds from the client: 15 MB at 10 MB/s reads "00:00:01"
+        self.assertEqual(activity._download_speed(15 * MB, "00:00:01"), "")
+        self.assertEqual(activity._download_speed(50 * MB, "00:00:05"), "10 MB/s")
 
     def test_days_in_the_time_left(self):
         # 1 day 2 h = 93,600 s
@@ -33,7 +43,7 @@ class SpeedText(unittest.TestCase):
 
     def test_nothing_to_go_on_means_no_speed(self):
         for left, timeleft in [(0, "00:10:00"), (None, "00:10:00"), (MB, ""), (MB, None),
-                               (MB, "00:00:00"), (MB, "garbage"), ("x", "00:01:00")]:
+                               (MB, "00:00:00"), (MB, "garbage"), (50 * MB, "-00:00:05"), ("x", "00:01:00")]:
             self.assertEqual(activity._download_speed(left, timeleft), "", (left, timeleft))
 
 
