@@ -7,6 +7,7 @@ Jellyfin") — the one manual step in an otherwise automatic flow.
 """
 import logging
 import threading
+import time
 
 import requests
 from services.jellyfin_auth import jf_headers
@@ -42,6 +43,34 @@ def _tentacle_providers(jf_url: str, headers: dict) -> list[dict]:
     return found
 
 
+class GuideNotRead(requests.RequestException):
+    """Jellyfin couldn't download Tentacle's guide: it keeps the source and
+    the guide it had."""
+
+
+def _guide_read(jf_url: str, headers: dict, provider_id: str) -> bool:
+    """Have Jellyfin download the new source's guide now (its lineup list is
+    read from the same file, kept for an hour, which the Refresh Guide task
+    then uses). False: it couldn't. A few tries: the task that saving the
+    source starts may be writing the same file at that moment. A slow failure
+    isn't that, and isn't tried again."""
+    started = time.monotonic()
+    for attempt in range(3):
+        if attempt:
+            if time.monotonic() - started > 30:
+                break
+            time.sleep(5)
+        try:
+            r = requests.get(f"{jf_url}/LiveTv/ListingProviders/Lineups", headers=headers,
+                             params={"Id": provider_id, "Type": "xmltv"}, timeout=(10, 120))
+        except requests.RequestException as e:
+            logger.info(f"[LiveTV] Jellyfin didn't say whether it could read the guide: {type(e).__name__}")
+            continue
+        if r.status_code < 500:
+            return True     # read, or a Jellyfin that can't be asked this way: as before
+    return False
+
+
 def _recreate(jf_url: str, headers: dict, path: str, same: list[dict]) -> None:
     """Re-create the listing provider for one Path from its first copy, then
     delete every other copy of that Path. Jellyfin 10.11 can save the provider
@@ -74,6 +103,13 @@ def _recreate(jf_url: str, headers: dict, path: str, same: list[dict]) -> None:
     keep = next((lp for lp in created if lp.get("Id") == reply_id), created[-1])
     saved_anyway = "" if resp is not None and resp.ok else " (Jellyfin saved it, then answered with an error)"
     logger.info(f"[LiveTV] Re-created Tentacle XMLTV listing provider as {keep.get('Id')}{saved_anyway}")
+    if not _guide_read(jf_url, headers, keep["Id"]):
+        # With only a source it can't read, Jellyfin's next refresh empties the
+        # guide and deletes every timer. The old source still has its guide.
+        for lp in created:
+            requests.delete(f"{jf_url}/LiveTv/ListingProviders", params={"Id": lp["Id"]},
+                            headers=headers, timeout=10)
+        raise GuideNotRead("Jellyfin could not read Tentacle's guide; it keeps the guide it has")
     for lp in after:
         if lp.get("Id") and lp.get("Id") != keep.get("Id"):
             requests.delete(f"{jf_url}/LiveTv/ListingProviders", params={"Id": lp["Id"]},
