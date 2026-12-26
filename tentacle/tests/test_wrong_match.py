@@ -323,11 +323,14 @@ class TestWrongMovie(_Base):
         self.assertIn(str(self.tmdb), log.detail)
 
 
+PROBED = [{"Type": "Video"}, {"Type": "Audio", "Language": "eng"}]
+
+
 class TestRuntimeCheck(_Base):
     def listing(self, **probed):
         """probed: tmdb_id -> probed minutes."""
         return [{"Id": f"jf-{t}", "ProviderIds": {"Tmdb": str(t)},
-                 "MediaSources": [{"RunTimeTicks": int(m * 600_000_000)}]} for t, m in probed.items()]
+                 "MediaSources": [{"RunTimeTicks": int(m * 600_000_000), "MediaStreams": PROBED}]} for t, m in probed.items()]
 
     def run_check(self, items):
         self.jf.query_movies_with_media_sources = lambda: items
@@ -342,7 +345,7 @@ class TestRuntimeCheck(_Base):
         cut) is not what the IPTV copy plays -- it must not flag it."""
         self.set_runtime(self.tmdb, 83)
         items = [{"Id": "dl", "ProviderIds": {"Tmdb": str(self.tmdb)}, "Path": "/downloads/Movie 9 (2020)/Movie 9.mkv",
-                  "MediaSources": [{"RunTimeTicks": 8 * 600_000_000}]},
+                  "MediaSources": [{"RunTimeTicks": 8 * 600_000_000, "MediaStreams": PROBED}]},
                  {"Id": f"jf-{self.tmdb}", "ProviderIds": {"Tmdb": str(self.tmdb)}, "Path": "/vod/Movie 9/Movie 9.strm",
                   "MediaSources": [{"RunTimeTicks": 0}]}]
         r = self.run_check(items)
@@ -352,9 +355,9 @@ class TestRuntimeCheck(_Base):
     def test_the_strm_is_still_checked_next_to_a_download(self):
         self.set_runtime(self.tmdb, 100)
         items = [{"Id": "dl", "ProviderIds": {"Tmdb": str(self.tmdb)}, "Path": "/downloads/Movie 9/Movie 9.mkv",
-                  "MediaSources": [{"RunTimeTicks": 100 * 600_000_000}]},
+                  "MediaSources": [{"RunTimeTicks": 100 * 600_000_000, "MediaStreams": PROBED}]},
                  {"Id": f"jf-{self.tmdb}", "ProviderIds": {"Tmdb": str(self.tmdb)}, "Path": "/vod/Movie 9/Movie 9.strm",
-                  "MediaSources": [{"RunTimeTicks": 83 * 600_000_000}]}]
+                  "MediaSources": [{"RunTimeTicks": 83 * 600_000_000, "MediaStreams": PROBED}]}]
         self.assertEqual(1, self.run_check(items)["flagged"])
         self.assertEqual(f"jf-{self.tmdb}", self.db.query(MatchSuspect).one().jellyfin_item_id)
 
@@ -364,8 +367,8 @@ class TestRuntimeCheck(_Base):
         self.set_runtime(self.tmdb, 100)
         items = [{"Id": f"jf-{self.tmdb}", "ProviderIds": {"Tmdb": str(self.tmdb)},
                   "Path": "/vod/Movie 9 (2020)/Movie 9 (2020).strm",
-                  "MediaSources": [{"Id": "mkv-version", "RunTimeTicks": 100 * 600_000_000},
-                                   {"Id": f"jf-{self.tmdb}", "RunTimeTicks": 8 * 600_000_000}]}]
+                  "MediaSources": [{"Id": "mkv-version", "RunTimeTicks": 100 * 600_000_000, "MediaStreams": PROBED},
+                                   {"Id": f"jf-{self.tmdb}", "RunTimeTicks": 8 * 600_000_000, "MediaStreams": PROBED}]}]
         r = self.run_check(items)
         self.assertEqual(1, r["flagged"], "the stream plays 8 min, not the download's 100")
         self.assertEqual(8, self.db.query(MatchSuspect).one().actual_minutes)
@@ -387,6 +390,15 @@ class TestRuntimeCheck(_Base):
         self.set_runtime(self.tmdb, 100)
         items = [{"Id": "x", "ProviderIds": {"Tmdb": str(self.tmdb)}, "MediaSources": [{}]}]
         self.assertEqual(0, self.run_check(items)["checked"])
+
+    def test_the_matched_films_own_length_is_not_a_measurement(self):
+        """An unplayed .strm carries the length of the film it is matched to
+        (#1031); after "Fix it" that is still the old film's, until a play."""
+        self.set_runtime(self.tmdb, 160)
+        items = [{"Id": f"jf-{self.tmdb}", "ProviderIds": {"Tmdb": str(self.tmdb)}, "Path": "/vod/M/M.strm",
+                  "MediaSources": [{"RunTimeTicks": 100 * 600_000_000, "MediaStreams": [{"Type": "Subtitle"}]}]}]
+        self.assertEqual({"checked": 0, "flagged": 0}, self.run_check(items))
+        self.assertEqual(0, self.db.query(MatchSuspect).count())
 
     def test_a_dismissed_flag_stays_dismissed(self):
         self.set_runtime(self.tmdb, 100)
@@ -612,6 +624,12 @@ class TestProbeInfo(_Base):
                  "MediaStreams": [{"Type": "Audio", "Language": "fre"}]}]}
         info = wrong_match.probe_info(self.db, self.movie(self.tmdb))
         self.assertEqual({"minutes": 83, "audio_languages": ["fr"]}, info)
+
+    def test_the_length_of_an_unplayed_film_is_not_the_streams(self):
+        """What Fix it called "it plays 100 minutes" was the wrong film's own
+        length, and films of that length came first."""
+        self.jf.get_item_by_id = lambda _id: {"MediaSources": [{"RunTimeTicks": 100 * 600_000_000, "MediaStreams": []}]}
+        self.assertEqual(NO_PROBE, wrong_match.probe_info(self.db, self.movie(self.tmdb)))
 
     def test_never_played_has_nothing(self):
         self.jf.get_item_by_id = lambda _id: {"MediaSources": []}
