@@ -1326,6 +1326,11 @@ class _StreamSlots:
             return True
         return any(t >= since for t in list(self.pull_starts.get(owner, ())))
 
+    def recording_now(self, owner: str) -> bool:
+        """This owner's running pull is a recording. Safe from worker threads."""
+        return any(l.owner == owner and l.kind == "recording" and not l.preempted
+                   for l in list(self.leases.values()))
+
     # Several providers (#704): each account carries its own number of
     # streams (provider_limit), within the overall ceiling (limit). A pull
     # that names no provider counts against the overall ceiling only.
@@ -1904,6 +1909,32 @@ def _jellyfin_timers(url: str, key: str):
         return r.json()
 
 
+_active_viewer: dict = {}      # an administrator's id (kept for an hour): Jellyfin lists no recording without a user
+
+
+def _jellyfin_active_timer_ids(url: str, key: str) -> "set[str]":
+    """The timer ids of the recordings Jellyfin is making right now
+    (GET /LiveTv/Recordings?IsInProgress=true): a recording whose timer a
+    guide refresh deleted is still in it, a cancelled one isn't. Raises when
+    Jellyfin can't say."""
+    import requests
+    base, headers, wait = url.rstrip("/"), jf_headers(key), (3.0, 5.0)
+    if _active_viewer.get("url") != url or time.monotonic() - _active_viewer["at"] > 3600:
+        with requests.get(f"{base}/Users", headers=headers, timeout=wait) as r:
+            r.raise_for_status()
+            admins = [u for u in r.json() if (u.get("Policy") or {}).get("IsAdministrator")
+                      and not (u.get("Policy") or {}).get("IsDisabled")]
+        if not admins:
+            raise RuntimeError("Jellyfin has no administrator to ask as")
+        admins.sort(key=lambda u: len((u.get("Policy") or {}).get("BlockedTags") or []))
+        _active_viewer.update(url=url, at=time.monotonic(), id=admins[0]["Id"])
+    with requests.get(f"{base}/LiveTv/Recordings", headers=headers, timeout=wait,
+                      params={"UserId": _active_viewer["id"], "IsInProgress": "true", "EnableImages": "false",
+                              "EnableUserData": "false"}) as r:
+        r.raise_for_status()
+        return {i["TimerId"] for i in r.json().get("Items") or [] if i.get("TimerId")}
+
+
 # Tentacle's own M3U tuners (the household lineup since v1.13, and the
 # per-person tuners of v1.11-1.12): Jellyfin names their channels
 # "m3u_" + MD5(tuner URL) + MD5(stream URL) (livetv_lineups.m3u_external_id),
@@ -2064,7 +2095,7 @@ class _RecordingAnswer(set):
     def __init__(self, *args):
         super().__init__(*args)
         self.phases: "dict[str, tuple]" = {}
-        self.held: "set[str]" = set()      # counted only for a timer Jellyfin deleted in its post-padding
+        self.held: "set[str]" = set()      # counted only for a timer Jellyfin deleted while it records
 
 
 _PHASE_ORDER = {"programme": 0, "pre": 1, "post": 2}
@@ -2128,9 +2159,24 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
             out.add(number)
             _add_phase(out.phases, number, _timer_phase(timer, now))
     present = {t.get("Id") for t in items}
+    active = None       # asked once per answer, and only when a timer is gone in its programme
     for tid, expiry in list(_fired_timers.items()):
         number, end = _fired_channels.get(tid) or (None, None)
-        if tid not in present and now < expiry and number is not None and end is not None and now > end:
+        gone = tid not in present and now < expiry and number is not None and end is not None
+        if gone and now <= end:
+            # Gone while its programme is on: someone cancelled it, and the
+            # recording ended with it, or a guide refresh dropped it because
+            # the guide moved the running programme (its id is its start),
+            # and Jellyfin records on to the end it began with. Jellyfin's
+            # own list of running recordings tells the two apart.
+            if active is None:
+                try:
+                    active = _jellyfin_active_timer_ids(url, key)
+                except Exception as e:      # not known: a running pull stays a recording
+                    logger.debug(f"[LiveTV] Jellyfin's running recordings not read: {e}")
+                    active = set(_fired_timers)
+            gone = tid in active
+        if gone:
             # A guide refresh deletes a timer whose programme has left the
             # guide (Jellyfin's RefreshTimers) -- the guide drops a programme
             # once it ends -- while the recording runs on through its
@@ -2168,7 +2214,7 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
 # it fired (_fired_starts) plus the imminent window.
 #
 # _fired_channels: the GuideNumber and programme end (EndDate) of each, so a
-# timer Jellyfin deletes in its post-padding still counts until its padded end.
+# timer Jellyfin deletes while it records still counts until its padded end.
 _fired_timers: "dict[str, datetime]" = {}
 _fired_starts: "dict[str, datetime]" = {}
 _fired_channels: "dict[str, tuple]" = {}
