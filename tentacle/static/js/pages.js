@@ -5750,6 +5750,7 @@ function renderActivity(data) {
       const pct = Math.min(Math.max(dl.progress || 0, 0), 100);
       const epLabel = dl.episode ? ' · ' + escapeAttr(dl.episode) : '';
       const etaLabel = dl.eta ? ' · ' + escapeAttr(dl.eta) : '';
+      const speedLabel = dl.speed ? ' · ' + escapeAttr(dl.speed) : '';
       const sizeLabel = dl.size_remaining ? escapeAttr(dl.size_remaining) + ' left' : '';
       const qualityLabel = dl.quality ? escapeAttr(dl.quality) : '';
       const reqByLabel = _actFor(dl);
@@ -5761,7 +5762,7 @@ function renderActivity(data) {
           <div class="activity-meta">${dl.year || ''}${metaParts ? ' · ' + metaParts : ''} ${reqByLabel}</div>
           <div class="activity-progress">
             <div class="activity-progress-bar"><div class="activity-progress-fill ${statusClass}" style="width:${pct}%"></div></div>
-            <span class="activity-progress-label">${statusLabel} · ${pct.toFixed(1)}%${etaLabel}</span>
+            <span class="activity-progress-label">${statusLabel} · ${pct.toFixed(1)}%${speedLabel}${etaLabel}</span>
           </div>
         </div>
       </div>`;
@@ -7033,11 +7034,11 @@ async function healthRecheckStreams(btn) {
     const r = await api('/api/health/streams/recheck', { method: 'POST' });
     const left = r.remaining ? ` — ${r.remaining} more to check, press again` : '';
     if (r.deferred && !r.rechecked) {
-      toast('Live TV or a recording is running — recheck again when it ends (each test opens a provider stream)', 'info');
+      toast('Something is playing or recording — recheck again when it ends (each test opens a provider stream)', 'info');
     } else if (r.provider_busy && !r.rechecked) {
       toast('The provider is over its connection limit right now — try again in a few minutes', 'info');
     } else {
-      const stopped = r.deferred ? ' — stopped: live TV started' : r.provider_busy ? ' — stopped: provider over its limit' : '';
+      const stopped = r.deferred ? ' — stopped: someone started watching' : r.provider_busy ? ' — stopped: provider over its limit' : '';
       toast(r.cleared.length ? `${r.cleared.length} stream(s) recovered and cleared${stopped || left}` : `${r.rechecked} rechecked — still dead${stopped || left}`,
             r.cleared.length ? 'success' : 'info');
     }

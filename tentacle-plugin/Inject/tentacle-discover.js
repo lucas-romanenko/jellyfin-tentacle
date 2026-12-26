@@ -2081,6 +2081,7 @@
           var progressPct = Math.min(Math.max(dl.progress || 0, 0), 100);
           var epLabel = dl.episode ? ' \u00b7 ' + esc(dl.episode) : '';
           var etaLabel = dl.eta ? esc(dl.eta) : '';
+          var speedLabel = dl.speed ? esc(dl.speed) : '';
           var sizeLabel = dl.size_remaining ? esc(dl.size_remaining) + ' left' : '';
           var qualityLabel = dl.quality ? esc(dl.quality) : '';
 
@@ -2096,7 +2097,7 @@
               '</div>' +
               '<div class="md-act-progress-row">' +
                 '<div class="md-act-progress-bar"><div class="md-act-progress-fill md-act-fill-' + statusClass + '" style="width:' + progressPct + '%"></div></div>' +
-                '<span class="md-act-progress-text">' + progressPct.toFixed(1) + '%' + (etaLabel ? ' \u00b7 ' + etaLabel : '') + '</span>' +
+                '<span class="md-act-progress-text">' + progressPct.toFixed(1) + '%' + (speedLabel ? ' \u00b7 ' + speedLabel : '') + (etaLabel ? ' \u00b7 ' + etaLabel : '') + '</span>' +
               '</div>' +
             '</div>' +
           '</div>';
