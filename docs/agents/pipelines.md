@@ -22,7 +22,11 @@ The code wins where they differ. Internals: [server.md](server.md).
      (#266). One with neither `</movie>` nor `</tvshow>` (a metadata-URL
      NFO, a release `.nfo`) is left alone and not counted as written, else
      every scan triggered a full library scan (#628). The scans run one at
-     a time per app (`_scan_lock`, #268). The tag push lists Jellyfin
+     a time per app (`_scan_lock`, #268). A full tag push ends with the
+     file deciding the "Downloaded ..." tag (`services/stale_download_tags`):
+     an item with only `.strm` files loses it (#1038); an item with a TMDB id
+     and a real file in a library holding a tracked download gets it, with
+     no row (#1042), and the push never takes it off a real file. The tag push lists Jellyfin
      *before* the scan asks Jellyfin for a library scan: during a full
      library scan the 10,000-row listing doesn't answer within 15 s and
      nothing was pushed (#819). That scan never cancels one Jellyfin is
