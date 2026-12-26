@@ -2213,6 +2213,7 @@ def _recording_stream_ids_from_jellyfin(url: str, key: str, m3u_ids=None) -> "se
                 out.held.add(number)
                 grace = timedelta(seconds=_PHASE_GRACE_SECONDS)
                 _add_phase(out.phases, number, ("programme" if now <= end + grace else "post", end))
+                out.until[number] = expiry      # its padded end (#915)
             continue
         if tid not in present or now >= expiry:
             del _fired_timers[tid]
@@ -2366,6 +2367,7 @@ async def _recording_channel_ids(db, force: bool = False, background: bool = Fal
             cache["pending"].add_done_callback(_recording_lookup_done)
         else:
             cache["at"], cache["sids"], cache["answer_issued_at"] = now, set(), now
+            cache["titles"], cache["until"] = {}, {}
     pending = cache["pending"]
     if pending is not None:
         try:
@@ -6112,7 +6114,8 @@ def _protecting_recordings(db, provider_id, account) -> list:
         ch = db.get(LiveChannel, cid) if cid is not None else None
         name = (ch.guide_name or ch.name) if ch is not None else None
         # Its padded end; a reservation ("record now") has none: no time is promised
-        out.append((name or "another channel", titles.get(lease.stream_key) if lease.stream_key else None,
+        # A recording whose channel is unknown is left out: the generic lines say it
+        out.append((name, titles.get(lease.stream_key) if lease.stream_key else None,
                     until.get(lease.stream_key) if lease.stream_key else None))
     return out
 
