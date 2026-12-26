@@ -555,6 +555,38 @@ backdrop: textless first; poster: household language first.
   and language; rechecked weekly while new (60 days) or when Jellyfin brings
   a removed logo back. Existing backdrops are not swapped.
 
+## Trailers (#933)
+
+Jellyfin's own TMDB lookup takes only type Trailer in the library's
+language. Tentacle names one in its `.nfo` files, streamed and downloaded
+alike, with no setting (the household artwork language above decides the
+order).
+
+- Pick (`tmdb.py` `_pick_video`): Trailer, then Teaser (never a clip or
+  featurette for the `.nfo`; Discover's button still falls back to any
+  YouTube video); within a type: household language → none → the title's
+  own → other; official first. The details request asks
+  `include_video_language=<lang>,null,en`; with no trailer/teaser in it and a
+  title in another language, one more `/{movie|tv}/{id}/videos` request for
+  its own language. `nfo_trailer` (a YouTube key) and `trailer_v` go into
+  the cached details; details without `trailer_v` = TRAILER_VERSION are
+  fetched again, and so are details whose extra request TMDB didn't
+  answer (no `trailer_v` kept).
+- `.nfo`: `<trailer>plugin://plugin.video.youtube/?action=play_video&videoid=<key></trailer>`
+  (Jellyfin's saver's form; its reader turns it into the same watch URL
+  its TMDB lookup adds, so no duplicates). Nothing when TMDB has nothing.
+- Titles Jellyfin already has: `services/trailer_check.py`, every 15 min,
+  100 titles, newest first, Tentacle's movies/series only (never the
+  YouTube library), only those whose Jellyfin items list no RemoteTrailers.
+  `add_nfo_trailer` adds the one line to the existing `.nfo` (a `.nfo`
+  with neither `</movie>` nor `</tvshow>` is left), then
+  `/Items/{id}/Refresh` in Default mode (images too, #677) so
+  Jellyfin reads it. `trailer_checks` keeps one row per title; "none" is
+  asked again (fresh from TMDB) weekly while new (60 days); written but
+  still not in Jellyfin: refreshed again a week later.
+- Left out of #933: a YouTube-search fallback for titles TMDB has no video
+  for (a wrong trailer is worse than none), and a Health count.
+
 ## How changes reach the clients
 
 | Channel | Client | How |

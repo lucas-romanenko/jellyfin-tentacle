@@ -30,6 +30,10 @@ TMDB_DEFAULT_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzYTExMzFlMWZlOGQxODdiMzI2O
 # BOM). TMDB titles carry them now and then ("The Birthday\u200b Gift\u200b"),
 # and in a folder name, .nfo title or item name they stop a search for the
 # words from finding it (#888).
+# Bumped when what get_*_details picks as the trailer changes: details
+# cached before are asked again (#933: original-language trailers).
+TRAILER_VERSION = 1
+
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 
 
@@ -384,19 +388,63 @@ class TMDBService:
     # ── Full Details ───────────────────────────────────────────────────────
 
     @staticmethod
-    def _extract_trailer_url(videos_data: dict) -> Optional[str]:
-        """Extract the best YouTube trailer URL from TMDB videos response."""
-        results = videos_data.get("results", []) if videos_data else []
-        # Prefer official trailers, then teasers, then any YouTube video
-        for vtype in ("Trailer", "Teaser"):
-            for v in results:
-                if v.get("site") == "YouTube" and v.get("type") == vtype and v.get("key"):
-                    return f"https://www.youtube.com/watch?v={v['key']}"
-        # Fallback: any YouTube video
+    def _pick_video(videos_data: dict, lang: str = "", original: Optional[str] = None,
+                    types=("Trailer", "Teaser")) -> Optional[dict]:
+        """The best YouTube video of `types` (earlier wins; None = any) from TMDB's
+        videos answer: within a type, the household's language, then one
+        without a language, then the title's own (#933), then any other;
+        official ones before the rest. None when there is none."""
+        from services.artwork_language import _two
+        results = (videos_data or {}).get("results") or []
+        langs = [lang or None, None, _two(original) or None]
+        best = None
         for v in results:
-            if v.get("site") == "YouTube" and v.get("key"):
-                return f"https://www.youtube.com/watch?v={v['key']}"
-        return None
+            if not isinstance(v, dict) or v.get("site") != "YouTube" or not v.get("key"):
+                continue
+            if types is not None and v.get("type") not in types:
+                continue
+            vl = v.get("iso_639_1") or None
+            rank = (types.index(v["type"]) if types else 0, langs.index(vl) if vl in langs else len(langs),
+                    not v.get("official"))
+            if best is None or rank < best[0]:
+                best = (rank, v)
+        return best[1] if best else None
+
+    @classmethod
+    def _extract_trailer_url(cls, videos_data: dict, lang: str = "", original: Optional[str] = None) -> Optional[str]:
+        """The best YouTube trailer URL (Discover's Trailer button): a
+        trailer, then a teaser, then any YouTube video."""
+        v = cls._pick_video(videos_data, lang, original) or cls._pick_video(videos_data, lang, original, types=None)
+        return f"https://www.youtube.com/watch?v={v['key']}" if v else None
+
+    def _apply_trailer(self, result: dict, data: dict, path: str) -> None:
+        """trailer_url and nfo_trailer (#933). The videos appended to the
+        details are the household language's and those without one; with no
+        trailer or teaser among them and a title in another language, one
+        more request adds its own language's (a Turkish film's Turkish
+        trailer). nfo_trailer is the YouTube key of a trailer or teaser only
+        (never a clip or a featurette), or None."""
+        from services import artwork_language as A
+        lang = A.current()
+        videos = data.get("videos") or {}
+        original = data.get("original_language")
+        own = A._two(original)
+        answered = True
+        if own and own != lang and "videos" in data and not self._pick_video(videos, lang, original) \
+                and data.get("id"):
+            try:
+                more = self._request(f"{path}/{int(data['id'])}/videos", {"include_video_language": own})
+            except TMDBConnectionError:
+                more = None
+            answered = more is not None
+            videos = {"results": list(videos.get("results") or []) + list((more or {}).get("results") or [])}
+        result["trailer_url"] = self._extract_trailer_url(videos, lang, original)
+        nfo = self._pick_video(videos, lang, original)
+        result["nfo_trailer"] = nfo["key"] if nfo else None
+        if answered or nfo:
+            # Without it (TMDB didn't answer the extra request) the cached
+            # details are asked again next time, never kept as "no trailer"
+            result["trailer_v"] = TRAILER_VERSION
 
     RELATED_TTL_SECONDS = 7 * 86400
 
@@ -443,11 +491,14 @@ class TMDBService:
 
     @staticmethod
     def _details_params() -> dict:
-        """Credits, videos and the images in the household's language or
-        without text, in the one details request (a few KB more)."""
+        """Credits, videos (the household's language, none, English) and
+        the images in the household's language or without text, in the one
+        details request (a few KB more)."""
         from services.artwork_language import current
         return {"append_to_response": "credits,videos,images",
-                "include_image_language": f"{current()},null"}
+                "include_image_language": f"{current()},null",
+                # English last: the one language most titles have a trailer in
+                "include_video_language": ",".join(dict.fromkeys([current(), "null", "en"]))}
 
     @staticmethod
     def _other_art_language(cached) -> bool:
@@ -455,7 +506,8 @@ class TMDBService:
         household language (an admin changed it), or before artwork
         languages (no logo in it): asked again. "No such title" stays."""
         from services.artwork_language import current
-        return isinstance(cached, dict) and bool(cached) and cached.get("art_lang") != current()
+        return isinstance(cached, dict) and bool(cached) and (
+            cached.get("art_lang") != current() or cached.get("trailer_v") != TRAILER_VERSION)
 
     def _fresh_details(self, cached: dict) -> Optional[dict]:
         """A search or IMDb hit kept with its details: those details again
@@ -534,10 +586,10 @@ class TMDBService:
                 if c.get("job") == "Director"
             ][:3],
             "studios": [s["name"] for s in data.get("production_companies", [])[:3]],
-            "trailer_url": self._extract_trailer_url(data.get("videos", {})),
             "media_type": "movie",
         }
         self._apply_artwork(result, data, "movie")
+        self._apply_trailer(result, data, "movie")
 
         self._cache_set(cache_key, result)
         return result
@@ -579,7 +631,6 @@ class TMDBService:
             ],
             "creators": [c["name"] for c in data.get("created_by", [])[:3]],
             "studios": [s["name"] for s in data.get("production_companies", [])[:3]],
-            "trailer_url": self._extract_trailer_url(data.get("videos", {})),
             "media_type": "series",
             "seasons": [
                 {
@@ -593,6 +644,7 @@ class TMDBService:
             ],
         }
         self._apply_artwork(result, data, "tv")
+        self._apply_trailer(result, data, "tv")
 
         self._cache_set(cache_key, result)
         return result

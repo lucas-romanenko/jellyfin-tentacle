@@ -82,7 +82,8 @@ class NegativeCache(unittest.TestCase):
 
     def test_a_cached_match_is_still_returned(self):
         from services.artwork_language import current
-        full = {"tmdb_id": 348, "title": "Alien", "art_lang": current()}
+        from services.tmdb import TRAILER_VERSION
+        full = {"tmdb_id": 348, "title": "Alien", "art_lang": current(), "trailer_v": TRAILER_VERSION}
         self.tmdb._cache_set("movie_search:alien:1979", full)
         self.assertEqual(full, self.tmdb.search_movie("Alien", "1979"))
         self.tmdb.session.get.assert_not_called()

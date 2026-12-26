@@ -701,6 +701,21 @@ class ArtworkCheck(Base):
     __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_artwork_check"),)
 
 
+class TrailerCheck(Base):
+    """A title Jellyfin had no trailer for, checked against TMDB's videos
+    (services/trailer_check.py, #933)."""
+    __tablename__ = "trailer_checks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    media_type = Column(String, nullable=False)        # movie | series
+    tmdb_id = Column(Integer, nullable=False)
+    # written (put into its .nfo) | has (its .nfo named one already) | none
+    # (TMDB has no trailer or teaser) | no_nfo (no .nfo Tentacle may change)
+    # | failed
+    action = Column(String, nullable=True)
+    checked_at = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_trailer_check"),)
+
+
 class ReleaseCheck(Base):
     """What the release checks of a searching title have found so far
     (services/arr_insight.py, #907), kept across restarts: how often its
