@@ -60,7 +60,8 @@ class GameKey(unittest.TestCase):
     def test_titles_that_arent_games(self):
         for t in ("IIHF World Junior Countdown Show", "SportsCentre - Morning Edition", "Hockey Night at the Rink",
                   "NBA: Inside the NBA", "EuroCup: Team A - ", "Wednesday - ", "Tonight: A - B - C",
-                  "Magazine: Best of the week - highlights of every game this season so far"):
+                  "Magazine: Best of the week - highlights of every game this season so far",
+                  "Tennis: Wimbledon - Highlights", "F1: Grand Prix - Practice", "TSN: SportsCentre - Morning Edition"):
             self.assertIsNone(M.game_key(t), t)
 
 
@@ -137,11 +138,26 @@ class KeywordMatchup(unittest.TestCase):
         items = guide(airing("c2", datetime(2026, 12, 9, 13, 30), "European Cup: Team A - Team B", "Round 6."))
         self.assertEqual(["c2"], kept(P.plan_rule(cup(), items, NOW, None, done)))
 
-    def test_daily_editions_record(self):
-        r = P.Rule(id=6, name="SportsCentre", kind="keywords", terms=["SportsCentre"])
-        items = guide(airing("c1", datetime(2026, 12, 9, 13, 0), "TSN: SportsCentre - Morning Edition", "Monday."),
-                      airing("c1", datetime(2026, 12, 10, 13, 0), "TSN: SportsCentre - Morning Edition", "Tuesday."))
-        self.assertEqual(["c1", "c1"], kept(P.plan_rule(r, items, NOW)))
+    def test_the_same_title_again_is_left_to_the_same_programme_rule(self):
+        # a Test's days, a tournament's rounds: same title, same description;
+        # the teams never make those replays of a recording
+        r = P.Rule(id=6, name="England", kind="keywords", terms=["England"])
+        done = [P.Recorded(datetime(2026, 12, 8, 10, 0), "Cricket: England v India",
+                           description="Live coverage of the first Test from Lord's.")]
+        items = guide(airing("c1", datetime(2026, 12, 9, 10, 0), "Cricket: England v India",
+                             "Live coverage of the first Test from Lord's.", minutes=480))
+        self.assertEqual(["c1"], kept(P.plan_rule(r, items, NOW, None, done)))
+
+    def test_a_renamed_replays_own_replay_is_still_a_second_chance(self):
+        items = guide(airing("c1", WED, "EuroCup: Team A - Team B"),
+                      airing("c2", datetime(2026, 12, 10, 10, 30), "European Cup: Team A - Team B"),
+                      airing("c3", datetime(2026, 12, 11, 21, 45), "European Cup: Team A - Team B"))
+        busy = [P.Window(1, "c9", WED - timedelta(hours=1), WED + timedelta(hours=4), "x", priority=9),
+                P.Window(1, "c9", datetime(2026, 12, 10, 10, 0), datetime(2026, 12, 10, 14, 0), "y", priority=9)]
+        p = P.plan_rule(cup(), items, NOW)
+        P.fit([p], busy, lambda pid: 1)
+        rec = [e.best.airing.pool_key for e in p.events if e.state == "record" and e.chosen is not None]
+        self.assertEqual(["c3"], rec)
 
     def test_an_event_slot_never_makes_the_regular_listing_a_replay(self):
         slot = airing("c1", datetime(2026, 12, 11, 18, 0), "EuroCup: Team A - Team B")

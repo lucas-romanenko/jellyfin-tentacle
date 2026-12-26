@@ -419,9 +419,11 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
     may differ ("EuroCup" live, "European Cup" in the replays). A later
     event of this plan becomes that event's replay (its second chance when
     the first gets no connection); one of a past recording goes to `reruns`.
-    The teams alone never make a replay: the next game of a series, a
-    doubleheader, a weekend pair or a Test's next day has them too, so the
-    description must match, and be one only this game has (one that other
+    Only a renamed title: the same title and description is the
+    same-programme rule's above, and the teams alone never make a replay
+    (the next game of a series, a doubleheader, a weekend pair or a Test's
+    next day has them too), so the description must match, and be one only
+    this game has (one that other
     games in the rule's listings share, "MLB Baseball.", says nothing). Not
     a "Live" listing, a series (SERIES_WORDS in either title), the return
     game (the other team at home), a listing the rule booked already, after
@@ -463,13 +465,17 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
         regular = any(not a.from_event for a in listings)
         booked = any(M.same_game(k, M.game_key(x.title)) and abs(x.start - start) <= GAME_WINDOW
                      for x in recorded)
+        names = {M.fold(M.strip_prefix(a.title)) for a in listings}
         before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
                   and own & g[2] and not (regular and all(a.from_event for a in g[3]))
-                  and not series(g[3])]
+                  and not series(g[3]) and not names & {M.fold(M.strip_prefix(a.title)) for a in g[3]}]
         if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
             g_start, _, _, _, g_rec, g_ev = before[-1]
             if g_ev is not None:
                 a = g_ev.best.airing
+                for later in events:        # its own replays are the game's now (fit's second chances)
+                    if later.replay_of is ev.best:
+                        later.replay_of = g_ev.best
                 ev.replay_of, ev.state = g_ev.best, "replay"
                 ev.reason = f"a replay of “{M.strip_prefix(a.title)}”, {a.start:%H:%M} UTC on {a.channel}"
             else:

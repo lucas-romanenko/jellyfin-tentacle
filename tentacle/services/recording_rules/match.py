@@ -341,6 +341,12 @@ def match_keywords(listing: Listing, terms: list, excludes: list, match_all: boo
 _GAME_SEP = re.compile(r"\s+(-|–|—|vs\.?|v\.?|versus|@|at)\s+", re.I)
 _BARE_SEP = ("vs", "vs.", "v", "v.", "versus", "@")
 _TEAM_WORDS = 5             # a longer side is a sentence, not a team
+# words no team is named with: "Wimbledon - Highlights", "SportsCentre -
+# Morning Edition", "Grand Prix - Practice" aren't games
+_NOT_TEAM = {"highlights", "highlight", "coverage", "round", "day", "edition", "session", "practice",
+             "qualifying", "preview", "review", "show", "magazine", "live", "replay", "recap", "extra",
+             "special", "part", "episode", "week", "weekend", "morning", "afternoon", "evening", "night",
+             "tonight", "today", "classic", "classics", "best", "top", "news", "update", "report", "studio"}
 
 
 def game_key(title: Optional[str]) -> Optional[tuple]:
@@ -358,6 +364,8 @@ def game_key(title: Optional[str]) -> Optional[tuple]:
         return None
     a, b = fold(rest[:seps[0].start()]).strip(), fold(rest[seps[0].end():]).strip()
     if not a or not b or a == b or len(a.split()) > _TEAM_WORDS or len(b.split()) > _TEAM_WORDS:
+        return None
+    if _NOT_TEAM & set(a.split() + b.split()):
         return None
     if sep.startswith("v"):
         return ("vs", frozenset((a, b)))
