@@ -2104,32 +2104,53 @@
         '</div></div>';
     }
 
-    if (searching.length > 0) {
+    // Not found yet (#907): searched for days, nobody has uploaded it. The
+    // server flags these inside "searching"; the cards keep their index in
+    // MD._searching, which opens the title's detail (manage / cancel).
+    var searchingCard = function (item, idx) {
+      var nf = item.not_found;
+      var poster = actPoster(item.poster_path, 'md-act-upcoming-ph');
+      var waited = waitedFor(item.waiting_since);
+      var epLabel = item.episode ? '<div class="md-act-upcoming-type">' + esc(item.episode) + '</div>' : '';
+      var badge = nf ? 'Not found yet' : (waited ? 'Searching \u00b7 ' + esc(waited) : 'Searching');
+      var line = nf
+        ? '<div class="md-act-upcoming-date md-act-check md-act-check-none">' + esc(nf.line) + '</div>'
+        : (item.check
+          ? '<div class="md-act-upcoming-date md-act-check md-act-check-' + escAttr(item.check.state) + '" title="' + escAttr(item.check.summary) + '">' + esc(item.check.short) + '</div>'
+          : '<div class="md-act-upcoming-date">Looking for a release</div>');
+      return '<div class="md-act-upcoming-card" data-searching-idx="' + idx + '" data-morph-key="' + actKey(nf ? 'n' : 's', item.media_type, item.tmdb_id, item.tvdb_id) + '" style="cursor:pointer">' +
+        '<div class="md-act-upcoming-poster">' + poster +
+          '<div class="md-act-countdown-badge md-act-cd-searching">' + badge + '</div>' +
+        '</div>' +
+        '<div class="md-act-upcoming-info">' +
+          '<div class="md-act-upcoming-title">' + esc(item.title) + '</div>' +
+          epLabel + line +
+          forLabel(item, 'div') +
+        '</div>' +
+      '</div>';
+    };
+    var stillSearching = [], notFound = [];
+    searching.forEach(function (item, idx) { (item.not_found ? notFound : stillSearching).push([item, idx]); });
+    var searchIcon = '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>';
+    if (stillSearching.length > 0) {
       html += '<div class="md-act-section">' +
-        '<div class="md-act-section-header">' +
-          '<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>' +
+        '<div class="md-act-section-header">' + searchIcon +
           '<span>Searching</span>' +
-          '<span class="md-act-section-count">' + searching.length + '</span>' +
+          '<span class="md-act-section-count">' + stillSearching.length + '</span>' +
         '</div>' +
         '<div class="md-act-upcoming-grid">' +
-        searching.map(function (item, idx) {
-          var poster = actPoster(item.poster_path, 'md-act-upcoming-ph');
-          var waited = waitedFor(item.waiting_since);
-          var epLabel = item.episode ? '<div class="md-act-upcoming-type">' + esc(item.episode) + '</div>' : '';
-          return '<div class="md-act-upcoming-card" data-searching-idx="' + idx + '" data-morph-key="' + actKey('s', item.media_type, item.tmdb_id, item.tvdb_id) + '" style="cursor:pointer">' +
-            '<div class="md-act-upcoming-poster">' + poster +
-              '<div class="md-act-countdown-badge md-act-cd-searching">' + (waited ? 'Searching \u00b7 ' + esc(waited) : 'Searching') + '</div>' +
-            '</div>' +
-            '<div class="md-act-upcoming-info">' +
-              '<div class="md-act-upcoming-title">' + esc(item.title) + '</div>' +
-              epLabel +
-              (item.check
-                ? '<div class="md-act-upcoming-date md-act-check md-act-check-' + escAttr(item.check.state) + '" title="' + escAttr(item.check.summary) + '">' + esc(item.check.short) + '</div>'
-                : '<div class="md-act-upcoming-date">Looking for a release</div>') +
-              forLabel(item, 'div') +
-            '</div>' +
-          '</div>';
-        }).join('') +
+        stillSearching.map(function (p) { return searchingCard(p[0], p[1]); }).join('') +
+        '</div></div>';
+    }
+    if (notFound.length > 0) {
+      html += '<div class="md-act-section">' +
+        '<div class="md-act-section-header">' + searchIcon +
+          '<span>Not found yet</span>' +
+          '<span class="md-act-section-count">' + notFound.length + '</span>' +
+        '</div>' +
+        '<div class="md-act-section-note">Searched for days, and nobody has uploaded these yet. Keep waiting and they download by themselves when they turn up, or open one to cancel the request.</div>' +
+        '<div class="md-act-upcoming-grid">' +
+        notFound.map(function (p) { return searchingCard(p[0], p[1]); }).join('') +
         '</div></div>';
     }
 

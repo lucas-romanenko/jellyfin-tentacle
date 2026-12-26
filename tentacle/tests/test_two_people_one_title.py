@@ -124,6 +124,18 @@ class SecondSeason(Case):
     def said(self, who):
         return [n.message for n in self.db.query(mdb.Notification).filter(mdb.Notification.user_id == who.id)]
 
+    def test_a_show_without_episodes_yet(self):
+        """Announced only: Sonarr has the show, and no episode of it."""
+        self.sonarr.episodes = []
+        ann, ben = self.ask(self.ann, "all"), self.ask(self.ben, "all")
+        self.assertTrue(self.approve(ann)["ok"])
+        waits = []
+        with mock.patch("services.arr_add.time.sleep", waits.append):
+            out = self.approve(ben)
+        self.assertEqual((True, "approved"), (out["ok"], out["status"]), out["detail"])
+        self.assertLess(sum(waits), 10, "the admin's tap waited for episodes that don't exist")
+        self.assertEqual(2, self.db.query(mdb.DownloadRequest).count(), "Ben isn't told of the first episode")
+
     def test_each_persons_pick_downloads(self):
         ann, ben = self.ask(self.ann, "none", [(1, 1), (1, 2)]), self.ask(self.ben, "none", [(2, 1), (1, 2)])
         self.approve(ann)

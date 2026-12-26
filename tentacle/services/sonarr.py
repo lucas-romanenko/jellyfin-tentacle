@@ -436,11 +436,12 @@ class SonarrService:
             return 10.0
         return max(1.0, min(10.0, sent_at + PICK_DONE_SECONDS - time.monotonic()))
 
-    def _await_series_setup(self, series_id: int, sent_at: Optional[float]) -> tuple:
+    def _await_series_setup(self, series_id: int, sent_at: Optional[float], none_yet: bool = False) -> tuple:
         """Wait until Sonarr has set a new series up: its scan cleared
         addOptions (applied the add's monitor, queued its search) and the
         episodes exist. Returns (episodes, setup_done); episodes is None when
-        the wait ran out."""
+        the wait ran out. `none_yet`: a show that is set up and has no
+        episodes answers [] at once."""
         seen = {"setup_done": False}
 
         def _probe(timeout: float) -> bool:
@@ -451,7 +452,7 @@ class SonarrService:
                 return False
             seen["setup_done"] = True
             episodes = self.get_episodes(series_id, raise_errors=True, timeout=timeout)
-            if not episodes:
+            if not episodes and not none_yet:
                 return False
             seen["episodes"] = episodes
             return True
