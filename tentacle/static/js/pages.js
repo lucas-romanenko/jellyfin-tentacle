@@ -3674,12 +3674,30 @@ async function defaultHomeSuggested() {
   }
 }
 
+// Which home's spotlight the controls show. Each change sends all of them, so
+// they work only once the saved ones are on screen.
+let homeShown = null;
+let homeLoadSeq = 0;
+
+function heroControls(on) {
+  for (const id of ['select', 'sort', 'item-count', 'require-logo', 'require-trailer', 'trailer-audio']) {
+    const el = document.getElementById(`home-hero-${id}`);
+    if (el) el.disabled = !on;
+  }
+}
+
 async function loadHomeScreen() {
   const listEl = document.getElementById('home-rows-list');
   const heroSelect = document.getElementById('home-hero-select');
+  const seq = ++homeLoadSeq;   // My home / Default for everyone: only the newest answer is shown
+  if (homeShown !== homeScope) {
+    heroControls(false);
+    listEl.innerHTML = '<div class="loading-state"><div class="spinner"></div></div>';
+  }
 
   try {
     const data = await api(homeUrl('/api/smartlists/home-config'));
+    if (seq !== homeLoadSeq) return;
     const config = data.exists ? data.config : {};
     homeFollowsDefault = data.follows_default === true;
     renderHomeScopeNote(data);
@@ -3688,6 +3706,7 @@ async function loadHomeScreen() {
     // Populate hero dropdown from ALL available playlists, not just home rows
     try {
       const allPlaylists = await api(homeUrl('/api/smartlists/all-playlists'));
+      if (seq !== homeLoadSeq) return;
       const playlists = (allPlaylists.playlists || []).sort((a, b) => a.name.localeCompare(b.name));
       heroSelect.innerHTML = '<option value="">-- disabled --</option>';
       for (const p of playlists) {
@@ -3695,8 +3714,13 @@ async function loadHomeScreen() {
         heroSelect.innerHTML += `<option value="${escapeAttr(p.playlist_id)}"${selected}>${escapeAttr(p.name)}</option>`;
       }
     } catch (_) {
-      // Fallback to home rows if endpoint fails
+      if (seq !== homeLoadSeq) return;
+      // Fallback to home rows if endpoint fails, and the saved pick if it isn't one of them
       heroSelect.innerHTML = '<option value="">-- disabled --</option>';
+      const hero = config.hero;
+      if (hero && hero.playlist_id && !homeRows.some(r => r.playlist_id === hero.playlist_id)) {
+        heroSelect.innerHTML += `<option value="${escapeAttr(hero.playlist_id)}" selected>${escapeAttr(hero.display_name || 'Your saved playlist')}</option>`;
+      }
       for (const r of homeRows) {
         const selected = config.hero && config.hero.playlist_id === r.playlist_id ? ' selected' : '';
         heroSelect.innerHTML += `<option value="${escapeAttr(r.playlist_id)}"${selected}>${escapeAttr(r.display_name)}</option>`;
@@ -3727,6 +3751,9 @@ async function loadHomeScreen() {
       trailerAudioCheckbox.checked = config.hero.trailer_audio === true;
     }
 
+    homeShown = homeScope;
+    heroControls(true);
+
     // Continue Watching's "Next episodes" switch (shown on its row)
     homeIncludeNextUp = config.merge_continue_watching !== false;
 
@@ -3752,6 +3779,9 @@ async function loadHomeScreen() {
       {id: 'genres', enabled: false},
     ]);
   } catch (e) {
+    if (seq !== homeLoadSeq) return;
+    homeShown = null;
+    heroControls(false);
     listEl.innerHTML = _loadFailed('Your home screen could not be loaded.', 'loadHomeScreen()');
   }
 }
@@ -4003,11 +4033,12 @@ async function updateHeroPick() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ playlist_id: heroSelect.value }),
     });
-    if (r.success) pushHomeConfig();
-    else toast(r.message || 'Failed to update hero', 'error');
+    if (r.success) { pushHomeConfig(); return; }
+    toast(r.message || 'Failed to update hero', 'error');
   } catch (e) {
     toast('Failed to save hero: ' + e.message, 'error');
   }
+  loadHomeScreen();   // back to the pick that is saved
 }
 
 async function updateHeroSort() {
@@ -4023,11 +4054,12 @@ async function updateHeroSort() {
       method: 'POST',
       body: { sort_by: sortBy, sort_order: sortOrder, require_logo: requireLogo, require_trailer: requireTrailer, trailer_audio: trailerAudio, item_count: itemCount },
     });
-    if (r.success) pushHomeConfig();
-    else toast(r.message || 'Failed', 'error');
+    if (r.success) { pushHomeConfig(); return; }
+    toast(r.message || 'Failed', 'error');
   } catch (e) {
     toast('Failed: ' + e.message, 'error');
   }
+  loadHomeScreen();   // back to what is saved
 }
 
 async function pushHomeConfig(layout = true) {
