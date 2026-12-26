@@ -50,7 +50,10 @@ waits its turn for the scan) is queued and runs after it in the same thread,
 never dropped; queued events make one pass, Download outranking MovieAdded
 (#380). A quality upgrade (`isUpgrade`, Radarr and Sonarr) gets the pass
 but no second "ready to watch"; a bad copy being replaced still gets "A new
-copy of ... is ready to watch".
+copy of ... is ready to watch". A title Jellyfin hasn't listed when the
+webhook gives up gets its message from `services/late_imports.py`, once it is
+there (stored as `late_notice:*`, so a restart keeps it; after 3 hours it goes
+out anyway).
 
 **Radarr deletes a movie** (MovieDelete): DB record and `DownloadRequest`s
 removed (its duplicates too, unless Keep VOD is resolving the title or one
