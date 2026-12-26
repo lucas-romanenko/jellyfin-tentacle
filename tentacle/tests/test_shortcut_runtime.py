@@ -55,6 +55,18 @@ class TestShortcutRuntimePatch(unittest.TestCase):
         self.assertIn('".strm"', shortcut)
         self.assertIn("OrdinalIgnoreCase", shortcut)
 
+    def test_an_unmeasured_length_follows_the_film_a_measured_one_stays(self):
+        """"Fix it" keeps the item and gives it another film's .nfo: the old film's length stayed until a play."""
+        keep = re.sub(r"\s+", " ", method(self.src, "public static long? RuntimeToKeep("))
+        self.assertIn("video.RunTimeTicks.HasValue && !(intoItem && !IsMeasured(video))", keep)
+        measured = method(self.src, "private static bool IsMeasured(")
+        for part in ("video.Width > 0", "MediaStreamType.Audio", "MediaStreamType.Video"):
+            self.assertIn(part, measured, "a file with sound only is measured too")
+        for name in ("MovieMerged", "EpisodeMerged"):
+            self.assertIn("lockedFields, mergeMetadataSettings)", method(self.src, f"private static void {name}("),
+                          "only the merge into the item itself: between providers the first length wins")
+        self.assertIn('names[4] == "mergeMetadataSettings"', method(self.src, "private static void PatchMerge("))
+
     def test_the_postfixes_fill_only_through_runtime_to_keep(self):
         for name in ("MovieMerged", "EpisodeMerged"):
             post = method(self.src, f"private static void {name}(")
