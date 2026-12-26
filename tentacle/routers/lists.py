@@ -137,6 +137,9 @@ class AddMissingBody(BaseModel):
     # "Add to my favourites too" (#956): the person's own favourite in
     # Jellyfin, set when the title is there (services/pending_favourites.py)
     favourite: Optional[bool] = None
+    # "Get a better copy" (#906, services/better_copy.py): one film that plays
+    # from a provider stream; the download then replaces the stream and stays.
+    better_copy: Optional[bool] = None
 
 
 # Hosts each list type is allowed to point at. A subscription URL is supplied by
@@ -1139,6 +1142,13 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
     """
     if not body.tmdb_ids:
         raise HTTPException(400, "No tmdb_ids provided")
+    if body.better_copy:
+        from services import better_copy
+        if len(body.tmdb_ids) != 1:
+            raise HTTPException(400, "A better copy is asked for one film at a time")
+        if not better_copy.offerable(db, body.tmdb_ids[0]):
+            raise HTTPException(409, "This film doesn't play from a stream without a download, "
+                                     "or a better copy is already being looked for")
     if approvals.needs_approval(user):
         # A family member's request waits for an admin (services/approvals.py).
         held = approvals.hold(db, user, "movie", body.model_dump(), tmdb_ids=body.tmdb_ids)
@@ -1160,6 +1170,10 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
             already_owned=downloaded, want_release_date=len(body.tmdb_ids) == 1, join=True)
     except RequestRefused as e:
         raise _refused(e, user)
+    if body.better_copy and (outcome.added or outcome.report.already_exists):
+        from services import better_copy
+        better_copy.start(db, body.tmdb_ids[0], user, already_in_radarr=not outcome.added,
+                          profile_id=body.quality_profile_override)
     return _favourite_too(db, user, "movie", body, outcome.as_response())
 
 

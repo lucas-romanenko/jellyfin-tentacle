@@ -380,6 +380,11 @@ def get_item_detail(
     result["strm_managed"] = not bool(item.strm_disabled)
     # On the duplicates rule's prefer-download list (#872)
     result["prefer_download"] = bool(item.prefer_download)
+    # "Get a better copy" (#906): being looked for, or the download kept
+    result["better_copy"] = None
+    if media_type == "movie":
+        from services import better_copy
+        result["better_copy"] = better_copy.for_detail(db, tmdb_id)
     result["is_vod"] = bool(item.source and item.source.startswith("provider_"))
 
     # can_delete: True if downloaded content AND (admin OR user requested it)

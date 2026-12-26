@@ -487,6 +487,8 @@ def run_scheduled() -> None:
     from models.database import SessionLocal
     db = SessionLocal()
     try:
+        from services import better_copy
+        better_copy.run(db)   # "Get a better copy" (#906), whatever the rule's mode
         run(db)   # nothing but the #911 clean-up while the rule is off
     except Exception:
         logger.exception("[Duplicates rule] run failed")

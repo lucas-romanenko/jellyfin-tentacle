@@ -697,6 +697,22 @@ def get_discover_detail(
         except Exception:
             pass
 
+    # can_better_copy: "Get a better copy" (#906) — a film that plays from a
+    # provider stream with no download, for anyone signed in (it is a request:
+    # theirs wait for an admin when their requests do). better_copy: one
+    # being looked for, or kept ({"state": searching | kept, "since", "by"}).
+    details["can_better_copy"] = False
+    details["better_copy"] = None
+    if media_type == "movie" and db_item is not None:
+        try:
+            from services import better_copy
+            details["better_copy"] = better_copy.for_detail(db, tmdb_id)
+            if better_copy.offerable(db, tmdb_id):
+                get_user_from_request(request, db)
+                details["can_better_copy"] = True
+        except Exception:
+            pass  # never breaks the detail itself
+
     # can_report_wrong: an admin may flag a VOD movie as a different film than
     # its label ("Wrong movie") — blocks the provider stream and removes it.
     details["can_report_wrong"] = False

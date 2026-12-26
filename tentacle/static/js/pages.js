@@ -1738,6 +1738,9 @@ async function showMediaDetail(tmdbId, mediaType) {
             Source: ${escapeAttr(data.source)} · Added: ${data.date_added ? new Date(data.date_added).toLocaleDateString() : '—'}
             ${data.strm_path ? `<br>Path: ${escapeAttr(data.strm_path)}` : ''}
           </div>
+          ${data.better_copy ? `<div style="margin-top:10px;font-size:13px;color:var(--text2)">${data.better_copy.state === 'kept'
+            ? `Kept: ${data.better_copy.by ? escapeAttr(data.better_copy.by) + ' asked' : 'someone asked'} for a better copy than the stream`
+            : `Looking for a better copy than the stream${data.better_copy.by ? ' (' + escapeAttr(data.better_copy.by) + ' asked)' : ''}; the stream plays until it's in`}</div>` : ''}
           ${data.source === 'radarr' ? `<div style="margin-top:10px">
             <button class="btn btn-secondary btn-sm" title="Wrong language, burned-in subtitles, broken audio or a fake: delete this file, block its release, find another"
               onclick="replaceCopy('movie', ${tmdbId}, null, null, this)">Bad copy? Get another one</button>

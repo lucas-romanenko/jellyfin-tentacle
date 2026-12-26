@@ -317,6 +317,15 @@ def approve(db: Session, request_id: int, admin: TentacleUser) -> dict:
         except Exception:
             pass
     _live(row.user_id, activity=ok)
+    if ok and row.kind == "movie" and row.tmdb_id and json.loads(row.payload or "{}").get("better_copy"):
+        # "Get a better copy" (#906): approved like any request, then the same as an admin's own.
+        try:
+            from services import better_copy
+            owner = db.query(TentacleUser).filter(TentacleUser.id == row.user_id).first()
+            better_copy.start(db, row.tmdb_id, owner, already_in_radarr=not outcome.get("added"),
+                              profile_id=json.loads(row.payload or "{}").get("quality_profile_override"))
+        except Exception:
+            logger.exception(f"[Requests] better copy of '{row.title}' not started")
     if ok:
         logger.info(f"[Requests] {admin.display_name} approved '{row.title}' for user {row.user_id}")
         _answered(db, row.id)
