@@ -148,6 +148,7 @@ def _answer(iid: str, row: Optional[OfflineSave], job: Optional[C.Job], direct: 
     out = {"id": iid, "state": "preparing", "fraction": round(job.fraction, 3) if job else 0.0}
     if job is not None:
         out["estimate"] = job.guess_total()
+        out["waiting"] = job.waiting
     return out
 
 
