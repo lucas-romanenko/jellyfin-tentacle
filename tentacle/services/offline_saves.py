@@ -30,7 +30,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from models.database import Notification, OfflineSave, SessionLocal, TentacleUser, get_setting
+from models.database import Movie, Notification, OfflineSave, SessionLocal, TentacleUser, get_setting
 from services import offline
 from services import offline_convert as C
 from services.family import FamilyError
@@ -112,10 +112,25 @@ def estimate(item: dict) -> int:
     return int((info.get("runtime_ticks") or 0) / 1e7 * (1 << 20))
 
 
+def provider_runtime(db, item: dict) -> Optional[float]:
+    """A provider title's length in seconds: Jellyfin's or the library's (TMDB's),
+    the longer one (Jellyfin may have measured a clip the provider sent); 0 when
+    nobody knows. None for a file on the server itself."""
+    if not (item.get("Path") or "").lower().endswith(".strm"):
+        return None
+    known = (item.get("RunTimeTicks") or 0) / 1e7
+    tmdb = str((item.get("ProviderIds") or {}).get("Tmdb") or "")
+    if item.get("Type") != "Movie" or not tmdb.isdigit():
+        return known
+    row = db.query(Movie.runtime).filter(Movie.tmdb_id == int(tmdb), Movie.runtime > 0).first()
+    return max(known, row[0] * 60) if row else known
+
+
 def start_job(db, item: dict, phone: bool, caps: frozenset, who: str) -> C.Job:
     url, key = _jf(db)
     iid = offline.norm_item_id(item.get("Id") or "")
-    return C.get_or_start(iid, caps, f"{url}/Items/{iid}/Download", key, estimate(item), who, phone)
+    return C.get_or_start(iid, caps, f"{url}/Items/{iid}/Download", key, estimate(item), who, phone,
+                          runtime=provider_runtime(db, item))
 
 
 # ── The person's saves ───────────────────────────────────────────────────────

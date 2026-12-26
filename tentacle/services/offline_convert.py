@@ -79,6 +79,7 @@ RETRY_AFTER_S = 600        # a making that failed is tried again only after this
 NO_ROOM = "The server has no room to get this one ready right now. Try again later."
 CANT = "The server can't get this one ready to save (no ffmpeg)."
 BROKE = "The server couldn't get this one ready. Try again later."
+ONLY_A_CLIP = "Your provider sent a short clip instead of this title. Try again later."
 
 
 # A phone's copy: at most this big a picture, about these bit rates at
@@ -460,8 +461,10 @@ def ffmpeg_args(p: dict, url: str, token: str, out: str, encoder: str) -> list:
 class Job:
     """One title made into an MP4 for one kind of device."""
 
-    def __init__(self, key: str, item_id: str, estimate: int, phone: bool = False):
+    def __init__(self, key: str, item_id: str, estimate: int, phone: bool = False,
+                 runtime: Optional[float] = None):
         self.key = key
+        self.runtime = runtime     # a provider title's length in seconds as far as known (0: not); None: a file of ours
         self.item_id = item_id
         self.phone = phone
         self.path = spool_dir() / f"{key}.mp4"
@@ -475,6 +478,7 @@ class Job:
         self.reached = 0.0         # the same in seconds
         self.stalled = self.short = False      # why a making has to start again
         self.ended_at: Optional[float] = None  # where an earlier one ended short
+        self.broke_off = False     # ffmpeg said that its source ended before it should
         self.started = time.time()
         self.finished = 0.0
         self.last_read = time.monotonic()
@@ -603,7 +607,7 @@ def find(item_id: str, caps: frozenset, phone: bool = False) -> Optional[Job]:
 
 
 def get_or_start(item_id: str, caps: frozenset, url: str, token: str, estimate: int, label: str,
-                 phone: bool = False) -> Job:
+                 phone: bool = False, runtime: Optional[float] = None) -> Job:
     """The job for this title and kind of device, started if needed."""
     if not shutil.which("ffmpeg"):
         raise FamilyError(CANT, 409)
@@ -614,7 +618,7 @@ def get_or_start(item_id: str, caps: frozenset, url: str, token: str, estimate: 
     if job and job.error and time.time() - job.finished < RETRY_AFTER_S:
         return job      # it just failed: not again at once (the answer says so)
     spool_dir().mkdir(parents=True, exist_ok=True)
-    job = Job(key, item_id, estimate, phone)
+    job = Job(key, item_id, estimate, phone, runtime)
     if _done_on_disk(job):
         _jobs[key] = job
         return job
@@ -680,6 +684,10 @@ async def _make(job: Job, caps: frozenset, url: str, token: str, label: str):
             return
         finally:
             job.probed.set()
+        if _only_a_clip(job, p):
+            logger.warning(f"[Offline] {job.item_id}: the provider sent {p['duration']:.0f} s of video, not the title")
+            job.error, job.finished = ONLY_A_CLIP, time.time()
+            return
         job.estimate = output_estimate(info, p) or max(job.estimate, _int((info.get("format") or {}).get("size")))
         if not _room_for(job, started_only=True):
             # Its turn came (or it looked inside): the disk filled meanwhile
@@ -704,15 +712,26 @@ STALL_RESTARTS = 3
 SHORT_S = 30            # a copy may end this much (or SHORT_PART of the title) before the title's length
 SHORT_PART = 0.02
 SAME_END_S = 5
+BROKE_OFF_S = 10        # the same for a copy whose source broke off
+# What ffmpeg says when its source stops before the end (it then finishes
+# without an error). A title that is shorter than it says ends without a word.
+_BROKE_OFF = (b"ends prematurely", b"ended prematurely", b"partial file")
+CLIP_S = 300            # a provider's "not available" clip is shorter than this, and than CLIP_PART of the title
+CLIP_PART = 0.25
+CLIP_ALWAYS_S = 60      # or than this, whatever the title's length: Jellyfin may have measured the clip
 
 
 def _someone_watching() -> bool:
-    """Someone watches or records (then a provider title's making waits for them)."""
+    """Someone watches or records (then a provider title's making waits for
+    them). Tentacle's own downloads have a lease too, this making's among them:
+    counted as a viewer, a making that got nowhere was never ended."""
     from models.database import SessionLocal
+    from routers import livetv
     from services import provider_activity
     db = SessionLocal()
     try:
-        return (provider_activity.live_streams_active() or provider_activity.recording_protected(db)
+        return (any(l.kind not in ("download", "background") for l in list(livetv._stream_slots.leases.values()))
+                or bool(livetv._shared_streams) or provider_activity.recording_protected(db)
                 or provider_activity.jellyfin_playing(db))
     finally:
         db.close()
@@ -739,15 +758,28 @@ async def _ffmpeg_until_made(job: Job, p: dict, url: str, token: str, label: str
         job.gen = uuid.uuid4().hex[:12]
 
 
+def _only_a_clip(job: Job, p: dict) -> bool:
+    """The provider answered with a clip that says the title isn't available
+    (a normal video, status 200) instead of the title."""
+    if job.runtime is None or not p["duration"]:
+        return False
+    return p["duration"] < min(CLIP_S, max(CLIP_ALWAYS_S, job.runtime * CLIP_PART))
+
+
 def _ends_short(job: Job, p: dict) -> bool:
     """ffmpeg finished, but well before the title's length: it ends without an
     error when its source stops half way (the provider dropped the title, the
     wait for a viewer took too long), and half a film was "ready to save".
     Not when an earlier making ended at the same place: the title is shorter
-    than it says."""
-    if not p["duration"] or p["duration"] - job.reached <= max(SHORT_S, p["duration"] * SHORT_PART):
+    than it says. A source that broke off there twice says nothing about the
+    title (the same bad spot at the provider, or no connection for its next
+    read both times), and a copy with nothing in it is never the title."""
+    if not p["duration"]:
         return False
-    same = job.ended_at is not None and abs(job.reached - job.ended_at) <= SAME_END_S
+    if p["duration"] - job.reached <= (BROKE_OFF_S if job.broke_off else max(SHORT_S, p["duration"] * SHORT_PART)):
+        return False
+    same = (job.ended_at is not None and abs(job.reached - job.ended_at) <= SAME_END_S
+            and job.reached > 0 and not job.broke_off)
     logger.warning(f"[Offline] {job.item_id}: the copy ends at {job.reached:.0f} s of {p['duration']:.0f} s"
                    + (", as before: the title is shorter than it says" if same else ""))
     job.ended_at = job.reached
@@ -791,9 +823,11 @@ async def _ffmpeg(job: Job, p: dict, url: str, token: str, label: str, enc: str)
         *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         preexec_fn=_lowest)
     err_tail = bytearray()
+    job.broke_off = False
 
     async def read_err():
         async for line in job.proc.stderr:
+            job.broke_off = job.broke_off or any(w in line for w in _BROKE_OFF)
             err_tail.extend(line)
             del err_tail[:-2000]
 

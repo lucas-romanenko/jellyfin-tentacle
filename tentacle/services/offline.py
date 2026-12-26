@@ -51,7 +51,7 @@ NOT_FOUND = "That title isn't available to you."
 STILL_RECORDING = "It's still recording. Save it once it has finished."
 NOT_VIDEO = "Only movies, shows and episodes can be saved offline."
 NO_EPISODES = "There are no episodes here to save."
-_FIELDS = "Path,MediaSources,CanDownload,Overview,ProductionYear,RunTimeTicks"
+_FIELDS = "Path,MediaSources,CanDownload,Overview,ProductionYear,RunTimeTicks,ProviderIds"
 
 
 def jellyfin(db):
