@@ -364,13 +364,13 @@ def game_key(title: Optional[str]) -> Optional[tuple]:
     return ("home", b, a) if sep in ("@", "at") else ("home", a, b)
 
 
-def _teams(key: tuple) -> frozenset:
+def teams(key: tuple) -> frozenset:
     return key[1] if key[0] == "vs" else frozenset(key[1:])
 
 
 def same_game(a: Optional[tuple], b: Optional[tuple]) -> bool:
     """The same two teams, and the same one at home when both say."""
-    if not a or not b or _teams(a) != _teams(b):
+    if not a or not b or teams(a) != teams(b):
         return False
     return not (a[0] == "home" and b[0] == "home" and a[1] != b[1])
 

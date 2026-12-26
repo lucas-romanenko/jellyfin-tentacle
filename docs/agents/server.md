@@ -1936,12 +1936,15 @@ schedule or score service: games are found in the guide Tentacle serves.
   that reads as a game (`match.game_key`: after a competition `:`/`|`,
   `home - away`, `away at/@ home`, `a vs b`; without one only `vs`/`@`;
   one separator, sides of 5 words at most; the competition ignored, so
-  "EuroCup: A - B" = "European Cup: A - B") with the same two teams as an
-  earlier event of the plan (it becomes that event's replay: the second
+  "EuroCup: A - B" = "European Cup: A - B") with the same two teams and
+  the same description, one no other game in the rule's listings uses
+  (the teams alone would merge a series, a doubleheader or a Test's days),
+  as an earlier event of the plan (it becomes that event's replay: the second
   chance in `fit`) or a recording that surely recorded (to reruns), 90 min
   to 4 days before. Not a `Live` listing, `match.SERIES_WORDS` (playoffs,
-  finals, series), the return game (`same_game`: the other team at home),
-  a listing booked already (45 min).
+  finals, series, in either title), the return game (`same_game`: the
+  other team at home), a listing booked already (45 min), or an event slot
+  making a regular listing a replay.
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

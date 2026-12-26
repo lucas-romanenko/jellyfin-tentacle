@@ -116,6 +116,45 @@ class KeywordMatchup(unittest.TestCase):
         items = guide(airing("c2", datetime(2026, 12, 9, 13, 35), "European Cup: Team A - Team B"))
         self.assertEqual(["c2"], kept(P.plan_rule(cup(), items, NOW, None, done)))
 
+    def test_the_next_game_of_a_series_records(self):
+        sox = P.Rule(id=5, name="Red Sox", kind="keywords", terms=["Red Sox"])
+        fri, sat, sun = (datetime(2026, 12, 11, 23, 0), datetime(2026, 12, 12, 23, 0),
+                         datetime(2026, 12, 13, 17, 0))
+        # each game its own description
+        items = guide(*(airing(f"c{i + 1}", t, "MLB: Yankees at Red Sox", f"Game {i + 1} of 3.")
+                        for i, t in enumerate((fri, sat, sun))))
+        self.assertEqual(["c1", "c2", "c3"], kept(P.plan_rule(sox, items, NOW)))
+        # one description for every game: it says nothing
+        # (renamed, so only the teams match: the same title and description
+        # is the older same-programme rule's)
+        items = guide(airing("c1", fri, "MLB: Yankees at Red Sox", "MLB Baseball."),
+                      airing("c2", sat, "MLB Baseball: Yankees at Red Sox", "MLB Baseball."),
+                      airing("c3", sun + timedelta(days=1), "MLB: Red Sox at Orioles", "MLB Baseball."))
+        self.assertEqual(["c1", "c2", "c3"], kept(P.plan_rule(sox, items, NOW)))
+
+    def test_same_teams_another_description_records(self):
+        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "EuroCup: Team A - Team B", description="Round 5.")]
+        items = guide(airing("c2", datetime(2026, 12, 9, 13, 30), "European Cup: Team A - Team B", "Round 6."))
+        self.assertEqual(["c2"], kept(P.plan_rule(cup(), items, NOW, None, done)))
+
+    def test_daily_editions_record(self):
+        r = P.Rule(id=6, name="SportsCentre", kind="keywords", terms=["SportsCentre"])
+        items = guide(airing("c1", datetime(2026, 12, 9, 13, 0), "TSN: SportsCentre - Morning Edition", "Monday."),
+                      airing("c1", datetime(2026, 12, 10, 13, 0), "TSN: SportsCentre - Morning Edition", "Tuesday."))
+        self.assertEqual(["c1", "c1"], kept(P.plan_rule(r, items, NOW)))
+
+    def test_an_event_slot_never_makes_the_regular_listing_a_replay(self):
+        slot = airing("c1", datetime(2026, 12, 11, 18, 0), "EuroCup: Team A - Team B")
+        slot.from_event = True
+        items = guide(slot, airing("c2", datetime(2026, 12, 12, 18, 0), "European Cup: Team A - Team B"))
+        self.assertIn("c2", kept(P.plan_rule(cup(), items, NOW)))
+
+    def test_a_renamed_playoff_game_records(self):
+        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "EuroCup Playoffs: Team A - Team B",
+                           description="Basketball.")]
+        items = guide(airing("c2", datetime(2026, 12, 10, 16, 50), "European Cup: Team A - Team B"))
+        self.assertEqual(["c2"], kept(P.plan_rule(cup(), items, NOW, None, done)))
+
     def test_team_rules_are_untouched(self):
         # a team rule has its own matchup check (leagues.json)
         r = P.Rule(id=7, name="Leafs", kind="team", league="nhl", team="tor")

@@ -413,42 +413,61 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
 
 def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
     """A keyword rule's games once a renamed replay is found (#917): a title
-    that reads as a game (M.game_key) with the same two teams as one the
-    rule recorded, or as an earlier event of this plan, TEAM_WINDOW to
-    MATCHUP_WINDOW before it. A later event of this plan becomes that
-    event's replay (its second chance when the first gets no connection);
-    one of a past recording goes to `reruns`. Not a "Live" listing, a
-    series (SERIES_WORDS in the title: the playoffs meet every other
-    night), the return game (the other team at home), a listing the rule
-    booked already, or after a first showing that didn't record (ok=False:
-    its replay is the second chance)."""
-    def key_of(listings) -> Optional[tuple]:
-        return next((k for k in (M.game_key(a.title) for a in listings) if k), None)
+    that reads as a game (M.game_key) with the same two teams and the same
+    description as one the rule recorded, or as an earlier event of this
+    plan, TEAM_WINDOW to MATCHUP_WINDOW before it; the competition's name
+    may differ ("EuroCup" live, "European Cup" in the replays). A later
+    event of this plan becomes that event's replay (its second chance when
+    the first gets no connection); one of a past recording goes to `reruns`.
+    The teams alone never make a replay: the next game of a series, a
+    doubleheader, a weekend pair or a Test's next day has them too, so the
+    description must match, and be one only this game has (one that other
+    games in the rule's listings share, "MLB Baseball.", says nothing). Not
+    a "Live" listing, a series (SERIES_WORDS in either title), the return
+    game (the other team at home), a listing the rule booked already, after
+    a first showing that didn't record (ok=False: its replay is the second
+    chance), or an event channel's slot making a regular channel's listing
+    a replay (a slot's date is a guess)."""
+    def info(listings) -> tuple:
+        key = next((k for k in (M.game_key(a.title) for a in listings) if k), None)
+        descs = {M.fold(a.description).strip() for a in listings} - {""}
+        return key, descs
 
-    walk = []           # (start, key, Recorded or None, event or None)
+    walk = []           # (start, key, descs, listings, Recorded or None, event or None)
     for r in recorded:
-        k = M.game_key(r.title)
+        k, d = info([r])
         if k:
-            walk.append((r.start, k, r, None))
+            walk.append((r.start, k, d, [r], r, None))
     for ev in events:
         if ev.state != "replay":
-            k = key_of([o.airing for o in ev.options])
+            listings = [o.airing for o in ev.options]
+            k, d = info(listings)
             if k:
-                walk.append((ev.best.airing.start, k, None, ev))
-    walk.sort(key=lambda w: (w[0], w[3] is not None))
-    games, out = [], set()      # games: (start, key, Recorded or None, event or None)
-    for start, k, r, ev in walk:
+                walk.append((ev.best.airing.start, k, d, listings, None, ev))
+    teams_of: dict = {}     # description -> the games (teams) it is used for
+    for _, k, d, _, _, _ in walk:
+        for x in d:
+            teams_of.setdefault(x, set()).add(M.teams(k))
+    walk.sort(key=lambda w: (w[0], w[5] is not None))
+
+    def series(listings) -> bool:
+        return any(M.any_of(M.fold(f"{a.title} {a.sub_title or ''}"), M.SERIES_WORDS) for a in listings)
+
+    games, out = [], set()
+    for start, k, d, listings, r, ev in walk:
         if ev is None:
             if r.ok:
-                games.append((start, k, r, None))
+                games.append((start, k, d, listings, r, None))
             continue
-        listings = [o.airing for o in ev.options]
-        series = any(M.any_of(M.fold(f"{a.title} {a.sub_title or ''}"), M.SERIES_WORDS) for a in listings)
+        own = {x for x in d if len(teams_of.get(x, ())) == 1}
+        regular = any(not a.from_event for a in listings)
         booked = any(M.same_game(k, M.game_key(x.title)) and abs(x.start - start) <= GAME_WINDOW
                      for x in recorded)
-        before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)]
-        if before and not series and not booked and not any(M.is_live_title(a.title) for a in listings):
-            g_start, _, g_rec, g_ev = before[-1]
+        before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
+                  and own & g[2] and not (regular and all(a.from_event for a in g[3]))
+                  and not series(g[3])]
+        if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
+            g_start, _, _, _, g_rec, g_ev = before[-1]
             if g_ev is not None:
                 a = g_ev.best.airing
                 ev.replay_of, ev.state = g_ev.best, "replay"
@@ -459,7 +478,7 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
                 reruns.extend(NearMiss(o.airing, why) for o in ev.options)
                 out.add(id(ev))
             continue
-        games.append((start, k, None, ev))
+        games.append((start, k, d, listings, None, ev))
     return [e for e in events if id(e) not in out]
 
 
