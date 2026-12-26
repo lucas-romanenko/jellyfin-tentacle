@@ -349,6 +349,8 @@ class FakeJellyfin:
         self.sizes = {}
         self.gets = []
         self.listing_tags = {}    # id -> tags only the library listing shows (Jellyfin's stale cache after a replace)
+        self.extra_writes = []    # Backdrop and Logo uploads/removes (#905)
+        self.types = {}           # (id, kind) -> Content-Type of the upload
 
     def add(self, iid, name, created, minutes=60, parent=LIB, folder=False, overview="", container="ts",
             size=10_000_000):
@@ -388,10 +390,14 @@ class FakeJellyfin:
         self.items[item["Id"]] = item
 
     def tags(self, iid):
-        return {k: v[0] for (i, k), v in self.images.items() if i == iid}
+        """Primary and Thumb (what the pass's pictures are), as before #905."""
+        return {k: v[0] for (i, k), v in self.images.items() if i == iid and k not in ("Backdrop", "Logo")}
 
     def _view(self, iid):
-        return dict(self.items[iid], ImageTags=self.tags(iid))
+        # Jellyfin lists backdrops apart, in BackdropImageTags (#905); the Logo in ImageTags
+        extra = {"Logo": self.images[(iid, "Logo")][0]} if (iid, "Logo") in self.images else {}
+        backdrop = [self.images[(iid, "Backdrop")][0]] if (iid, "Backdrop") in self.images else []
+        return dict(self.items[iid], ImageTags=dict(self.tags(iid), **extra), BackdropImageTags=backdrop)
 
     def put(self, iid, kind, owner, data=b"x"):
         self.n += 1
@@ -423,12 +429,17 @@ class FakeJellyfin:
                               and it.get("Type") != "Recording"]}
         raise AssertionError(path)
 
-    def upload(self, iid, kind, data):
-        self.writes.append(("upload", iid, kind))
-        self.put(iid, kind, "tentacle", data)
+    def _log(self, kind):
+        # Backdrop and Logo (#905) have their own list: `writes` stays the two pictures' story
+        return self.extra_writes if kind in ("Backdrop", "Logo") else self.writes
 
-    def remove(self, iid, kind):
-        self.writes.append(("remove", iid, kind))
+    def upload(self, iid, kind, data, content_type="image/jpeg"):
+        self._log(kind).append(("upload", iid, kind))
+        self.put(iid, kind, "tentacle", data)
+        self.types[(iid, kind)] = content_type
+
+    def remove(self, iid, kind, index=None):
+        self._log(kind).append(("remove", iid, kind))
         self.images.pop((iid, kind), None)
 
     def image(self, iid, kind="Primary"):
@@ -772,7 +783,7 @@ class Safety(Base):
         out = self.run_pass()
         self.assertEqual({("remove", "r1", "Primary"), ("remove", "r1", "Thumb"), ("remove", "r2", "Thumb")},
                          set(self.jf.writes))
-        self.assertEqual(3, out["removed"])
+        self.assertEqual(5, out["removed"])     # and r1's and r2's backdrops (#905)
         self.assertEqual({"Primary"}, set(self.jf.tags("r2")))
         self.assertEqual({"Primary"}, set(self.jf.tags("r3")))
         # on again: r1 gets its picture back, r2 and r3 stay as people left them
@@ -1745,3 +1756,210 @@ class ScoreSafePictures(Base):
         self.assertEqual("frame", self.row("r1").source)
         self.assertEqual("left", self.row("r2").state)
         self.assertNotIn(("upload", "r2", "Primary"), self.jf.writes)
+
+
+def _png(size=(500, 200)) -> bytes:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGBA", size, (255, 255, 255, 0)).save(out, "PNG")
+    return out.getvalue()
+
+
+class BackdropAndLogo(Base):
+    """#905: a recording's details page gets a background (Backdrop) and,
+    on a TMDB match, the title's logo, under the same rules as its two
+    pictures: only where there's none, never over a person's, never again
+    once a person changed or removed it, removed (only Tentacle's) when off."""
+
+    GOOD = (_jpeg(), {"YAVG": 100, "YLOW": 20, "YHIGH": 200})
+
+    def tmdb(self, found):
+        t = mock.Mock()
+        t.search_series.side_effect = lambda title, year=None, strict=False: found
+        t.search_movie.side_effect = lambda title, year=None, strict=False: found
+        return t
+
+    def tmdb_get(self, logo=None):
+        def get(url, timeout=None):
+            if "/w500/" in url:
+                data = logo if logo is not None else _png()
+            else:
+                data = _jpeg(size=(780, 1170) if "/w780/" in url else (1280, 720))
+            r = mock.Mock(content=data, status_code=200)
+            r.raise_for_status = lambda: None
+            return r
+        return get
+
+    FOUND = {"title": "Jeopardy!", "backdrop_path": "/b.jpg", "poster_path": "/p.jpg", "logo_path": "/l.png"}
+
+    def tmdb_pass(self, found=None, logo=None):
+        with mock.patch.object(J.requests, "get", side_effect=self.tmdb_get(logo)) as get:
+            out = self.run_pass(tmdb=self.tmdb(found or self.FOUND))
+        return out, [c.args[0] for c in get.call_args_list]
+
+    def backdrop(self, iid):
+        return self.jf.images.get((iid, "Backdrop"))
+
+    def test_a_game_gets_its_card_as_the_background_in_the_same_pass(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4), minutes=180)
+        self.run_pass()
+        row = self.row("r1")
+        self.assertEqual(("matchup", "set"), (row.source, row.backdrop_state))
+        self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
+        self.assertEqual(self.jf.images[("r1", "Backdrop")][0], row.backdrop_tag)
+        self.assertEqual([("upload", "r1", "Backdrop")], self.jf.extra_writes)   # no logo for a game
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual([], self.jf.extra_writes)        # nothing again
+
+    def test_a_tmdb_match_gets_the_backdrop_and_its_logo(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        _out, urls = self.tmdb_pass()
+        row = self.row("r1")
+        self.assertEqual(("tmdb", "set", "set"), (row.source, row.backdrop_state, row.logo_state))
+        self.assertEqual({("upload", "r1", "Backdrop"), ("upload", "r1", "Logo")}, set(self.jf.extra_writes))
+        self.assertEqual((1280, 720), _size(self.jf.image("r1", "Backdrop")))
+        self.assertIn("https://image.tmdb.org/t/p/w500/l.png", urls)
+        self.assertEqual("image/png", self.jf.types[("r1", "Logo")])
+        self.assertTrue(self.jf.image("r1", "Logo").startswith(b"\x89PNG"))
+        self.assertEqual(self.jf.images[("r1", "Logo")][0], row.logo_tag)
+
+    def test_a_tmdb_match_without_a_logo_gets_the_backdrop_only_and_tmdb_is_not_asked_again(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.tmdb_pass(dict(self.FOUND, logo_path=None))
+        self.assertEqual([("upload", "r1", "Backdrop")], self.jf.extra_writes)
+        self.assertEqual("none", self.row("r1").logo_state)
+        tmdb = self.tmdb(self.FOUND)
+        self.run_pass(tmdb=tmdb)
+        tmdb.search_series.assert_not_called()
+        tmdb.search_movie.assert_not_called()
+
+    def test_a_logo_that_isnt_a_picture_is_not_set(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.tmdb_pass(logo=b"<html>not a picture</html>")
+        self.assertNotIn(("r1", "Logo"), self.jf.images)
+        self.assertEqual("set", self.row("r1").backdrop_state)
+
+    def test_the_guides_picture_and_a_frame_become_the_background(self):
+        self.jf.add("r1", "Hockey Talk", NOW - timedelta(hours=3))
+        self.run_pass(grabber=lambda chunk: self.GOOD)
+        self.assertEqual("frame", self.row("r1").source)
+        self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
+        self.assertNotIn(("r1", "Logo"), self.jf.images)
+
+    def test_a_title_card_gets_no_background(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.run_pass()
+        self.assertEqual("title", self.row("r1").source)
+        self.assertEqual([], self.jf.extra_writes)
+        self.assertIsNone(self.row("r1").backdrop_state)
+
+    def test_a_background_someone_else_set_is_never_touched(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.jf.put("r1", "Backdrop", "person")
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").state)          # its two pictures still come
+        self.assertEqual("theirs", self.row("r1").backdrop_state)
+        self.assertEqual("person", self.backdrop("r1")[2])
+        self.assertEqual([], self.jf.extra_writes)
+
+    def test_a_logo_someone_else_set_is_never_touched(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.jf.put("r1", "Logo", "person")
+        self.tmdb_pass()
+        self.assertEqual("theirs", self.row("r1").logo_state)
+        self.assertEqual("person", self.jf.images[("r1", "Logo")][2])
+
+    def test_a_background_a_person_removed_or_changed_is_left(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.jf.add("r2", "Penguins at Maple Leafs", NOW - timedelta(hours=5))
+        self.run_pass()
+        self.jf.remove("r1", "Backdrop")
+        self.jf.put("r2", "Backdrop", "person")
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual(("left", "left"), (self.row("r1").backdrop_state, self.row("r2").backdrop_state))
+        self.assertEqual([], self.jf.extra_writes)
+        self.run_pass()
+        self.assertEqual([], self.jf.extra_writes)
+
+    def test_the_background_follows_a_new_picture_while_it_is_tentacles(self):
+        # an older frame of a game becomes the title card (#1148): its copy as
+        # the background could show the score too, so it goes
+        from models.database import EPGProgram
+        start = NOW - timedelta(hours=3)
+        self.jf.add("r1", "Ferencváros - Újpest", start, minutes=120)
+        self.run_pass(grabber=lambda chunk: self.GOOD)
+        self.assertEqual(("frame", "set"), (self.row("r1").source, self.row("r1").backdrop_state))
+        self.db.add(EPGProgram(channel_id="m4.x", title="Ferencváros - Újpest", start=start,
+                               stop=start + timedelta(hours=2), category="Sports"))
+        self.db.commit()
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual("title", self.row("r1").source)
+        self.assertEqual([("remove", "r1", "Backdrop")], self.jf.extra_writes)
+        self.assertIsNone(self.backdrop("r1"))
+        self.assertIsNone(self.row("r1").backdrop_state)
+
+    def test_a_redrawn_card_is_the_new_background(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        row = self.row("r1")
+        row.primary_shape = "poster"      # an older layout: drawn again
+        self.db.commit()
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual({("remove", "r1", "Backdrop"), ("upload", "r1", "Backdrop")}, set(self.jf.extra_writes))
+        self.assertEqual(self.jf.image("r1", "Thumb"), self.jf.image("r1", "Backdrop"))
+        self.assertEqual(self.row("r1").thumb_tag, self.row("r1").backdrop_from)
+
+    def test_a_folder_gets_the_background_of_its_newest(self):
+        self.jf.add("f1", "Live  NHL Hockey", NOW - timedelta(days=3), folder=True)
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(days=2), parent="f1")
+        self.jf.add("r2", "Penguins at Maple Leafs", NOW - timedelta(days=1), parent="f1")
+        self.run_pass()
+        self.assertEqual("set", self.row("f1").backdrop_state)
+        self.assertEqual(self.jf.image("f1", "Thumb"), self.jf.image("f1", "Backdrop"))
+        self.assertNotIn(("f1", "Logo"), self.jf.images)
+
+    def test_a_folder_of_title_cards_gets_no_background(self):
+        self.jf.add("f1", "Jeopardy!", NOW - timedelta(days=3), folder=True)
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(days=2), parent="f1")
+        self.run_pass()
+        self.assertEqual("set", self.row("f1").state)
+        self.assertNotIn(("f1", "Backdrop"), self.jf.images)
+
+    def test_a_few_per_pass(self):
+        for i in range(J.POSTERS_PER_PASS + 2):
+            self.jf.add(f"r{i}", "Canadiens at Blackhawks", NOW - timedelta(hours=4 + i))
+        for _ in range(3):
+            self.run_pass(limit=100)
+        self.jf.extra_writes.clear()
+        from models.database import RecordingArtwork
+        for row in self.db.query(RecordingArtwork).all():     # as before #905: no background yet
+            self.jf.remove(row.item_id, "Backdrop")
+            row.backdrop_tag = row.backdrop_state = row.backdrop_from = None
+        self.db.commit()
+        self.jf.extra_writes.clear()
+        self.run_pass()
+        self.assertEqual(J.POSTERS_PER_PASS, len(self.jf.extra_writes))
+        self.run_pass()
+        self.assertEqual(J.POSTERS_PER_PASS + 2, len(self.jf.extra_writes))
+
+    def test_off_removes_only_tentacles_background_and_logo(self):
+        from models.database import set_setting
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.jf.add("r2", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.tmdb_pass()
+        self.jf.put("r2", "Backdrop", "person")          # someone chose r2's background
+        self.jf.extra_writes.clear()
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertEqual({("remove", "r1", "Backdrop"), ("remove", "r1", "Logo")}, set(self.jf.extra_writes))
+        self.assertEqual("person", self.backdrop("r2")[2])
+
+    def test_a_library_that_saves_pictures_next_to_the_media_gets_none(self):
+        self.jf.save_locally = True
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        self.run_pass()
+        self.assertEqual([], self.jf.extra_writes)

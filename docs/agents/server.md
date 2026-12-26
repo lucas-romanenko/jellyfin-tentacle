@@ -2261,6 +2261,19 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   Title folders (Jellyfin makes a Folder for 2+ files): the newest child's
   picture, or the league card when it is a game; follows the newest while
   still Tentacle's. The key is only ever in the `Authorization: MediaBrowser Token="…"` header.
+- Backdrop and Logo (#905, `sync_details_art`, last step of `run_pass`, about
+  `POSTERS_PER_PASS` writes a pass, newest first, never `while_recording` 1):
+  rows `set` get their Thumb as Backdrop (sources in `BACKDROP_SOURCES`;
+  never a title card; a folder unless its newest is a title card) and, for
+  `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo. Own
+  columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
+  (set/left/theirs, logo `none` = TMDB has none). Jellyfin lists backdrops
+  in `BackdropImageTags`, not `ImageTags`, and POST Images/Backdrop with no
+  index **appends** (ImageSaver: index = count): Tentacle only uploads when
+  the item has no backdrop (a replace deletes its own by index first, and
+  only when it is the one backdrop). Follows the Thumb (`backdrop_from`):
+  a redraw replaces it, a title card instead of a game's frame removes it.
+  Off removes them like the two pictures.
 
 ## After a recording (`services/recording_check.py`, #869)
 
