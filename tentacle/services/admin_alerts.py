@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 AREAS = ("livetv", "guide", "library", "requests", "downloads", "server")
 # Areas for the admins only: nothing the family would notice, no plain line for them.
-ADMIN_AREAS = ("storage",)
+ADMIN_AREAS = ("storage", "recordings")
 
 
 def _admins(db: Session) -> list:
@@ -68,15 +68,20 @@ def raise_alert(db: Session, key: str, area: str, title: str, message: str, push
     return True
 
 
-def clear_alert(db: Session, key: str, fixed_message: str = "", push: bool = True) -> bool:
-    """A problem gone. True when it was active (the admins were told)."""
+def clear_alert(db: Session, key: str, fixed_message: str = "", push: bool = True, tell: bool = True) -> bool:
+    """A problem gone. True when it was active (the admins were told, unless
+    `tell` is False: nothing to say, e.g. a game nobody booked has started)."""
     row = db.query(AdminAlert).filter(AdminAlert.key == key, AdminAlert.active == True).first()  # noqa: E712
     if row is None:
         return False
     row.active, row.resolved_at = False, datetime.utcnow()
     db.commit()
     logger.info(f"[Alerts] Over: {row.title}")
-    _tell_admins(db, f"Fixed: {row.title}", fixed_message or "It works again.", push)
+    if tell:
+        _tell_admins(db, f"Fixed: {row.title}", fixed_message or "It works again.", push)
+    else:
+        from services import live_updates
+        live_updates.publish("health", admins=True)
     return True
 
 
