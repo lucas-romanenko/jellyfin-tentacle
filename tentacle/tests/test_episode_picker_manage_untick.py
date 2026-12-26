@@ -83,7 +83,7 @@ function apiGet(path) { return later(50, { episodes: EPS }); }
 class DashboardManageEpisodes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fns = "\n".join(_pages_fn(n) for n in ("_resetEpisodePicker", "_imgUrl", "showManageEpisodesModal", "_epSourceBadges",
+        fns = "\n".join(_pages_fn(n) for n in ("_resetEpisodePicker", "_imgUrl", "showManageEpisodesModal", "_arrFavouriteRow", "_epSourceBadges",
                                                "toggleSeasonAccordion", "_renderEpisodes", "toggleSeasonAll",
                                                "updateSeasonCheckbox", "_updateSeasonStatus"))
         cls.out = _run(MANAGE % {"fns": fns, "list": json.dumps("ep-list-")})
