@@ -158,7 +158,20 @@ def generate_xmltv(channels: list[dict], programs: list[dict]) -> str:
     return b"".join(iter_xmltv(channels, programs)).decode("utf-8")
 
 
-def _programme_dict(prog_el, channel_id: str) -> Optional[dict]:
+def _lang_of(el) -> str:
+    return (el.get("lang") or "").strip().lower().replace("_", "-").split("-")[0]
+
+
+def _pick_lang(els: list, lang: str):
+    """(the element in `lang`, else the first; the others' texts)."""
+    if not els:
+        return None, []
+    chosen = next((e for e in els if _lang_of(e) == lang), els[0]) if lang else els[0]
+    others = [t for t in dict.fromkeys((e.text or "").strip() for e in els if e is not chosen) if t]
+    return chosen, others
+
+
+def _programme_dict(prog_el, channel_id: str, title_lang: Optional[str] = None) -> Optional[dict]:
     """One <programme> element as a dict, or None when its times are unusable.
 
     `<title></title>` has text None, and epg_programs.title is NOT NULL: one
@@ -171,9 +184,18 @@ def _programme_dict(prog_el, channel_id: str) -> Optional[dict]:
     stop = _parse_xmltv_time(prog_el.get("stop", ""))
     if not (start and stop):
         return None
-    title_el = prog_el.find("title")
-    sub_el = prog_el.find("sub-title")
-    desc_el = prog_el.find("desc")
+    if title_lang is None:
+        title_el = prog_el.find("title")
+        sub_el = prog_el.find("sub-title")
+        desc_el = prog_el.find("desc")
+        other_titles = []
+    else:
+        # An extra guide (#960): the household's language when the feed has
+        # several (<title lang="lt"> and <title lang="en">), the rest kept
+        # for matching.
+        title_el, other_titles = _pick_lang(prog_el.findall("title"), title_lang)
+        sub_el, _ = _pick_lang(prog_el.findall("sub-title"), title_lang)
+        desc_el, _ = _pick_lang(prog_el.findall("desc"), title_lang)
     # Every non-empty category in feed order, an exact repeat once (#521).
     categories = dict.fromkeys(t for t in ((c.text or "").strip() for c in prog_el.findall("category")) if t)
     # The first web (http/https) icon: a feed can list others first
@@ -184,7 +206,7 @@ def _programme_dict(prog_el, channel_id: str) -> Optional[dict]:
     previously_shown = (True if prog_el.find("previously-shown") is not None
                         else False if prog_el.find("new") is not None or prog_el.find("premiere") is not None
                         else None)
-    return {
+    out = {
         "channel_id": channel_id,
         "title": (title_el.text if title_el is not None else "") or "",
         "sub_title": ((sub_el.text or "").strip() or None) if sub_el is not None else None,
@@ -195,6 +217,9 @@ def _programme_dict(prog_el, channel_id: str) -> Optional[dict]:
         "icon_url": icon_url,
         "previously_shown": previously_shown,
     }
+    if title_lang is not None:
+        out["other_titles"] = CATEGORY_SEP.join(t for t in other_titles if t != out["title"]) or None
+    return out
 
 
 def parse_xmltv(content: str) -> tuple[list[dict], list[dict]]:
@@ -261,6 +286,7 @@ def stream_parse_xmltv(
     on_progress: callable = None,
     force_download: bool = False,
     resolve_channels: callable = None,
+    title_lang: Optional[str] = None,
 ) -> list[dict]:
     """
     Download XMLTV (cached to disk for 8h), then stream-parse for matching channels.
@@ -269,6 +295,9 @@ def stream_parse_xmltv(
     `resolve_channels`, when given, is called with the feed's own channel list
     ([{"id", "names"}], see read_feed_channels) before any programme is read,
     and returns further channel ids to keep: how channels are matched by name.
+
+    `title_lang` (an extra guide, #960): take each programme's title in this
+    language when it has several, and keep the others as "other_titles".
     """
     import os, time
 
@@ -388,7 +417,7 @@ def stream_parse_xmltv(
                 ch_id = elem.get("channel", "")
 
                 if ch_id in channel_ids:
-                    prog = _programme_dict(elem, ch_id)
+                    prog = _programme_dict(elem, ch_id, title_lang)
                     if prog:
                         programs.append(prog)
 

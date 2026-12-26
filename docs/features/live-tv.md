@@ -229,6 +229,17 @@ Tentacle downloads XMLTV guide data from your provider and stores it in the data
 - **Manual** — Click **Update TV guide** under **More → Every channel the provider lists** to refresh guide data
 - **Cache** — EPG data is cached on disk for 8 hours to avoid repeated downloads
 
+### Extra TV guides
+
+A provider's guide often leaves out whole channels that stream fine. If you have another TV guide that covers them (an XMLTV file from an EPG service, a grabber such as iptv-org/epg or WebGrab+Plus, or your own scraper), add its address under **Sources → Live TV → More → Extra TV guides**. Admins only; it is the household's, like the lineup.
+
+- **Channels with no listings take them by themselves** when the extra guide has the same channel (the same guide id, or the same name for the channel's country). A channel the provider's guide covers keeps the provider's listings: the provider's guide always comes first, and takes over again if it starts covering a channel.
+- **For the others, pick it yourself:** **Household channels → Edit → TV listings** shows where a channel's listings come from; search the extra guides' channels and tap one ("Go3 Sport 1" for "LT: 3 SPORT HD"). **Automatic** goes back.
+- The listings show in Jellyfin's guide, Tentacle's guide and On Now, and **recording rules and teams find them** like any other listing. Jellyfin needs no second guide source: Tentacle's guide carries them.
+- **Several languages:** when a listing has titles in several languages, the one in the household's language (Server → Settings → Advanced → Artwork language) is shown, and recording rules look at all of them, so a rule with English team names finds a local-language listing.
+- Each extra guide is read again every 6 hours. If a read fails or the file has no programmes for your channels, its last listings are kept and the row says why; it is tried again after 5, 15 and 30 minutes, then hourly. The address is never shown back or put in a backup (it may hold a key).
+- **Remove** takes its listings away; channels that took listings from it go back to the provider's guide.
+
 ### Shared EPG IDs
 
 Multiple channels can share the same EPG data (e.g., an HD channel and its backup). Tentacle handles this automatically — program data is duplicated for all matching channels in the XMLTV output.

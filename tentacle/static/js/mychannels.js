@@ -422,6 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('mych-all-search')?.addEventListener('input', () => { mych.allLimit = MYCH_PAGE; });
   document.getElementById('pool-list')?.addEventListener('click', _poolOnClick);
   document.getElementById('pool-list')?.addEventListener('change', _poolOnChange);
+  document.getElementById('pool-list')?.addEventListener('input', _poolOnInput);
 });
 
 // ── Admins: Sources → Live TV → Channels (the household's lineup) ──────────
@@ -554,10 +555,75 @@ async function _poolLoadLogos(key) {
   el.innerHTML = d.choices.map(c => `<button class="pool-logo${c.url === e.logo_url ? ' on' : ''}" data-act="logo" data-url="${escHtml(c.url)}" title="Use this logo"${c.url === e.logo_url ? ' aria-current="true"' : ''}>${_mychLogo({ logo_url: c.url })}<span>${escHtml(c.label)}</span></button>`).join('');
 }
 
+// TV listings (#960): where the channel's guide comes from, and picking one
+// of an extra TV guide's channels (More → Extra TV guides) when the
+// provider's guide has nothing for it. Set on the channel that feeds it.
+function _poolListingsChannel(e, net) {
+  if (net) return net.variant_id || null;
+  return e.key[0] === 'c' ? parseInt(e.key.slice(1), 10) : null;
+}
+
+function _poolListings(e, net) {
+  const cid = _poolListingsChannel(e, net);
+  if (!cid) return '';
+  return `<h4>TV listings</h4>
+    <div class="pool-listings" data-ch="${cid}" aria-live="polite"><span class="muted">Looking…</span></div>`;
+}
+
+async function _poolLoadListings(key) {
+  const box = [...document.querySelectorAll('.pool-detail')].find(x => x.dataset.key === key)?.querySelector('.pool-listings');
+  if (!box) return;
+  let d;
+  try { d = await api(`/api/live/guide-sources/channel/${box.dataset.ch}`); } catch (err) { box.innerHTML = ''; return; }
+  let line;
+  if (d.from === 'extra') {
+    line = `From <strong>${escHtml(d.source || 'an extra TV guide')}</strong>: ${escHtml(d.listing || '')}${d.picked ? ' (picked by you)' : ' (found by name)'}`
+      + (d.has_listings ? '' : '. Nothing on in it yet.');
+  } else if (d.has_listings) {
+    line = d.picked ? 'From the provider’s guide (a guide id you set).' : 'From the provider’s guide.';
+  } else {
+    line = 'No listings: the provider’s guide has nothing for this channel.';
+  }
+  let html = `<div class="pool-listings-now">${line}</div>`;
+  if (d.sources) {
+    html += `<div class="pool-namelogo">
+        <input class="form-input pool-listings-q" placeholder="Search the extra TV guides’ channels" aria-label="Search the extra TV guides’ channels">
+        ${d.picked ? '<button class="btn btn-secondary btn-sm" data-act="listings-auto">Automatic</button>' : ''}
+      </div>
+      <div class="pool-listings-hits"></div>`;
+  } else if (!d.has_listings) {
+    html += `<div class="muted">Have another TV guide (XMLTV) that covers it? Add its address under <strong>More → Extra TV guides</strong>.</div>`;
+  }
+  box.innerHTML = html;
+  if (d.sources) _poolSearchListings(box);
+}
+
+let _poolListingsTimer = null;
+async function _poolSearchListings(box) {
+  const q = box.querySelector('.pool-listings-q')?.value || '';
+  let d;
+  try { d = await api(`/api/live/guide-sources/channels?q=${encodeURIComponent(q)}`); } catch (err) { return; }
+  const hits = box.querySelector('.pool-listings-hits');
+  if (!hits) return;
+  const list = (d.channels || []).slice(0, 12);
+  hits.innerHTML = list.length
+    ? list.map(c => `<button class="pool-listing" data-act="listings-pick" data-gid="${escHtml(c.guide_id)}" title="${escHtml(c.names.join(' · '))}"><span>${escHtml(c.name)}</span><small>${escHtml(c.source)}</small></button>`).join('')
+    : `<span class="muted">${q ? 'No channel of the extra TV guides matches.' : 'The extra TV guides haven’t been read yet.'}</span>`;
+}
+
+function _poolOnInput(ev) {
+  const t = ev.target;
+  if (!t.classList.contains('pool-listings-q')) return;
+  const box = t.closest('.pool-listings');
+  clearTimeout(_poolListingsTimer);
+  _poolListingsTimer = setTimeout(() => _poolSearchListings(box), 250);
+}
+
 function _poolDetail(e, net) {
   const types = new Set(e.types || []);
   let html = `<div class="pool-detail" data-key="${escHtml(e.key)}">
     ${_poolNameLogo(e)}
+    ${_poolListings(e, net)}
     <h4>Types (people&rsquo;s quick picks)</h4>
     <div class="pool-typepick">${pool.types.map(t =>
       `<label><input type="checkbox" value="${escHtml(t)}"${types.has(t) ? ' checked' : ''}> ${escHtml(MYCH_TYPE_LABEL[t] || t)}</label>`).join('')}</div>
@@ -591,7 +657,10 @@ function poolRender() {
   const shown = rows.slice(0, pool.limit);
   el.innerHTML = shown.map(_poolRow).join('') + (rows.length > shown.length
     ? `<button class="mych-more" data-act="more">Show all ${rows.length}</button>` : '');
-  if (pool.open && /^[cn]\d+$/.test(pool.open) && shown.some(e => e.key === pool.open)) _poolLoadLogos(pool.open);
+  if (pool.open && /^[cn]\d+$/.test(pool.open) && shown.some(e => e.key === pool.open)) {
+    _poolLoadLogos(pool.open);
+    _poolLoadListings(pool.open);
+  }
 }
 
 // One number, the one people get: the household's guide is the pool
@@ -667,6 +736,13 @@ function _poolOnClick(ev) {
       _poolDo(() => api(`/api/live/catalog/channels/${id}/enabled`, { method: 'PUT', body: { enabled: false } }),
         `${e.name} switched off. Switch it on again under More → Every channel the provider lists.`);
     }
+  } else if (act === 'listings-pick' || act === 'listings-auto') {
+    const cid = holder.querySelector('.pool-listings')?.dataset.ch;
+    if (!cid) return;
+    const gid = act === 'listings-pick' ? btn.dataset.gid : '';
+    _poolDo(() => api(`/api/live/channels/${cid}`, { method: 'PUT', body: { epg_id_override: gid } }),
+      gid ? 'Listings picked. They show in the guide within a minute or two.'
+        : 'Back to automatic: the provider’s guide, else an extra guide by name.');
   } else if (act === 'putback') {
     _poolDo(() => api(`/api/live/catalog/networks/${id}`, { method: 'PUT', body: { excluded: false } }), 'Put back');
   } else if (act === 'types' || act === 'types-auto') {

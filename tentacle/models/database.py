@@ -1590,10 +1590,38 @@ class EPGProgram(Base):
     icon_url = Column(String, nullable=True)
     # The feed's <previously-shown> (True) or <new> (False); None: it says neither.
     previously_shown = Column(Boolean, nullable=True)
+    # The listing's titles in the feed's other languages, joined by
+    # services.xmltv.CATEGORY_SEP: an extra guide (#960) can carry a local and
+    # an English title; the household's is `title`, and recording rules match
+    # these too. NULL for the provider's guide.
+    other_titles = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("channel_id", "start", name="uq_epg_program"),
     )
+
+
+class GuideSource(Base):
+    """An extra TV guide (#960): an XMLTV address the household's admin adds
+    for channels the provider's guide leaves out. Its programmes are stored
+    in epg_programs under "guide<id>:<the feed's channel id>"
+    (services/extra_guides.py), so they never mix with a provider's."""
+    __tablename__ = "guide_sources"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, nullable=False)
+    url = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    # The last download that worked, the last try, failed tries in a row and
+    # the last failure in a few words (never the address: it can hold a key).
+    last_ok_at = Column(DateTime, nullable=True)
+    last_try_at = Column(DateTime, nullable=True)
+    failures = Column(Integer, default=0)
+    last_error = Column(String, nullable=True)
+    # What the last good download held: channels listed, programmes stored,
+    # and how many of the household's channels take their listings from it.
+    feed_channels = Column(Integer, nullable=True)
+    programmes = Column(Integer, nullable=True)
+    filled = Column(Integer, nullable=True)
 
 
 def log_activity(db, event: str, message: str, detail: dict = None):
