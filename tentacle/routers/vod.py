@@ -1440,6 +1440,48 @@ def _reclaim_idle_playback(provider_id) -> bool:
 _downloads: "list[_Download]" = []
 
 
+def _room_for_download(limit: int, pid, provider_limit: int, _protect: bool, account_max, account) -> bool:
+    """Whether a download with these slot_args (_download) would get a
+    connection now (a look at the books: nothing is opened)."""
+    slots = livetv._stream_slots
+    if slots.protect and slots.recording_active(pid, account):
+        return False
+    ahead = [l for l in list(slots.leases.values()) if l.kind != "background"]     # that one gives way
+    if limit > 0 and len(ahead) >= limit:
+        return False
+    if pid is None:
+        return True
+    mine = sum(1 for l in ahead if l.provider_id == pid)
+    return mine < livetv.unattended_cap(provider_limit, account_max)
+
+
+async def _take_over_seek(dl: _Download, slot_args: tuple) -> bool:
+    """`dl` starts part way into a title that the same client is downloading:
+    ffmpeg jumping (to an MP4's index at the end of the file, and back), which
+    opens the new range before it closes the old one. On an account with no
+    connection to spare the new range gets the old one's. The old request is
+    parked like one that gave way to a viewer: if it was another reader's after
+    all, it carries on when there is a connection again."""
+    if _room_for_download(*slot_args):
+        return False
+    old = next((d for d in reversed(_downloads) if d.kind == "download" and d.owner == dl.owner
+                and d.client == dl.client and d.lease is not None), None)
+    if old is None:
+        return False
+    lease, old.lease, old.lost = old.lease, None, True
+    dl.lease = lease
+    lease.on_preempt = dl.preempt
+    resp, old.resp = old.resp, None
+    if resp is not None:
+        try:
+            await _close_within(resp)
+        except BaseException:       # the client went away meanwhile
+            livetv._stream_slots.release_lease(dl.lease)
+            dl.lease = None
+            raise
+    return True
+
+
 async def _download_slot(dl: _Download, limit: int, provider_id, provider_limit: int, protect: bool,
                          account_max, account, wait: float):
     """A "download" lease for `dl`, or None if no slot came free within `wait`.
@@ -1578,7 +1620,11 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
                 livetv._stream_slots.release_lease(old.lease)
                 old.lease = None
     slot_args = (limit, pid, provider_limit, protect, account_max, livetv._account_key(provider))
-    got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
+    start, end = _range_bounds(request.headers.get("range"))
+    if lease_kind == "download" and start > 0 and await _take_over_seek(dl, slot_args):
+        got = dl.lease          # None: someone wanted to watch at that very moment
+    else:
+        got = await _download_slot(dl, *slot_args, livetv._SLOT_WAIT_SECONDS)
     shared = None
     if got is None and lease_kind == "background":
         # Tentacle's own read (#996): it waits, its request open, while the
@@ -1606,7 +1652,6 @@ async def _download(db, request: Request, kind: str, token_file: str, url: str, 
         raise HTTPException(503, "Every connection to the provider is in use for watching right now. "
                                  "The download can start when one is free.")
     range_header = request.headers.get("range")
-    start, end = _range_bounds(range_header)
     headers = {"User-Agent": ua}
     if range_header:
         headers["Range"] = range_header
