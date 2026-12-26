@@ -7107,7 +7107,7 @@ async function healthRemoveStream(id, btn) {
     const r = await api('/api/health/streams/remove', { method: 'POST', body: { id } });
     toast(`Removed: ${r.title}`);
     loadHealthStreams();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Remove failed', 'error');
     if (btn) btn.disabled = false;
@@ -7323,7 +7323,7 @@ async function healthFixDownload(source, queueId, btn) {
           : 'Cancelled — no alternative release found',
           r.replaced || r.searching ? 'success' : 'info');
     loadHealthDownloads();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Fix failed', 'error');
     if (btn) btn.disabled = false;
@@ -7337,7 +7337,7 @@ async function healthRemoveDownload(source, queueId, deleteFile, btn) {
     const r = await api('/api/health/downloads/remove', { method: 'POST', body: { source, queue_id: queueId, delete_file: deleteFile } });
     toast(`Removed: ${r.title}`);
     loadHealthDownloads();
-    loadHealthDeletions();
+    loadHealthLog();
   } catch (e) {
     toast(e.message || 'Remove failed', 'error');
     if (btn) btn.disabled = false;
