@@ -346,7 +346,10 @@ _TEAM_WORDS = 5             # a longer side is a sentence, not a team
 _NOT_TEAM = {"highlights", "highlight", "coverage", "round", "day", "edition", "session", "practice",
              "qualifying", "preview", "review", "show", "magazine", "live", "replay", "recap", "extra",
              "special", "part", "episode", "week", "weekend", "morning", "afternoon", "evening", "night",
-             "tonight", "today", "classic", "classics", "best", "top", "news", "update", "report", "studio"}
+             "tonight", "today", "classic", "classics", "best", "top", "news", "update", "report", "studio",
+             # an event, not a team: "Golf: The Masters at Augusta"
+             "masters", "open", "championship", "championships", "cup", "prix", "tournament", "invitational",
+             "tour", "games", "olympics", "race", "rally", "marathon", "gala", "awards", "draft"}
 
 
 def game_key(title: Optional[str]) -> Optional[tuple]:

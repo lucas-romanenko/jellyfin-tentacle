@@ -469,20 +469,26 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
         before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
                   and own & g[2] and not (regular and all(a.from_event for a in g[3]))
                   and not series(g[3]) and not names & {M.fold(M.strip_prefix(a.title)) for a in g[3]}]
+        # the earlier showing was "Live:", or the guide marks this one as shown before
+        shown = any(getattr(a, "previously_shown", None) for a in listings)
+        before = [g for g in before if shown or any(M.is_live_title(a.title) for a in g[3])]
         if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
             g_start, _, _, _, g_rec, g_ev = before[-1]
             if g_ev is not None:
                 a = g_ev.best.airing
+                why = f"a replay of “{M.strip_prefix(a.title)}”, {a.start:%H:%M} UTC on {a.channel}"
                 for later in events:        # its own replays are the game's now (fit's second chances)
                     if later.replay_of is ev.best:
-                        later.replay_of = g_ev.best
-                ev.replay_of, ev.state = g_ev.best, "replay"
-                ev.reason = f"a replay of “{M.strip_prefix(a.title)}”, {a.start:%H:%M} UTC on {a.channel}"
+                        later.replay_of, later.reason = g_ev.best, why if later.state == "replay" else later.reason
+                ev.replay_of, ev.state, ev.reason = g_ev.best, "replay", why
             else:
-                why = (f"a replay of “{M.strip_prefix(g_rec.title)}”, recorded "
+                why = (f"a replay of “{M.strip_prefix(g_rec.title)}”, "
                        f"{g_start:%a} {g_start.day} {g_start:%b %H:%M} UTC")
                 reruns.extend(NearMiss(o.airing, why) for o in ev.options)
                 out.add(id(ev))
+                for later in events:        # its own replays: of the same recording
+                    if later.replay_of is ev.best and later.state == "replay":
+                        later.reason = why
             continue
         games.append((start, k, d, listings, None, ev))
     return [e for e in events if id(e) not in out]
