@@ -230,8 +230,11 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   when over. A check that fails itself leaves its alerts alone.
   `family_messages()` gives one plain line per area for everyone (no app
   names, addresses or codes): `/api/family/status`, the dashboard banner,
-  the plugin's Live TV page and the TV app; `ADMIN_AREAS` (storage) give
-  the family none.
+  the plugin's Live TV page and the TV app; `ADMIN_AREAS` (storage,
+  recordings) give the family none. Area `recordings` (#1041) is raised by
+  the recording scan, not by `check()`: `recording_rules/unbooked.py`, keys
+  `recgame:<rule>:<start>`; `clear_alert(tell=False)` ends one without a
+  "Fixed" message.
 - TV app: `GET /tv` redirects to the newest release APK (GitHub API, cached
   6 h); People shows each person's Tentacle TV app version from Jellyfin's
   `/Devices` (`AppName` "Tentacle Android TV", debug builds left out).
@@ -1817,6 +1820,13 @@ schedule or score service: games are found in the guide Tentacle serves.
 - `guide.py`: listings per lineup entry (pool key), mapped exactly like
   `hdhr_xmltv` (epg ids, folded networks' guides, `event_programmes()` for
   event channels; not stored anywhere).
+- `unbooked.py` (#1041): after each scan that could read Jellyfin's timers, a
+  game in a recording team rule's schedule starting within 24 h, with the
+  guide (the rule's channels) reaching more than GAME_LATE past its start and
+  no non-preview booking row of the rule within GAME_NEAR, raises an admin
+  alert (area `recordings`, once per game). A booking appearing clears it
+  ("It's booked now.", no Pushover); the game starting, the rule going to
+  preview, off or away clears it quietly. Home/away choice respected.
 - `plan.py` (pure): per rule, matched listings (plus the listing after a
   matching pregame show, plus same-time listings from an opponent's arena for
   a game an event slot names), grouped into events (team/series: starts within

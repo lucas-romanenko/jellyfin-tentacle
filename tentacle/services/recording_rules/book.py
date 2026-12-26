@@ -233,6 +233,13 @@ def scan(db: Session, jf=None, now: Optional[datetime] = None, airings: Optional
         if jf is not None and timers_known:
             _give_way(db, plans, jf, now, summary)
         db.commit()
+        if jf is not None and timers_known:
+            try:    # a team rule's game nothing records: the admins are told (#1041)
+                from services.recording_rules import unbooked
+                unbooked.check(db, rules, games, items, now)
+            except Exception as e:
+                db.rollback()
+                logger.warning(f"[Recordings] unbooked games not checked: {e}")
         _last.update(at=now, summary=summary, error=None)
         if not airings_given:
             again = next_change(db, now)
@@ -783,6 +790,8 @@ def run_scan() -> Optional[dict]:
     try:
         if db.query(RecordingRule).filter(RecordingRule.active == True).count() == 0 and \
                 db.query(RecordingBooking).filter(RecordingBooking.state.in_(("booked", "recording", "covered", "preview", "waiting"))).count() == 0:  # noqa: E712
+            from services.recording_rules import unbooked
+            unbooked.check(db, [], {}, [], datetime.utcnow())     # no rules: their game alerts end quietly
             return None
         return scan(db)
     except Exception as e:
