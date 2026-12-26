@@ -81,10 +81,20 @@ class NegativeCache(unittest.TestCase):
         self.assertGreater(self.tmdb.session.get.call_count, asked)
 
     def test_a_cached_match_is_still_returned(self):
-        full = {"tmdb_id": 348, "title": "Alien"}
+        from services.artwork_language import current
+        full = {"tmdb_id": 348, "title": "Alien", "art_lang": current()}
         self.tmdb._cache_set("movie_search:alien:1979", full)
         self.assertEqual(full, self.tmdb.search_movie("Alien", "1979"))
         self.tmdb.session.get.assert_not_called()
+
+    def test_a_cached_match_from_before_artwork_languages_gets_its_pictures_once(self):
+        # #888: kept without a logo; its details are asked for again
+        self.tmdb._cache_set("movie_search:alien:1979", {"tmdb_id": 348, "title": "Alien"})
+        self.tmdb.session.get.return_value = _response(200, {
+            "id": 348, "title": "Alien", "original_language": "en",
+            "images": {"logos": [{"iso_639_1": "en", "width": 2, "height": 1, "file_path": "/a.png"}]}})
+        self.assertEqual(self.tmdb.search_movie("Alien", "1979")["logo_path"], "/a.png")
+        self.assertEqual(self.tmdb.session.get.call_count, 1)
 
     def test_an_imdb_negative_from_before_the_upgrade_is_not_trusted(self):
         """The old code cached a failed /find (a 429) as None as well (#163)."""
