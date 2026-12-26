@@ -547,7 +547,7 @@ function stopAllPolling() {
   if (state._runNowTimer) { clearInterval(state._runNowTimer); state._runNowTimer = null; }
   for (const fn of ['stopActivityPolling', 'stopDownloadPolling', 'stopHealthPolling',
                     'stopYouTubePolling', 'stopLivePolling', 'stopFamilyPolling',
-                    'stopLogStream', 'liveStop']) {
+                    'liveStop']) {
     if (typeof window[fn] === 'function') { try { window[fn](); } catch (_) {} }
   }
 }
