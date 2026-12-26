@@ -96,7 +96,7 @@ class Base(unittest.TestCase):
                    {"stream_id": 900, "name": "FR - Inconnu", "tmdb": "1"}],
             "11": [{"stream_id": 499, "name": "FR - Heat (VF)", "tmdb": 949}],
             "20": [{"stream_id": 600, "name": "DE - Heat", "tmdb": "949"}],
-            "30": [{"stream_id": 700, "name": "Up MULTI", "tmdb": "14160"},
+            "30": [{"stream_id": 700, "name": "Up (2009) MULTI", "tmdb": "14160"},
                    {"stream_id": 100, "name": "Heat (same stream as ours)", "tmdb": "949"}],
             "40": [{"stream_id": 800, "name": "Heat VOSTFR", "tmdb": "949"}],
         }
@@ -356,6 +356,19 @@ class Versions(Base):
         self.listings["10"] = []
         self.run_sync(fail={"10", "11"})
         self.assertNotIn("Heat (1995) - French.strm", self.files(self.heat))
+
+    def test_a_short_title_inside_another_label_is_no_match(self):
+        self.listings["30"] = [{"stream_id": 701, "name": "Pick Up Artist (1987)", "tmdb": "14160"}]
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.assertEqual(self.files(self.up), ["Up (2009).strm"])
+
+    def test_an_empty_answer_from_a_category_that_listed_copies_removes_nothing(self):
+        self.pick(self.gran, "fre")
+        self.run_sync()
+        self.listings["10"], self.listings["11"] = [], []
+        self.run_sync()
+        self.assertIn("Heat (1995) - French.strm", self.files(self.heat))
 
     def test_container_is_cleaned(self):
         self.listings["11"] = [{"stream_id": 499, "name": "FR - Heat", "tmdb": "949", "container_extension": ".mkv "}]

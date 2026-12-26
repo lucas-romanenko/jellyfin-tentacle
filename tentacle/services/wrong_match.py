@@ -993,6 +993,9 @@ def _rematch_movie(db: Session, tmdb_id: int, new_tmdb_id: int, user_name: Optio
     write_movie_nfo(new_nfo, new, tags)
     chown_path(new_nfo)
     moved = Path(old_strm) != new_strm
+    if not moved:
+        from services.dub_versions import remove_versions
+        remove_versions(new_strm)   # the wrong film's versions (#957)
     if moved:
         delete_movie_files(old_strm)
         if Path(old_strm).exists():

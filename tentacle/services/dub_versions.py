@@ -244,6 +244,9 @@ def _stream_number(strm: Path) -> Optional[int]:
 # Set once a version was written: with nobody picking a language, the sync
 # looks for versions to remove only while this says there may be some.
 WRITTEN_SETTING = "dub_versions_written_{}"   # per provider id
+# Other-language categories that have listed copies before (per provider): an
+# empty answer from one of them is no complete read.
+SEEN_SETTING = "dub_versions_seen_{}"
 
 
 def _plays_provider(f: Path, provider, others: tuple) -> bool:
@@ -259,7 +262,7 @@ def _plays_provider(f: Path, provider, others: tuple) -> bool:
     if origin is None:
         return True
     if origin[0] == "pid":
-        return origin[1] not in other_ids
+        return origin[1] == provider.id    # another one's, or one since deleted
     return (origin[1], origin[2]) not in other_pairs
 
 
@@ -285,9 +288,12 @@ def _names_the_film(stream: dict, row) -> bool:
     translated). Panels get ids wrong; a copy that says neither is skipped."""
     from services.sync import _plain_title
     name = str(stream.get("name") or "")
-    plain = _plain_title(_LEAD_STRIP.sub("", name))
+    label = re.sub(r"[(\[][^)\]]*[)\]]", " ", _YEAR_RE.sub("", _LEAD_STRIP.sub("", name)))   # "(VF)", "[4K]"
+    plain = _plain_title(label)
     title = _plain_title(row.title)
-    if title and title in plain:
+    # The whole label, or a long title inside it ("Heat (VF)"): a short one
+    # ("Up", "It") is inside far too many labels to say anything.
+    if title and (plain == title or (len(title) >= 6 and title in plain)):
         return True
     years = [int(y) for y in _YEAR_RE.findall(name)]
     y = str(stream.get("year") or "").strip()[:4]
@@ -343,6 +349,11 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
         ProviderCategory.provider_id == provider.id, ProviderCategory.type == "movie").all()
         if category_language(c.category_name) in codes]
     ours = {row.tmdb_id: row for row in rows if main_of(row)}
+    seen_key = SEEN_SETTING.format(provider.id)
+    seen = set(filter(None, (get_setting(db, seen_key, "") or "").split(",")))
+    seen_before = set(seen)
+    if not ours:
+        cats = []      # no film of this provider: nothing to read
     # A stream the admin blocked never comes back as a version; one they
     # fixed is the film they said, not the one the provider claims.
     from services.wrong_match import blocked_keys, override_keys
@@ -379,10 +390,11 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
             # proof the copies are gone (the films' own sync guards the same
             # way): nothing is removed this time. One that is always empty
             # counts as read.
-            if cat.title_count:
+            if cat.title_count or cat.category_id in seen:
                 complete = False
                 stats["unread"] += 1
             continue
+        seen.add(cat.category_id)
         stats["categories"] += 1
         code = category_language(cat.category_name)
         from services.sync import _panel_id
@@ -404,6 +416,8 @@ def sync_versions(db, provider, client, cancel_check=None, progress_callback=Non
     counts = {}
     for row in rows:
         counts[row.strm_path] = counts.get(row.strm_path, 0) + 1
+    if seen != seen_before:
+        set_setting(db, seen_key, ",".join(sorted(seen)))
     for row in rows:
         if counts.get(row.strm_path, 0) > 1:
             continue

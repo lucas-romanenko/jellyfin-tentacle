@@ -39,12 +39,14 @@ def _answer(db, user: TentacleUser) -> dict:
             "languages": [{"code": c, "name": n, "own_name": o} for c, n, o in watch_prefs.LANGUAGES]}
 
 
-def _versions_wanted(db) -> set:
+def _versions_wanted(db) -> tuple:
+    """What the household's film versions depend on: everyone's "Films in",
+    and the household's own language (its first subtitle language)."""
     from services.dub_versions import wanted_languages
-    return wanted_languages(db)
+    return wanted_languages(db), watch_prefs.defaults(db)["subtitle_languages"][0]
 
 
-def _versions_follow(db, before: set) -> None:
+def _versions_follow(db, before: tuple) -> None:
     """The household's film languages changed: films get (or lose) those
     versions now, in the background, not at tonight's sync (#957)."""
     if _versions_wanted(db) != before:
