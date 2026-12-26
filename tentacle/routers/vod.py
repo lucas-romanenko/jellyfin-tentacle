@@ -66,6 +66,7 @@ import random
 import re
 import time
 from typing import Optional
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -776,8 +777,9 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
         await resp.aclose()
         if not location:
             raise HTTPException(502, "Redirect without Location header")
-        from urllib.parse import urljoin
         current = urljoin(current, location)
+        if _is_placeholder(current):
+            raise _Placeholder("the provider sent its \"unavailable\" clip")
         # The guard resolves DNS with a blocking getaddrinfo: off the event
         # loop, so a resolver that hangs doesn't freeze every stream (#464).
         # A name that didn't resolve is asked again before giving up.
@@ -786,6 +788,42 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
             logger.warning(f"[VOD] Blocked redirect ({why or 'non-public host'}): {current}")
             raise HTTPException(502, refusal_text(why, "Stream redirect"))
     raise HTTPException(502, "Too many redirects")
+
+
+class _Placeholder(httpx.TransportError):
+    """The provider sent the request on to its "unavailable" clip (black.ts,
+    user_connections_exhausted.mp4 ...) instead of the title: waited out like
+    a refusal, never played as the film."""
+
+
+def _is_placeholder(url: str) -> bool:
+    stem = urlsplit(url).path.rsplit("/", 1)[-1].lower().rpartition(".")[0]
+    return stem in livetv._PLACEHOLDER_STEMS
+
+
+# What a title that was playing a moment ago can answer for a few seconds
+# without being gone (a panel restarting, an address block, its clip).
+_ODD_ON_RESUME = {401, 403, 404, 410}
+
+
+def _worth_waiting(resp: httpx.Response, resuming: bool, asked: int) -> Optional[str]:
+    """Why this answer is not the title's now but may be in a moment, or None.
+    Any 5xx and 407 (livetv._raw_retryable, as for channels). `resuming`: the
+    title's bytes came a moment ago, so "no such file" or a page is waited
+    out too. `asked`: the byte the request starts at."""
+    status = resp.status_code
+    if livetv._raw_retryable(status):
+        return f"HTTP {status}"
+    if not resuming:
+        return None
+    if status in _ODD_ON_RESUME:
+        return f"HTTP {status}"
+    if status == 416:
+        total = _SIZE_RE.search(resp.headers.get("content-range") or "")
+        # Asked for what follows the last byte: that is the end of the file,
+        # when the provider had declared it longer. A shorter one is not ours.
+        return "HTTP 416 for another file" if total and int(total.group(1)) < asked else None
+    return _not_the_file(resp)
 
 
 def _note_dead(owner: str) -> None:
@@ -799,10 +837,11 @@ def _note_dead(owner: str) -> None:
 
 
 async def _open_with_retry(client, method, url, headers, guard, owner: str, player_left=None,
-                           stopped=None) -> httpx.Response:
+                           stopped=None, resuming: bool = False) -> httpx.Response:
     """Open, waiting out a provider that is momentarily refusing (429/509,
     5xx, timeouts) on the live path's terms: a growing delay, a bounded
-    budget. Anything else is final. `player_left` (async, -> bool) stops the
+    budget. Anything else is final, except for a title that is `resuming`
+    after a drop (_worth_waiting). `player_left` (async, -> bool) stops the
     waiting when the request's client has gone: Starlette does not cancel a
     handler on disconnect, and a slot must not be held for a player that is
     no longer there."""
@@ -817,20 +856,21 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
             if stopped is not None and stopped():
                 await resp.aclose()     # lost the slot while this attempt was in flight
                 raise HTTPException(503, "The connection slot was needed by a recording or live stream")
-            dead = _not_the_file(resp, method)
+            wait_for = _worth_waiting(resp, resuming, _range_start(headers.get("Range")))
+            dead = _not_the_file(resp, method) if wait_for is None else None
             if dead is not None:
                 await resp.aclose()
                 logger.warning(f"[VOD] provider has no file for {owner} ({dead}): "
                                f"the title is listed but its file is gone")
                 _note_dead(owner)
                 raise HTTPException(404, "The provider has no file for this title")
-            if resp.status_code in (200, 206):
+            if resp.status_code in (200, 206) and wait_for is None:
                 return resp
             status = resp.status_code
             await resp.aclose()
-            if status not in livetv._OPEN_RETRYABLE_STATUS:
+            if wait_for is None:
                 raise HTTPException(502 if status >= 500 else 404, f"The provider answered {status}")
-            reason = f"HTTP {status}"
+            reason = wait_for
         except httpx.TransportError as e:
             reason = str(e) or type(e).__name__
         waited = loop.time() - started
@@ -1289,7 +1329,8 @@ async def vod_stream(kind: str, token_file: str, request: Request, db: Session =
                             # owns the disconnect listener and cancels this generator
                             # itself; a second reader of the ASGI receive is not ours.
                             again = await _open_with_retry(client, "GET", url, dict(headers, Range=resume),
-                                                           guard, owner, stopped=pb.stopped.is_set)
+                                                           guard, owner, stopped=pb.stopped.is_set,
+                                                           resuming=True)
                         except HTTPException as e:
                             logger.error(f"[VOD] {owner}: could not resume: {e.detail}")
                             return
@@ -1800,7 +1841,7 @@ async def _download_body(dl: _Download, client, url, guard, headers, start, end,
                 resume = f"bytes={start + sent}-" + (str(end) if end is not None else "")
                 try:
                     again = await _open_with_retry(client, "GET", url, dict(headers, Range=resume), guard,
-                                                   dl.owner, stopped=lambda: dl.lost)
+                                                   dl.owner, stopped=lambda: dl.lost, resuming=True)
                 except HTTPException as e:
                     if dl.lost:
                         continue                    # taken again while opening: wait once more
