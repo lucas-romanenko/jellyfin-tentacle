@@ -411,6 +411,11 @@ def _replays_of_recorded(events: list, recorded: tuple, reruns: list) -> list:
     return [e for e in events if id(e) not in out]
 
 
+def _chan(a) -> str:
+    """A listing's or a recording's channel name."""
+    return getattr(a, "channel", None) or getattr(a, "channel_raw", "") or ""
+
+
 def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
     """A keyword rule's games once a renamed replay is found (#917): a title
     that reads as a game (M.game_key) with the same two teams and the same
@@ -469,9 +474,23 @@ def _keyword_matchup(events: list, recorded: tuple, reruns: list) -> list:
         before = [g for g in games if TEAM_WINDOW < start - g[0] <= MATCHUP_WINDOW and M.same_game(g[1], k)
                   and own & g[2] and not (regular and all(a.from_event for a in g[3]))
                   and not series(g[3]) and not names & {M.fold(M.strip_prefix(a.title)) for a in g[3]}]
-        # the earlier showing was "Live:", or the guide marks this one as shown before
+        # A replay, not the next game: the guide marks this one as shown
+        # before, or the channel that showed the earlier one as "Live:" shows
+        # this one without it (a channel that writes "Live:" writes it on its
+        # next live game too)
         shown = any(getattr(a, "previously_shown", None) for a in listings)
-        before = [g for g in before if shown or any(M.is_live_title(a.title) for a in g[3])]
+        here = {_chan(a) for a in listings} - {""}
+        before = [g for g in before if shown or any(M.is_live_title(a.title) and _chan(a) in here for a in g[3])]
+        # the same game at the same time on another channel, named otherwise
+        # ("Live: EuroCup: A - B" and "European Cup: A - B"): one recording
+        same_time = [g for g in games if g[5] is not None and abs(start - g[0]) <= GAME_WINDOW
+                     and M.same_game(g[1], k) and own & g[2] and not series(g[3]) and not series(listings)]
+        if same_time and not booked:
+            g_ev = same_time[-1][5]
+            a = g_ev.best.airing
+            ev.replay_of, ev.state = g_ev.best, "replay"
+            ev.reason = f"the same game as “{M.strip_prefix(a.title)}” on {a.channel}"
+            continue
         if before and not series(listings) and not booked and not any(M.is_live_title(a.title) for a in listings):
             g_start, _, _, _, g_rec, g_ev = before[-1]
             if g_ev is not None:

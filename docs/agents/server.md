@@ -1942,15 +1942,18 @@ schedule or score service: games are found in the guide Tentacle serves.
   the same-programme rule's), with the same two teams and
   the same description, one no other game in the rule's listings uses
   (the teams alone would merge a series, a doubleheader or a Test's days),
-  as an earlier event of the plan that was a `Live` listing (or the
-  later listing is `previously_shown`) (it becomes that event's replay: the second
-  chance in `fit`) or a `Live` recording that surely recorded (to reruns), 90 min
+  as an earlier event of the plan that was a `Live` listing on the same
+  channel (a channel that writes `Live` writes it on its next live game
+  too; or the later listing is `previously_shown`) (it becomes that event's replay: the second
+  chance in `fit`) or such a recording that surely recorded (to reruns), 90 min
   to 4 days before. Not a `Live` listing, `match.SERIES_WORDS` (playoffs,
   finals, series, in either title), the return game (`same_game`: the
   other team at home), a listing booked already (45 min), or an event slot
   making a regular listing a replay. Events that were the renamed
   listing's own replays are re-pointed to the game's first showing, so
-  `fit` still offers them as second chances.
+  `fit` still offers them as second chances. The same game within 45 min
+  on another channel under another name (same teams and description) is
+  made that event's other showing ("the same game as ...").
 - `book.py`: the only writer of Jellyfin timers, one scan at a time (`_lock`):
   every 30 min (`recording_rules` job), 3 s after a rule change
   (`request_scan`), 10 min after a guide refresh (`jellyfin_guide`). Booking =

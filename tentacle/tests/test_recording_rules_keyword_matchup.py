@@ -67,9 +67,10 @@ class GameKey(unittest.TestCase):
 
 class KeywordMatchup(unittest.TestCase):
     def test_renamed_replays_in_the_guide_are_skipped(self):
+        # Rob's channel: each game live, then 1-3 times over the next 2 days
         items = guide(airing("c1", WED, "Live: EuroCup: Team A - Team B"),
-                      airing("c2", datetime(2026, 12, 10, 10, 30), "European Cup: Team A - Team B"),
-                      airing("c2", datetime(2026, 12, 11, 21, 45), "European Cup: Team A - Team B"))
+                      airing("c1", datetime(2026, 12, 10, 10, 30), "European Cup: Team A - Team B"),
+                      airing("c1", datetime(2026, 12, 11, 21, 45), "European Cup: Team A - Team B"))
         p = P.plan_rule(cup(), items, NOW)
         self.assertEqual(["c1"], kept(p))
         replays = [e for e in p.events if e.state == "replay"]
@@ -78,16 +79,19 @@ class KeywordMatchup(unittest.TestCase):
 
     def test_a_replay_is_the_second_chance(self):
         # the live one can't get the connection: its renamed replay records
+        thu = datetime(2026, 12, 10, 10, 30)
         items = guide(airing("c1", WED, "Live: EuroCup: Team A - Team B"),
-                      airing("c2", datetime(2026, 12, 10, 10, 30), "European Cup: Team A - Team B"))
+                      airing("c1", thu, "European Cup: Team A - Team B"))
         busy = P.Window(1, "c9", WED - timedelta(hours=1), WED + timedelta(hours=4), "Other game", priority=9)
         p = P.plan_rule(cup(), items, NOW)
+        self.assertEqual("replay", p.events[1].state)
         P.fit([p], [busy], lambda pid: 1)
-        got = {e.best.airing.pool_key if e.chosen is not None else None: e.state for e in p.events}
-        self.assertEqual("record", got.get("c2"), got)
+        rec = [e.best.airing.start for e in p.events if e.state == "record" and e.chosen is not None]
+        self.assertEqual([thu], rec)
 
     def test_after_it_was_recorded_the_renamed_replay_is_skipped(self):
-        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "Live: EuroCup: Team A - Team B", description="Basketball.")]
+        done = [P.Recorded(datetime(2026, 12, 8, 16, 50), "Live: EuroCup: Team A - Team B", description="Basketball.",
+                           channel_raw="Sport 2")]
         items = guide(airing("c2", datetime(2026, 12, 9, 13, 30), "European Cup: Team A - Team B"))
         p = P.plan_rule(cup(), items, NOW, None, done)
         self.assertEqual([], kept(p))
@@ -149,15 +153,16 @@ class KeywordMatchup(unittest.TestCase):
         self.assertEqual(["c1"], kept(P.plan_rule(r, items, NOW, None, done)))
 
     def test_a_renamed_replays_own_replay_is_still_a_second_chance(self):
+        thu, fri = datetime(2026, 12, 10, 10, 30), datetime(2026, 12, 11, 21, 45)
         items = guide(airing("c1", WED, "Live: EuroCup: Team A - Team B"),
-                      airing("c2", datetime(2026, 12, 10, 10, 30), "European Cup: Team A - Team B"),
-                      airing("c3", datetime(2026, 12, 11, 21, 45), "European Cup: Team A - Team B"))
+                      airing("c1", thu, "European Cup: Team A - Team B"),
+                      airing("c1", fri, "European Cup: Team A - Team B"))
         busy = [P.Window(1, "c9", WED - timedelta(hours=1), WED + timedelta(hours=4), "x", priority=9),
-                P.Window(1, "c9", datetime(2026, 12, 10, 10, 0), datetime(2026, 12, 10, 14, 0), "y", priority=9)]
+                P.Window(1, "c9", thu - timedelta(hours=1), thu + timedelta(hours=4), "y", priority=9)]
         p = P.plan_rule(cup(), items, NOW)
         P.fit([p], busy, lambda pid: 1)
-        rec = [e.best.airing.pool_key for e in p.events if e.state == "record" and e.chosen is not None]
-        self.assertEqual(["c3"], rec)
+        rec = [e.best.airing.start for e in p.events if e.state == "record" and e.chosen is not None]
+        self.assertEqual([fri], rec)
 
     def test_an_event_slot_never_makes_the_regular_listing_a_replay(self):
         slot = airing("c1", datetime(2026, 12, 11, 18, 0), "EuroCup: Team A - Team B")
@@ -182,6 +187,23 @@ class KeywordMatchup(unittest.TestCase):
         # the guide marks the later one as shown before: a replay
         items[1].previously_shown = True
         self.assertEqual(["c1"], kept(P.plan_rule(sox, items, NOW)))
+
+    def test_a_series_with_one_description_records_every_game(self):
+        y = P.Rule(id=9, name="Yankees", kind="keywords", terms=["Yankees"])
+        about = "The New York Yankees visit the Boston Red Sox at Fenway Park."
+        items = guide(airing("c1", datetime(2026, 12, 11, 23, 10), "Live: MLB Baseball: Yankees at Red Sox", about),
+                      airing("c2", datetime(2026, 12, 12, 20, 15), "MLB on FOX: Yankees at Red Sox", about),
+                      airing("c3", datetime(2026, 12, 13, 17, 35), "Sunday Night Baseball: Yankees at Red Sox", about),
+                      # the first channel marks its live games: the next one says "Live:" too
+                      airing("c1", datetime(2026, 12, 14, 23, 10), "Live: MLB: Yankees at Red Sox", about))
+        self.assertEqual(["c1", "c2", "c3", "c1"], kept(P.plan_rule(y, items, NOW)))
+
+    def test_the_same_game_at_the_same_time_under_two_names_records_once(self):
+        items = guide(airing("c1", WED, "Live: EuroCup: Team A - Team B"),
+                      airing("c3", WED, "European Cup: Team A - Team B"))
+        p = P.plan_rule(cup(), items, NOW)
+        self.assertEqual(["c1"], kept(p))
+        self.assertIn("the same game as", [e for e in p.events if e.state == "replay"][0].reason)
 
     def test_a_tournament_at_a_venue_isnt_a_game(self):
         self.assertIsNone(M.game_key("Golf: The Masters at Augusta"))
