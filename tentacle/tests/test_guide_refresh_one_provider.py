@@ -35,6 +35,8 @@ class FakeJellyfin:
         self.slow = slow
         self.lock = threading.Lock()
         self.guide_runs = 0
+        self.cant_read = 0      # so many tries of Jellyfin's to download the guide fail
+        self.asked_to_read = []
 
     def _resp(self, code, js=None):
         r = requests.Response()
@@ -49,6 +51,10 @@ class FakeJellyfin:
                 snap = [dict(p) for p in self.providers]
             time.sleep(self.slow)
             return self._resp(200, {"ListingProviders": snap})
+        if url.endswith("/LiveTv/ListingProviders/Lineups"):
+            self.asked_to_read.append(params["Id"])
+            self.cant_read -= 1
+            return self._resp(500 if self.cant_read >= 0 else 200, [])
         if url.endswith("/ScheduledTasks"):
             return self._resp(200, [{"Key": "RefreshGuide", "Id": "t1"}])
         raise AssertionError(url)
@@ -82,6 +88,34 @@ class FakeJellyfin:
 def _patch(fake):
     import services.jellyfin_guide as g
     return mock.patch.multiple(g.requests, get=fake.get, post=fake.post, delete=fake.delete)
+
+
+class JellyfinCantReadTheNewSource(unittest.TestCase):
+    """Real 10.11.8: with only a new source whose guide it couldn't download,
+    Jellyfin's refresh emptied the guide and deleted every timer (Tentacle
+    restarting at that moment is enough). The old source has a guide."""
+
+    def refresh(self, fake):
+        from services.jellyfin_guide import refresh_jellyfin_guide
+        with _patch(fake), mock.patch("services.jellyfin_guide.time.sleep"):
+            refresh_jellyfin_guide("http://jf", "k")
+
+    def test_the_old_source_stays(self):
+        fake = FakeJellyfin()
+        fake.cant_read = 99
+        with self.assertRaises(requests.RequestException):
+            self.refresh(fake)
+        self.assertEqual(["orig"], [p["Id"] for p in fake.providers])
+        self.assertEqual(0, fake.guide_runs)
+
+    def test_a_try_that_meets_the_running_refresh_is_repeated(self):
+        fake = FakeJellyfin()
+        fake.cant_read = 1
+        self.refresh(fake)
+        self.assertEqual(1, len(fake.tentacle()))
+        self.assertNotEqual("orig", fake.tentacle()[0]["Id"])
+        self.assertEqual([fake.tentacle()[0]["Id"]] * 2, fake.asked_to_read)
+        self.assertEqual(1, fake.guide_runs)
 
 
 class OneProviderAfterARefresh(unittest.TestCase):
