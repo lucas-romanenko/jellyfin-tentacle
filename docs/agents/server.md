@@ -1557,8 +1557,12 @@ User docs: `docs/features/live-tv.md`.
   `forget_redials` its channel). A recording on a joining channel stops
   nobody and refuses nobody; if its channel drops under 90 % while it runs,
   `note_redial` enforces at once (viewers and films on its account stopped).
-  `recording_active` stays "any recording" for background provider work
-  (`provider_activity`), the stream checker and the Recordings page.
+  Unattended pulls (downloads, background reads: `_protected_from`) and
+  background provider work (`provider_activity`) still wait for and give
+  way to any recording (`recording_active`), as do the stream checker and
+  the Recordings page. A lease carries its `channel_id` from `_grant` on,
+  so it is never counted as holding before it is known. `tests/hermetic.py`
+  clears `_redial_record` after every test.
 - Stream format: Xtream channels (and M3U channels whose link is an Xtream panel's) open as continuous MPEG-TS (`.ts`) by
   default, HLS only when the account's `allowed_output_formats` lacks ts or
   the channel's ts open is refused outright (then remembered per channel

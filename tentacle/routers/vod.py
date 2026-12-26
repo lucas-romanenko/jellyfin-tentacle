@@ -1510,7 +1510,7 @@ def _room_for_download(limit: int, pid, provider_limit: int, _protect: bool, acc
     """Whether a download with these slot_args (_download) would get a
     connection now (a look at the books: nothing is opened)."""
     slots = livetv._stream_slots
-    if slots.protect and slots.holds(pid, account):
+    if slots.protect and slots.recording_active(pid, account):     # downloads wait for any recording (#948)
         return False
     ahead = [l for l in list(slots.leases.values()) if l.kind != "background"]     # that one gives way
     if limit > 0 and len(ahead) >= limit:

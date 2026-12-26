@@ -138,6 +138,46 @@ class Slots(unittest.IsolatedAsyncioTestCase):
         await self.take("recording", "rec-bad", BAD)
         self.assertEqual(1, len(self.lt._protecting_recordings(mock.Mock(get=lambda *a: None), A, ACC_A)))
 
+    async def test_a_joining_recording_opens_beside_one_that_holds(self):
+        await self.take("recording", "rec-bad", BAD)
+        rec = await self.take("recording", "rec-good", GOOD)
+        self.assertIsNotNone(rec)
+        self.assertEqual(0, self.slots.protected_refusals)
+
+    async def test_downloads_and_background_reads_still_wait_for_a_joining_recording(self):
+        await self.take("recording", "rec", GOOD)
+        for kind in ("download", "background"):
+            with self.assertRaises(self.lt.RecordingProtected):
+                await self.take(kind, kind)
+
+    async def test_a_joining_recording_stops_a_running_download_only(self):
+        dl = await self.take("download", "dl")
+        viewer = await self.take("live", "viewer", 5)
+        await self.take("recording", "rec", GOOD)
+        self.assertTrue(dl.preempted)
+        self.assertFalse(viewer.preempted)
+
+    async def test_channel_id_is_on_the_lease_when_granted(self):
+        seen = []
+        real = self.slots._grant
+
+        def grant(*a, **kw):
+            lease = real(*a, **kw)
+            seen.append(lease.channel_id)
+            return lease
+        with mock.patch.object(self.slots, "_grant", grant):
+            await self.take("recording", "rec", GOOD)
+        self.assertEqual([GOOD], seen)
+
+    async def test_fallback_to_hls_takes_the_account_back(self):
+        await self.take("recording", "rec", GOOD)
+        film = await self.take("vod", "film")
+        self.lt.forget_redials(GOOD)                       # this open went to HLS
+        for t in list(self.slots._enforcing):
+            await t
+        self.assertTrue(film.preempted)
+        self.assertTrue(self.slots.holds(A, ACC_A))
+
     async def test_protection_off_is_unchanged(self):
         self.slots.set_protect(False)
         await self.take("recording", "rec", BAD)

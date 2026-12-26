@@ -105,6 +105,19 @@ def install():
     socket.getaddrinfo = _getaddrinfo
     socket.socket.connect = _connect
     socket.socket.connect_ex = _connect_ex
+    # Live TV keeps each channel's recent re-dial outcomes in memory
+    # (routers.livetv._redial_record, #948) and recording protection reads
+    # them: every test starts with none, whatever ran before it.
+    real_run = unittest.TestCase.run
+
+    def run(self, result=None):
+        try:
+            return real_run(self, result)
+        finally:
+            livetv = sys.modules.get("routers.livetv")
+            if livetv is not None:
+                livetv._redial_record.clear()
+    unittest.TestCase.run = run
 
 
 def no_tmdb(test):
