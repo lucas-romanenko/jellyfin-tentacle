@@ -65,18 +65,20 @@ def _has_logo(item: dict) -> bool:
 
 
 def list_items(jf) -> list:
-    """Jellyfin's movies and series with a TMDB id: [(kind, tmdb_id, item)]."""
+    """Jellyfin's movies and series with a TMDB id: [(kind, tmdb_id, item)].
+    Not the ones an admin locked in Jellyfin ("Lock this item"): their
+    pictures stay as they are."""
     out = []
     start = 0
     while True:
         page = jf.get("/Items", IncludeItemTypes="Movie,Series", Recursive="true",
-                      Fields="ProviderIds,DateCreated", EnableImageTypes="Logo", ImageTypeLimit=1,
+                      Fields="ProviderIds,DateCreated,Settings", EnableImageTypes="Logo", ImageTypeLimit=1,
                       EnableUserData="false", Limit=PAGE, StartIndex=start) or {}
         items = page.get("Items") or []
         for it in items:
             kind = _KIND.get(it.get("Type"))
             tmdb = str((it.get("ProviderIds") or {}).get("Tmdb") or "")
-            if kind and tmdb.isdigit():
+            if kind and tmdb.isdigit() and not it.get("LockData"):      # LockData: a Settings field
                 out.append((kind, int(tmdb), it))
         start += len(items)
         if not items or start >= (page.get("TotalRecordCount") or 0):
