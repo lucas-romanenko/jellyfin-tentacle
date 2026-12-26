@@ -238,7 +238,7 @@ class RecordingsAndHome(unittest.TestCase):
         body = REC[REC.index("function recordingMenu("):]
         self.assertIn("item.CanDelete ?", body)
         self.assertIn("M.confirm(", body)
-        self.assertIn("Fields: 'Overview,DateCreated,PremiereDate,CanDelete'", REC)
+        self.assertIn("Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete'", REC)
 
     def test_continue_watching_menu(self):
         body = HOME[HOME.index("function cardMenu("):HOME.index("var cardMenuBound")]
