@@ -1624,7 +1624,8 @@ class ScoreSafe(unittest.TestCase):
         for title in ("Ferencváros - Újpest", "Ferencvaros vs Ujpest", "Hapoel Holon at Bnei Herzliya",
                       "Partizan@Zvezda", "EuroCup Basketball", "Coupe de France: 8e de finale",
                       "Copa del Rey", "Live: Liga Portugal", "Australian Open: Men's Final",
-                      "AHL Hockey", "Live  Hungarian Cup 2026_10_23_20_00_00"):
+                      "AHL Hockey", "Live  Hungarian Cup 2026_10_23_20_00_00", "Live: PGA Tour Golf",
+                      "ATP Tennis: Brisbane", "UFC Fight Night"):
             with self.subTest(title=title):
                 self.assertTrue(self.safe(title))
 
