@@ -1160,18 +1160,19 @@ def _logo(item: Optional[dict]) -> Optional[str]:
     return ((item or {}).get("ImageTags") or {}).get("Logo")
 
 
-def wants_backdrop(row: RecordingArtwork, rows: dict) -> bool:
+def wants_backdrop(row: RecordingArtwork, rows: dict, game_frame=None) -> bool:
     """Its 16:9 picture as the details page's background: a recording's
     from a card, TMDB, the guide or a frame; a folder's unless it is the
-    newest recording's title card."""
+    newest recording's title card, or its frame of a game (`game_frame`:
+    the child's id → it is one, #1148)."""
     if row.kind == "folder":
         if row.source == "league":
             return True
         child = rows.get((row.made_from or "").split(":")[1]) if (row.made_from or "").startswith("child:") else None
         if child is None or child.state != "set":
             return True     # the newest's own picture (a person's): as it is
-        if child.source == "frame":
-            return child.backdrop_state == "set"    # not a game's older frame (#1148): the child's own check
+        if child.source == "frame" and game_frame is not None:
+            return not game_frame(child.item_id)
         return child.source in BACKDROP_SOURCES
     return row.source in BACKDROP_SOURCES
 
@@ -1188,19 +1189,20 @@ def _sent(data: bytes) -> str:
 
 
 def _settle(jf, iid: str, kind: str, sent: Optional[str], tag: Optional[str]) -> tuple:
-    """(tag, state) of a picture sent whose answer was lost (or a server
-    error after saving): Tentacle's when the file there now has the size
-    it sent (the first of its kind: it went into an item with none, or
-    replaced its own Logo); none there = it didn't land (set again); any
-    other = theirs. (sent, "pending") while Jellyfin can't be asked."""
+    """(tag, state) of a picture sent: Tentacle's is the file of that kind
+    with the size it sent (Jellyfin keeps uploads as sent); none of that
+    kind = it didn't land (set again); only others = theirs. (sent,
+    "pending") while Jellyfin can't be asked."""
     if not tag:
         return None, None
     try:
         infos = jf.get(f"/Items/{iid}/Images") or []
     except Exception:
         return sent, "pending"
-    first = next((i for i in infos if i.get("ImageType") == kind and (i.get("ImageIndex") or 0) == 0), None)
-    return (tag, "set") if first is not None and sent == f"size:{first.get('Size')}" else (None, "theirs")
+    mine = next((i for i in infos if i.get("ImageType") == kind and sent == f"size:{i.get('Size')}"), None)
+    if mine is not None:
+        return mine.get("ImageTag") or tag, "set"
+    return (None, "theirs") if any(i.get("ImageType") == kind for i in infos) else (None, None)
 
 
 def _settle_backdrop(jf, row: RecordingArtwork, tags: list) -> None:
@@ -1260,7 +1262,16 @@ def _refusal(row: RecordingArtwork, kind: str) -> bool:
     return True
 
 
-def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Optional[Session] = None) -> int:
+def _game_frame(db: Optional[Session], item: Optional[dict]) -> bool:
+    """A recording whose frame could show the score (#1148)."""
+    if db is None or item is None:
+        return False
+    ctx = context(db, item)
+    return no_frame(subject_of(ctx), ctx)
+
+
+def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Optional[Session] = None,
+                   items: Optional[dict] = None) -> int:
     """The Backdrop of one item whose pictures are Tentacle's. Returns writes.
     Jellyfin appends a Backdrop uploaded without an index, so one is only
     ever uploaded into an item with none (a replace removes Tentacle's own
@@ -1268,15 +1279,14 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
     before each write: pending (an upload), removing (a delete)."""
     if row.backdrop_state in ("left", "theirs", "refused"):
         return 0
-    want = wants_backdrop(row, rows)
+    want = wants_backdrop(row, rows, lambda cid: _game_frame(db, (items or {}).get(cid)))
     if not row.backdrop_tag and not want and row.backdrop_state not in ("pending", "removing"):
         return 0
     if row.backdrop_tag and want and row.backdrop_state == "set" and row.backdrop_from == row.thumb_tag \
             and row.backdrop_tag in _backdrops(item):
         return 0    # up to date (the listing says so; anything else is asked by id)
     if want and row.source == "frame" and db is not None and row.backdrop_from != row.thumb_tag:
-        ctx = context(db, item)
-        want = not no_frame(subject_of(ctx), ctx)    # an older frame of a game: could show the score (#1148)
+        want = not _game_frame(db, item)    # an older frame of a game: could show the score (#1148)
         if not want and not row.backdrop_tag:
             return 0
     iid = row.item_id
@@ -1301,7 +1311,7 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
             _save(db)
             jf.remove(iid, "Backdrop", tags.index(row.backdrop_tag))
             _clear_backdrop(row)
-            logger.info(f"[Recording art] “{item.get('Name')}”: its background removed (now a title card)")
+            logger.info(f"[Recording art] “{item.get('Name')}”: its background removed (its picture no longer is one)")
             return 1
         if row.backdrop_from == row.thumb_tag:
             return 0
@@ -1333,9 +1343,9 @@ def _sync_backdrop(jf, item: dict, row: RecordingArtwork, rows: dict, db: Option
     after = _backdrops(_item(jf, iid))
     if not after:
         return writes    # not listed yet: settled next pass
-    # it answered: what is there now (an item that had none) is ours
-    row.backdrop_tag, row.backdrop_state = after[0], "set"
-    logger.info(f"[Recording art] “{item.get('Name')}”: background set")
+    _settle_backdrop(jf, row, after)    # its own by size (another may have come meanwhile)
+    if row.backdrop_state == "set":
+        logger.info(f"[Recording art] “{item.get('Name')}”: background set")
     return writes
 
 
@@ -1435,8 +1445,8 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     subject = subject_of(context(db, item))
     errors: list = []
     found = _tmdb_match(subject, tmdb, errors)
-    if errors:
-        pass_state["tmdb_down"] = True    # TMDB down: the next pass
+    if errors or getattr(getattr(tmdb, "_tl", None), "failed", False) is True:
+        pass_state["tmdb_down"] = True    # TMDB down (also: its details request failed and an older answer came): the next pass
         return 1
     if found and lang and found.get("art_lang") != lang:
         # its answer from before the language changed (its details couldn't
@@ -1503,8 +1513,9 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     after = _item(jf, iid)
     if after is None or not _logo(after) or _logo(after) == _logo(fresh):
         return 1     # not listed yet: settled next pass
-    row.logo_tag, row.logo_state = _logo(after), "set"
-    logger.info(f"[Recording art] “{item.get('Name')}”: TMDB's logo set")
+    _settle_logo(jf, row, _logo(after))
+    if row.logo_state == "set":
+        logger.info(f"[Recording art] “{item.get('Name')}”: TMDB's logo set")
     return 1
 
 
@@ -1530,8 +1541,9 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
         if n >= limit or errors >= 2:
             break
         had = (row.backdrop_tag, row.logo_tag)
+        failed_before = errors
         try:
-            n += _sync_backdrop(jf, item, row, rows, db)
+            n += _sync_backdrop(jf, item, row, rows, db, items)
         except Exception as e:
             n += 1     # counts against the budget; a second error ends this pass's part
             errors += 1
@@ -1541,7 +1553,7 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
         if errors >= 2:
             break
         if n >= limit:
-            done["backdrops"] += 1 if row.backdrop_tag and row.backdrop_tag != had[0] else 0
+            done["backdrops"] += 1 if row.backdrop_state == "set" and row.backdrop_tag != had[0] else 0
             break
         try:
             n += _sync_logo(db, jf, item, row, tmdb, lang, pass_state)
@@ -1551,8 +1563,10 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
             _failing[row.item_id] = _failing.get(row.item_id, 0) + 1
             logger.warning(f"[Recording art] logo for “{item.get('Name')}”: {e}")
         db.commit()
-        done["backdrops"] += 1 if row.backdrop_tag and row.backdrop_tag != had[0] else 0
-        done["title_logos"] += 1 if row.logo_tag and row.logo_tag != had[1] else 0
+        if errors == failed_before:
+            _failing.pop(row.item_id, None)     # went through: only failures in a row count
+        done["backdrops"] += 1 if row.backdrop_state == "set" and row.backdrop_tag != had[0] else 0
+        done["title_logos"] += 1 if row.logo_state == "set" and row.logo_tag != had[1] else 0
     return done
 
 

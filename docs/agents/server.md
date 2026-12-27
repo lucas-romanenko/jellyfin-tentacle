@@ -2271,8 +2271,10 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
   (set/left/theirs; `pending` = sent but the answer was lost (or a 5xx,
   408, 429): the tag column holds `size:<bytes sent>` and the next pass (or
-  Off) asks `/Items/{id}/Images`: the first file of that type with that
-  Size is Tentacle's, none = set again, another = `theirs`; 400/413/415/422
+  Off) asks `/Items/{id}/Images`: the file of that type with that Size is
+  Tentacle's (ImageController/ImageSaver 10.11: uploads stored as sent,
+  Size = file length; also how a fresh upload finds its own tag), none =
+  set again, only others = `theirs`; 400/413/415/422
   saved nothing, 3 of them = `refused`; `removing` = a delete on record before it is sent, so a lost
   answer is never read as a person's removal; both committed first; logo `none` = TMDB has none, `logo_lang` = the
   artwork language it was picked in, picked again when that changes, never
