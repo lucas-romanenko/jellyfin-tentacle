@@ -2174,7 +2174,9 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   source); the EPG programme's `icon_url` when about 16:9 (`is_safe_url`, no
   redirects, 8 MB cap); a frame (`frames.py`), never for a game without a
   card (`what.could_show_score`: sport category or genre + two sides or a
-  competition word in the title; #1148: `no_frame` → title card, in
+  competition word in the title, or, with no category and genre at all, a
+  competition or sport named before two sides, "LKL: A - B"; #1148:
+  `no_frame` → title card, in
   `refresh_frame` too, and `upgrade_games` swaps older frames, a few per
   pass); a title card. Posters: the
   cards have poster layouts (`matchup_poster`, `league_poster`,
