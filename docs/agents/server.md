@@ -740,7 +740,9 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   as kind "download".
 - **Direct-provider `.strm`** (no `vod_base_url`, VOD through Tentacle off):
   `POST /api/vod/link {url}` answers the relay path only when the address
-  holds one of the providers' own host and login (`relay_path_for`).
+  holds one of the providers' own host and login (`relay_path_for`, compared
+  in constant time), and only to a signed-in caller (`get_user_from_request`):
+  open, it would confirm a guessed login.
 - **The Offline page** (`services/offline.py`): Jellyfin decides per person
   (`check`): `/Users/{id}` Policy EnableContentDownloading (People → "Can
   download", `person_access`), the item asked AS the person (`/Items?ids=&userId=`:

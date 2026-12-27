@@ -307,7 +307,7 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   Content-Disposition). Tentacle's signed `/api/vod/` address is pulled with
   `X-Tentacle-Offline: 1` (server.md "Downloads to watch offline"); a
   direct-provider address is first offered to Tentacle's `POST /api/vod/link`
-  and pulled straight only when Tentacle doesn't know it. A body that ends
+  (with the downloader's Jellyfin token as `?api_key=`) and pulled straight only when Tentacle doesn't know it. A body that ends
   short aborts the connection, so the client sees an interrupted download, not
   a finished one. No timeout on the pull (the relay holds a download while
   someone watches). The official Android app (2.7.3) ignores the URL the page

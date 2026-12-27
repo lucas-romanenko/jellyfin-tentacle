@@ -61,6 +61,7 @@ can't start waits with its request open (ffmpeg's -rw_timeout) rather than
 answering 503.
 """
 import asyncio
+import hmac
 import logging
 import random
 import re
@@ -79,6 +80,7 @@ from services import vod_index_cache, vod_tokens
 from services.ssrf import check_url, is_safe_url, lan_origin_guard, refusal_text
 from services.xtream_client import quote_cred
 from routers import livetv
+from routers.auth import get_user_from_request
 from services.jellyfin_auth import jf_headers
 
 logger = logging.getLogger(__name__)
@@ -945,17 +947,21 @@ def relay_path_for(db, url: str) -> Optional[str]:
     for provider in db.query(Provider).filter(Provider.server_url.isnot(None)).all():
         if (urlsplit(provider.server_url).hostname or "").lower() != host:
             continue
-        if unquote(user) == (provider.username or "") and unquote(password) == (provider.password or ""):
+        if (hmac.compare_digest(unquote(user).encode(), (provider.username or "").encode())
+                and hmac.compare_digest(unquote(password).encode(), (provider.password or "").encode())):
             secret = vod_tokens.token_secret(db)
             token = vod_tokens.mint(secret, provider.id, kind, int(stream_id), ext.lower())
             return f"/api/vod/{kind}/{token}.{ext.lower()}"
     return None
 
 
-@router.post("/api/vod/link")
+@router.post("/api/vod/link", dependencies=[Depends(get_user_from_request)])
 def vod_link(body: _DirectLink, db: Session = Depends(get_db)):
     """For the plugin's Download hook: a .strm with a provider's own address
-    is downloaded through the relay instead (relay_path_for)."""
+    is downloaded through the relay instead (relay_path_for). Only for a
+    signed-in caller (the plugin forwards the downloader's Jellyfin token as
+    ?api_key=): open to anyone, it would tell whether a guessed provider
+    login is right and hand out a relay address on the household's account."""
     path = relay_path_for(db, body.url)
     if path is None:
         raise HTTPException(404, "Not a provider address Tentacle knows")
