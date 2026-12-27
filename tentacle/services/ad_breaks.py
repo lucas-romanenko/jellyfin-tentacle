@@ -19,6 +19,15 @@ a break (or skips by itself, per person: services/watch_prefs `skip_ads`).
   provider_activity.something_busy) the read stops and lets go of the file;
   it carries on from the same byte once all is quiet. A Tentacle restart
   reads that recording again from the start.
+- Never too big: on the file's clock ffmpeg fills a leap ahead in the
+  stream's clock with silence in one go (a recording whose clock leapt
+  5287 s took 8.6 GB and the media server down), so the feeder stops at a
+  leap over LEAP_S and the recording is read on ffmpeg's evened-out clock
+  (shorter gaps keep the file's clock, so break times match the players').
+  Whatever the cause, a watchdog kills ffmpeg once its memory passes
+  MEM_CEILING_MB (a normal read: ~90-130 MB): a file-clock read is tried once
+  on the even clock; stopped again, the job fails with that reason and isn't
+  read again (attempts = MAX_ATTEMPTS).
 - What's kept: per recording its fingerprint (`<id>.fp`) and its series
   (`<id>.json`: blacks, silences, logo scores) in /data/cache/ad_breaks, so
   its breaks are worked out again in a second when newer recordings come
@@ -38,6 +47,7 @@ import json
 import logging
 import os
 import re
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -69,6 +79,12 @@ CHUNK = 256 * 1024
 PRUNE_ALL_GUARD = 20
 OFF_CLOCK_S = 60             # a read whose length differs more than this from Jellyfin's is on another clock
 JUMP_SLACK_S = 900           # reading on the file's clock: this much longer than Jellyfin's length = its clock jumps
+LEAP_S = 300                 # the clock stepping ahead more than this = it leaps: read evened out (a 600 s
+                             # gap with 5.1 sound took 1.2 GB on the file clock)
+                             # (a shorter gap, e.g. a signal drop, keeps the file's clock: ffmpeg fills it, ~0.4 MB/s)
+MEM_CEILING_MB = 1024        # ffmpeg's memory (RSS) above this stops the read (a normal read: ~90-130 MB)
+MEM_LOOK_S = 0.2             # how often ffmpeg's memory is looked at
+DATA_LIMIT_MB = 3072         # the kernel refuses ffmpeg more data memory than this (normal VmData ~460 MB)
 
 _worker_task: Optional[asyncio.Task] = None
 _wake: Optional[asyncio.Event] = None
@@ -199,6 +215,16 @@ class ClockJumps(RuntimeError):
     """The file's own clock leaps ahead: read again on ffmpeg's evened-out one."""
 
 
+class MemoryCeiling(RuntimeError):
+    """ffmpeg ran out of memory. final: the watchdog itself saw it pass
+    MEM_CEILING_MB (the job is never read again); otherwise (killed by the
+    kernel, ENOMEM) it may have been someone else's fault: normal retries."""
+
+    def __init__(self, msg: str, final: bool = False):
+        super().__init__(msg)
+        self.final = final
+
+
 def ffmpeg_cmd(tmp: str, video: bool, file_clock: bool = True) -> list:
     """One pass: black frames (stderr), a grey 320x180 picture a second (stdout),
     loudness every 0.1 s (a file), the fingerprint (a file). Every branch
@@ -238,11 +264,105 @@ def _open(jf, item_id: str, offset: int):
     return r
 
 
-def _feed(open_at: Callable, sink, busy: Callable, state: dict) -> None:
+PCR_WRAP = 2 ** 33             # the stream's clock (90 kHz ticks) wraps after 26.5 h
+BACK_S = 6 * 3600              # the clock this far behind its highest mark: it leapt (maybe over half the wrap)
+HOLD_MAX = 4 << 20             # held back waiting for a clock mark at most this long (then all sent as is)
+
+
+_HAS_AF = bytes(1 if v & 0x20 else 0 for v in range(256))     # a packet with an adaptation field
+
+
+def _in_step(buf: bytes, j: int) -> bool:
+    return all(j + k < len(buf) and buf[j + k] == 0x47 for k in (0, 188, 376))
+
+
+def _pcrs(buf: bytes, at: int) -> list:
+    """Every program clock (PCR) in this piece of an MPEG-TS stream that starts
+    `at` bytes into the file, in order: [(position, pid, ticks)]. Packets out of
+    step (a byte lost, not 188-byte packets from byte 0) are found again; [] if
+    it isn't TS."""
+    out, i, n = [], (-at) % 188, len(buf)
+    while i + 188 <= n:
+        if buf[i] != 0x47 or (i + 188 < n and buf[i + 188] != 0x47):
+            j = buf.find(b"G", i + 1)             # junk of any length before the next packet
+            while j >= 0 and not _in_step(buf, j):
+                j = buf.find(b"G", j + 1)
+            if j < 0:
+                break
+            i = j
+            continue
+        sync = buf[i:n - 187:188]                  # the first byte of every whole packet from i
+        run = len(sync) - len(sync.lstrip(b"G"))
+        flags = buf[i + 3:i + 3 + run * 188:188].translate(_HAS_AF)
+        k = flags.find(1)
+        while k >= 0:
+            p = i + k * 188
+            if (buf[p + 4] >= 7 and buf[p + 5] & 0x10 and not buf[p + 1] & 0x80     # not a damaged packet
+                    and (p + 188 >= n or buf[p + 188] == 0x47)):                    # nor one cut short
+                c = buf[p + 6:p + 11]
+                out.append((p, ((buf[p + 1] & 0x1F) << 8) | buf[p + 2],
+                            (c[0] << 25) | (c[1] << 17) | (c[2] << 9) | (c[3] << 1) | (c[4] >> 7)))
+            k = flags.find(1, k + 1)
+        i += run * 188
+    return out
+
+
+class _Leaps:
+    """The stream's clock as it is fed. On the file's clock ffmpeg fills a
+    leap ahead with silence in one go (5287 s of 48 kHz stereo is 2 GB), so
+    every clock mark is checked and nothing past a leap of more than LEAP_S is
+    ever sent: ClockJumps, and the recording is read on the evened-out clock.
+    What follows the last clock mark is held back until the next mark shows
+    it's on the same clock. Steps are measured from the highest mark so far,
+    so a step back (a stretch sent twice) and the way forward again are fine."""
+
+    def __init__(self):
+        self.high: dict = {}                       # pid → its highest ticks so far
+        self.held, self.at = b"", 0                # bytes not sent yet, and where they start
+        self.logged = False
+        self.blind = False                         # HOLD_MAX went by and never a clock mark: not TS, sent as is
+
+    def take(self, block: bytes, offset: int) -> bytes:
+        """What may be sent now of what's held and this block (read at `offset`)."""
+        if self.blind:
+            return block
+        if not self.held:
+            self.at = offset
+        buf, cut = self.held + block, None
+        for pos, pid, ticks in _pcrs(buf, self.at):
+            high = self.high.get(pid)
+            step = (ticks - high) % PCR_WRAP if high is not None else 0
+            ahead = step < PCR_WRAP // 2
+            if (ahead and step > LEAP_S * 90000) or (not ahead and PCR_WRAP - step > BACK_S * 90000):
+                raise ClockJumps(f"its clock leaps {(step if ahead else PCR_WRAP - step) // 90000} s "
+                                 f"{'ahead' if ahead else 'back'} {self.at + pos} bytes in")
+            if ahead:
+                self.high[pid] = ticks
+            cut = pos
+        if not cut:                                # 0: only the mark already checked, held again
+            if len(buf) < HOLD_MAX:
+                self.held = buf
+                return b""
+            self.blind = not self.high             # had a clock (it stopped, packets damaged): look on after this
+            if not self.logged:
+                self.logged = True
+                logger.info(f"[Ads] no stream clock in {len(buf) >> 20} MB at byte {self.at}, sent unchecked")
+            cut = len(buf)
+        self.held, self.at = buf[cut:], self.at + cut
+        return buf[:cut]
+
+    def rest(self) -> bytes:
+        held, self.held = self.held, b""
+        return held
+
+
+def _feed(open_at: Callable, sink, busy: Callable, state: dict, leaps: bool = False) -> None:
     """Streams the file into ffmpeg's stdin. While busy() the response is let
     go (Jellyfin drops a stalled one anyway) and opened again at the same byte
-    once all is quiet. Errors land in state["error"]; stdin is closed at the end."""
+    once all is quiet. leaps: stop at a leap in the stream's clock (_Leaps).
+    Errors land in state["error"]; stdin is closed at the end."""
     offset, last = 0, time.monotonic()
+    clock = _Leaps() if leaps else None
     try:
         while True:
             paused = False
@@ -251,7 +371,7 @@ def _feed(open_at: Callable, sink, busy: Callable, state: dict) -> None:
                 for block in r.iter_content(CHUNK):
                     if _stop.is_set():
                         raise Stopped()
-                    sink.write(block)
+                    sink.write(clock.take(block, offset) if clock else block)
                     offset += len(block)
                     if time.monotonic() - last >= BUSY_LOOK_S:
                         last = time.monotonic()
@@ -261,6 +381,8 @@ def _feed(open_at: Callable, sink, busy: Callable, state: dict) -> None:
             finally:
                 r.close()
             if not paused:
+                if clock:
+                    sink.write(clock.rest())
                 return
             state["pauses"] = state.get("pauses", 0) + 1
             while busy():
@@ -277,6 +399,54 @@ def _feed(open_at: Callable, sink, busy: Callable, state: dict) -> None:
             sink.close()
         except OSError:
             pass
+
+
+def _rss_mb(pid: int) -> Optional[int]:
+    """A process's real memory (RSS) in MB; None once it's gone."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _watch(pid: int, state: dict, done: threading.Event) -> None:
+    """Looks at ffmpeg's memory every MEM_LOOK_S; above MEM_CEILING_MB it is
+    killed and state["memory_mb"] says how big it got. The pid stays ffmpeg's:
+    nothing reaps it before this thread has ended (see _reap)."""
+    while not done.wait(MEM_LOOK_S):
+        mb = _rss_mb(pid)
+        if mb is None:
+            return
+        if mb > MEM_CEILING_MB:
+            state["memory_mb"] = mb
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+            return
+
+
+def _reap(proc, done: threading.Event, watcher: threading.Thread):
+    """Waits for ffmpeg to end without reaping it, stops the watchdog, then
+    reaps: (status, usage)."""
+    try:
+        if hasattr(os, "waitid"):                  # not on macOS before Python 3.13 (no /proc there either)
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+    except ChildProcessError:
+        pass
+    done.set()
+    watcher.join()
+    try:
+        _, status, usage = os.wait4(proc.pid, 0)
+    except ChildProcessError:                      # reaped elsewhere: the pid is no longer ffmpeg's, never kill it
+        proc.returncode = -255
+        return None
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return usage
 
 
 def parse_rms(text: str) -> list:
@@ -302,13 +472,24 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True,
     base.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.mkdtemp(dir=base)
     py0 = time.thread_time()
+    proc = done = watcher = None
     try:
         err = open(f"{tmp}/err.txt", "wb")
         proc = subprocess.Popen(ffmpeg_cmd(tmp, video, file_clock), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE if video else subprocess.DEVNULL, stderr=err)
         err.close()
+        try:                                       # the kernel's backstop should the watchdog miss
+            limit = DATA_LIMIT_MB << 20            # set from here: no preexec_fn in a threaded server
+            resource.prlimit(proc.pid, resource.RLIMIT_DATA, (limit, limit))
+        except (AttributeError, ProcessLookupError):
+            pass                                   # not Linux, or ffmpeg already gone
+        except (OSError, ValueError) as e:
+            logger.warning(f"[Ads] couldn't limit ffmpeg's memory to {DATA_LIMIT_MB} MB: {e}")
         state: dict = {}
-        feeder = threading.Thread(target=_feed, args=(open_at, proc.stdin, busy, state), daemon=True)
+        done = threading.Event()
+        watcher = threading.Thread(target=_watch, args=(proc.pid, state, done), daemon=True)
+        watcher.start()
+        feeder = threading.Thread(target=_feed, args=(open_at, proc.stdin, busy, state, file_clock), daemon=True)
         feeder.start()
         maps, samples = [], []
         step = max(1, int(duration) // D.LOGO_SAMPLES) if duration else 1
@@ -322,20 +503,31 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True,
                     samples.append(e)
                 maps.append(D.pack(e))
                 if file_clock and duration and len(maps) > duration + JUMP_SLACK_S:
+                    done.set()
+                    watcher.join()
                     proc.kill()                    # it would fill the leap with hours of nothing
                     proc.wait()
                     feeder.join()
                     raise ClockJumps(f"over {len(maps)} s for a recording of {int(duration)} s")
             proc.stdout.close()
-        _, status, usage = os.wait4(proc.pid, 0)
-        proc.returncode = os.waitstatus_to_exitcode(status)
+        usage = _reap(proc, done, watcher)
         feeder.join()
         if isinstance(state.get("error"), Stopped):
             raise Stopped()
+        if state.get("memory_mb"):                 # (not ru_maxrss: it counts the server's own size at fork)
+            raise MemoryCeiling(f"ffmpeg passed {MEM_CEILING_MB} MB of memory ({state['memory_mb']} MB) "
+                                "and was stopped", final=True)
+        if proc.returncode == -9:                  # killed, not by us: the kernel's out-of-memory killer
+            raise MemoryCeiling("ffmpeg was killed (out of memory)")
         if state.get("error"):
             raise state["error"]
         stderr = Path(f"{tmp}/err.txt").read_text(errors="replace")
         if proc.returncode != 0:
+            if re.search(r"Cannot allocate memory|std::bad_alloc|[Oo]ut of memory", stderr):  # DATA_LIMIT_MB
+                raise MemoryCeiling(f"ffmpeg ran out of its {DATA_LIMIT_MB} MB of memory and ended")
+            missing = re.search(r"specifier '(:[av]:0)'[^\n]*matches no streams", stderr)
+            if missing:                            # ffmpeg 7.1 says it before its last line
+                raise RuntimeError(f"ffmpeg ended with {proc.returncode}: [0{missing.group(1)}] matches no streams")
             last = [ln for ln in stderr.splitlines() if ln.strip()][-1:] or ["?"]
             raise RuntimeError(f"ffmpeg ended with {proc.returncode}: {last[0][:200]}")
         rms = parse_rms(Path(f"{tmp}/rms.txt").read_text(errors="replace"))
@@ -343,15 +535,24 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True,
         logo = [D.logo_score(D.unpack(m), mask) for m in maps]
         return {"duration": len(rms) * D.RMS_STEP_S or duration, "blacks": parse_blacks(stderr),
                 "quiet": D.silences(rms), "logo": logo, "fp_raw": Path(f"{tmp}/fp.raw").read_bytes(),
-                "cpu_s": round(usage.ru_utime + usage.ru_stime + time.thread_time() - py0, 1),
+                "cpu_s": round((usage.ru_utime + usage.ru_stime if usage else 0) + time.thread_time() - py0, 1),
                 "read_bytes": state.get("read_bytes", 0), "pauses": state.get("pauses", 0),
                 "clock": "file" if file_clock else "even"}
     finally:
         try:
-            if proc.poll() is None:
-                proc.kill()
+            if proc and proc.returncode is None:   # not reaped: the pid is still ffmpeg's
+                try:
+                    os.kill(proc.pid, 9)
+                except OSError:
+                    pass
+            if done:                               # the watchdog ends before the pid is let go
+                done.set()
+                watcher.join()
+            if proc and proc.returncode is None:
                 proc.wait()
-        except (NameError, OSError, ChildProcessError):
+            if proc and proc.stdout:
+                proc.stdout.close()
+        except (OSError, ChildProcessError):
             pass
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -446,21 +647,29 @@ def read_one(db, job: AdBreakJob, jf, busy: Callable = _busy) -> list:
     job.state, job.attempts, job.error = "running", (job.attempts or 0) + 1, None
     db.commit()
     duration = (item.get("RunTimeTicks") or 0) / 1e7
+
+    def read(video: bool) -> dict:
+        try:
+            return scan(lambda off: _open(jf, iid, off), duration, busy, video=video)
+        except (ClockJumps, MemoryCeiling) as e:     # a leap ffmpeg would fill: the evened-out clock
+            logger.info(f"[Ads] “{job.name}”: {e}, reading it on the evened-out clock")
+            return scan(lambda off: _open(jf, iid, off), duration, busy, video=video, file_clock=False)
+
     try:
         try:
-            got = scan(lambda off: _open(jf, iid, off), duration, busy)
-        except ClockJumps:
-            got = scan(lambda off: _open(jf, iid, off), duration, busy, file_clock=False)
+            got = read(True)
         except RuntimeError as e:
-            if "matches no streams" not in str(e):
+            if isinstance(e, MemoryCeiling) or "[0:v:0] matches no streams" not in str(e):     # no picture
                 raise
-            got = scan(lambda off: _open(jf, iid, off), duration, busy, video=False)   # sound only
+            got = read(False)                      # sound only
     except Stopped:
         job.state, job.attempts = "queued", max(0, job.attempts - 1)
         db.commit()
         raise
     except Exception as e:
         job.state, job.error, job.finished_at = "failed", f"{type(e).__name__}: {e}"[:300], datetime.utcnow()
+        if isinstance(e, MemoryCeiling) and e.final:
+            job.attempts = MAX_ATTEMPTS            # it would grow the same way again: never read again
         db.commit()
         logger.info(f"[Ads] couldn't read “{job.name}”: {job.error}")
         return []
