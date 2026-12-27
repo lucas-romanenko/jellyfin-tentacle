@@ -67,6 +67,8 @@ QUIET_WAIT_S = 60            # paused: how often it asks again
 FRAME = D.W * D.H
 CHUNK = 256 * 1024
 PRUNE_ALL_GUARD = 20
+OFF_CLOCK_S = 60             # a read whose length differs more than this from Jellyfin's is on another clock
+JUMP_SLACK_S = 900           # reading on the file's clock: this much longer than Jellyfin's length = its clock jumps
 
 _worker_task: Optional[asyncio.Task] = None
 _wake: Optional[asyncio.Event] = None
@@ -89,14 +91,15 @@ def _id(value) -> str:
     return (value or "").replace("-", "").lower()
 
 
-def save_features(item_id: str, duration: float, blacks: list, quiet: list, logo: list, fp_raw: bytes) -> None:
+def save_features(item_id: str, duration: float, blacks: list, quiet: list, logo: list, fp_raw: bytes,
+                  clock: str = "file") -> None:
     d = _dir()
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / f".{item_id}.fp"
     tmp.write_bytes(fp_raw)
     tmp.replace(d / f"{item_id}.fp")
     tmp = d / f".{item_id}.json"
-    tmp.write_text(json.dumps({"duration": round(duration, 1),
+    tmp.write_text(json.dumps({"duration": round(duration, 1), "clock": clock,
                                "blacks": [[round(s, 2), round(e, 2)] for s, e in blacks],
                                "quiet": [[round(s, 1), round(e, 1)] for s, e in quiet],
                                "logo": logo}))
@@ -139,6 +142,26 @@ def queue_new(db, recordings: list) -> int:
     return n
 
 
+def requeue_off_clock(db, recordings: list) -> int:
+    """Recordings read before the reads followed the file's own clock, and whose
+    length came out different from Jellyfin's: their breaks are marked at the
+    wrong times. Queued again, once each (a new read notes its clock)."""
+    length = {_id(i.get("Id")): (i.get("RunTimeTicks") or 0) / 1e7 for i in recordings}
+    n = 0
+    for job in db.query(AdBreakJob).filter(AdBreakJob.state == "done"):
+        real = length.get(job.jellyfin_item_id)
+        if not real or not job.duration_s or abs(job.duration_s - real) <= OFF_CLOCK_S:
+            continue
+        kept = load_features(job.jellyfin_item_id)
+        if kept is not None and kept.get("clock"):
+            continue
+        job.state, job.attempts = "queued", 0
+        n += 1
+    if n:
+        db.commit()
+    return n
+
+
 def recordings(jf) -> dict:
     """{item id: item} of every video in Jellyfin's recordings libraries."""
     from services.recording_art import job as J
@@ -172,10 +195,18 @@ _RMS = re.compile(r"RMS_level=(-?[\w.]+)")
 _stop = threading.Event()
 
 
-def ffmpeg_cmd(tmp: str, video: bool) -> list:
+class ClockJumps(RuntimeError):
+    """The file's own clock leaps ahead: read again on ffmpeg's evened-out one."""
+
+
+def ffmpeg_cmd(tmp: str, video: bool, file_clock: bool = True) -> list:
     """One pass: black frames (stderr), a grey 320x180 picture a second (stdout),
     loudness every 0.1 s (a file), the fingerprint (a file). Every branch
-    ends in a real output (ffmpeg 7.1's nullsink filter can crash)."""
+    ends in a real output (ffmpeg 7.1's nullsink filter can crash).
+    file_clock: times are the file's own (-copyts), as in every player and in
+    Jellyfin. Without it ffmpeg evens the clock out: a stretch the provider sent
+    twice (the clock steps back) counts twice, and every break after it is
+    marked too late."""
     nice = ["nice", "-n", "19"] + (["ionice", "-c3"] if shutil.which("ionice") else [])
     fc = ("[0:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono,asplit=2[a1][a2];"
           "[a1]asetnsamples=n=4800:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,"
@@ -183,7 +214,8 @@ def ffmpeg_cmd(tmp: str, video: bool) -> list:
     if video:
         fc += (";[0:v:0]scale=320:180:flags=fast_bilinear,format=gray,split=2[v1][v2];"
                "[v1]blackdetect=d=0.04:pix_th=0.10:pic_th=0.97[vn];[v2]fps=1[gray]")
-    cmd = nice + ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-y", "-threads", "2",
+    clock = ["-copyts", "-start_at_zero"] if file_clock else []
+    cmd = nice + ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-y", *clock, "-threads", "2",
                   "-skip_loop_filter", "all", "-flags2", "+fast", "-i", "pipe:0", "-filter_complex", fc,
                   "-map", "[a2]", "-f", "chromaprint", "-fp_format", "raw", f"{tmp}/fp.raw"]
     if video:
@@ -262,9 +294,9 @@ def parse_blacks(text: str) -> list:
     return [(float(a), float(b)) for a, b in _BLACK.findall(text)]
 
 
-def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True) -> dict:
+def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True, file_clock: bool = True) -> dict:
     """Reads one recording (open_at(offset) → a streamed response) and returns
-    {"duration", "blacks", "quiet", "logo", "fp_raw", "cpu_s", "read_bytes", "pauses"}.
+    {"duration", "blacks", "quiet", "logo", "fp_raw", "cpu_s", "read_bytes", "pauses", "clock"}.
     Blocking: run it off the event loop."""
     base = _dir() / "tmp"
     base.mkdir(parents=True, exist_ok=True)
@@ -272,7 +304,7 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True)
     py0 = time.thread_time()
     try:
         err = open(f"{tmp}/err.txt", "wb")
-        proc = subprocess.Popen(ffmpeg_cmd(tmp, video), stdin=subprocess.PIPE,
+        proc = subprocess.Popen(ffmpeg_cmd(tmp, video, file_clock), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE if video else subprocess.DEVNULL, stderr=err)
         err.close()
         state: dict = {}
@@ -289,6 +321,11 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True)
                 if len(maps) % step == 0 and len(samples) < D.LOGO_SAMPLES:
                     samples.append(e)
                 maps.append(D.pack(e))
+                if file_clock and duration and len(maps) > duration + JUMP_SLACK_S:
+                    proc.kill()                    # it would fill the leap with hours of nothing
+                    proc.wait()
+                    feeder.join()
+                    raise ClockJumps(f"over {len(maps)} s for a recording of {int(duration)} s")
             proc.stdout.close()
         _, status, usage = os.wait4(proc.pid, 0)
         proc.returncode = os.waitstatus_to_exitcode(status)
@@ -307,7 +344,8 @@ def scan(open_at: Callable, duration: float, busy: Callable, video: bool = True)
         return {"duration": len(rms) * D.RMS_STEP_S or duration, "blacks": parse_blacks(stderr),
                 "quiet": D.silences(rms), "logo": logo, "fp_raw": Path(f"{tmp}/fp.raw").read_bytes(),
                 "cpu_s": round(usage.ru_utime + usage.ru_stime + time.thread_time() - py0, 1),
-                "read_bytes": state.get("read_bytes", 0), "pauses": state.get("pauses", 0)}
+                "read_bytes": state.get("read_bytes", 0), "pauses": state.get("pauses", 0),
+                "clock": "file" if file_clock else "even"}
     finally:
         try:
             if proc.poll() is None:
@@ -411,6 +449,8 @@ def read_one(db, job: AdBreakJob, jf, busy: Callable = _busy) -> list:
     try:
         try:
             got = scan(lambda off: _open(jf, iid, off), duration, busy)
+        except ClockJumps:
+            got = scan(lambda off: _open(jf, iid, off), duration, busy, file_clock=False)
         except RuntimeError as e:
             if "matches no streams" not in str(e):
                 raise
@@ -424,7 +464,7 @@ def read_one(db, job: AdBreakJob, jf, busy: Callable = _busy) -> list:
         db.commit()
         logger.info(f"[Ads] couldn't read “{job.name}”: {job.error}")
         return []
-    save_features(iid, got["duration"], got["blacks"], got["quiet"], got["logo"], got["fp_raw"])
+    save_features(iid, got["duration"], got["blacks"], got["quiet"], got["logo"], got["fp_raw"], got["clock"])
     job.state, job.finished_at, job.detector = "done", datetime.utcnow(), DETECTOR
     job.duration_s, job.cpu_s, job.read_bytes = int(got["duration"]), int(got["cpu_s"]), got["read_bytes"]
     db.commit()
@@ -443,7 +483,7 @@ def look_for_new(db) -> int:
     if jf is None:
         return 0
     recs = recordings(jf)
-    n = queue_new(db, list(recs.values()))
+    n = queue_new(db, list(recs.values())) + requeue_off_clock(db, list(recs.values()))
     if recs:
         jobs = [r[0] for r in db.query(AdBreakJob.jellyfin_item_id)]
         gone = [i for i in jobs if i not in recs]
