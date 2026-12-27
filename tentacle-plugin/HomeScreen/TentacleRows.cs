@@ -102,8 +102,24 @@ public static class TentacleRows
     }
 
     /// <summary>
+    /// Whether the person has moved on from an episode they stopped part-way: they finished
+    /// another one of the show later, and the show's next episode comes after it. Not when they
+    /// only marked earlier ones as watched, which dates those now too: then they are still in it.
+    /// </summary>
+    /// <param name="stopped">When the episode was stopped part-way.</param>
+    /// <param name="at">Its season and episode number.</param>
+    /// <param name="lastFinished">When an episode of the show was last finished (MinValue: never).</param>
+    /// <param name="next">The next episode's season and episode number.</param>
+    public static bool LeftBehind(DateTime stopped, (int? Season, int? Episode) at, DateTime lastFinished, (int? Season, int? Episode) next)
+        => lastFinished > stopped
+            && at is { Season: { } season, Episode: { } episode }
+            && next is { Season: { } nextSeason, Episode: { } nextEpisode }
+            && (nextSeason, nextEpisode).CompareTo((season, episode)) > 0;
+
+    /// <summary>
     /// Continue Watching's order: most recently watched first, one card per show (an
-    /// episode in progress wins over the show's next one; the first listed wins a tie),
+    /// episode in progress, unless it was left behind, wins over the show's next one; the
+    /// first listed wins a tie),
     /// at most <paramref name="limit"/>.
     /// </summary>
     /// <param name="entries">Item id, its show's id (empty for a film) and when it was last watched; resume items first.</param>

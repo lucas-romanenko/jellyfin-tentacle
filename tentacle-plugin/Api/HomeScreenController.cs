@@ -346,7 +346,15 @@ public class TentacleHomeController : ControllerBase
 
         if (includeNextUp)
         {
-            entries.AddRange(NextEpisodes(user, dtoOptions));
+            // An episode left part-way long ago (or opened by accident) isn't where the person is
+            // in the show once they finished one after it: the next episode is.
+            var next = NextEpisodes(user, dtoOptions);
+            var byShow = next.GroupBy(n => ((Episode)n.Item).SeriesId).ToDictionary(g => g.Key, g => g.First());
+            entries.RemoveAll(e => e.Item is Episode ep
+                && ep.SeriesId != Guid.Empty
+                && byShow.TryGetValue(ep.SeriesId, out var n)
+                && TentacleRows.LeftBehind(e.Played, EpisodeNumber(ep), n.LastFinished, EpisodeNumber((Episode)n.Item)));
+            entries.AddRange(next.Select(n => (n.Item, n.Played)));
         }
 
         // In progress but never played (a position saved without a playback): after Next Up,
@@ -382,23 +390,24 @@ public class TentacleHomeController : ControllerBase
         var row = config?.Rows?.FirstOrDefault(r => r.IsBuiltin && TentacleRows.Find(r.SectionId)?.SectionId == TentacleRows.NextUp);
         var limit = row is null ? TentacleRows.DefaultLimit : TentacleRows.Limit(row);
         var dtoOptions = RowDtoOptions();
-        return RowOf(user, NextEpisodes(user, dtoOptions), limit, dtoOptions);
+        return RowOf(user, NextEpisodes(user, dtoOptions).Select(n => (n.Item, n.Played)).ToList(), limit, dtoOptions);
     }
 
     /// <summary>
     /// The next episode of every show the person is watching (Jellyfin's Next Up), each with
-    /// when its show counts as last watched (TentacleRows.NextUpDate). All of them, not
+    /// when its show counts as last watched (TentacleRows.NextUpDate) and when an episode of
+    /// it was last finished. All of them, not
     /// Jellyfin's first few: Jellyfin lists them by last watched, so a new season of a show
     /// finished months ago would be cut before it could be put in front.
     /// </summary>
-    private List<(BaseItem Item, DateTime Played)> NextEpisodes(Jellyfin.Database.Implementations.Entities.User user, DtoOptions dtoOptions)
+    private List<(BaseItem Item, DateTime Played, DateTime LastFinished)> NextEpisodes(Jellyfin.Database.Implementations.Entities.User user, DtoOptions dtoOptions)
     {
         var nextUp = _tvSeriesManager.GetNextUp(
             new NextUpQuery { User = user, Limit = NextUpFetchLimit, EnableResumable = true, EnableTotalRecordCount = false },
             dtoOptions).Items;
         if (nextUp.Count == 0)
         {
-            return new List<(BaseItem, DateTime)>();
+            return new List<(BaseItem, DateTime, DateTime)>();
         }
 
         // Each show's most recently played episode: when, and when it was added
@@ -435,18 +444,20 @@ public class TentacleHomeController : ControllerBase
             }
         }
 
-        var entries = new List<(BaseItem Item, DateTime Played)>();
+        var entries = new List<(BaseItem Item, DateTime Played, DateTime LastFinished)>();
         foreach (var next in offered)
         {
             var last = lastWatched.GetValueOrDefault(next.SeriesId);
             entries.Add((next, TentacleRows.NextUpDate(
                 last.Played,
                 last.Added == DateTime.MinValue ? null : last.Added,
-                next.DateCreated == DateTime.MinValue ? null : next.DateCreated)));
+                next.DateCreated == DateTime.MinValue ? null : next.DateCreated), last.Played));
         }
 
         return entries;
     }
+
+    private static (int? Season, int? Episode) EpisodeNumber(Episode ep) => (ep.ParentIndexNumber, ep.IndexNumber);
 
     /// <summary>Episodes the person finished, most recently played first; of these shows only when given.</summary>
     private IReadOnlyList<BaseItem> LastWatchedEpisodes(Jellyfin.Database.Implementations.Entities.User user, Guid[]? shows, int? limit)

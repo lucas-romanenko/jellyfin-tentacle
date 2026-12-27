@@ -29,7 +29,7 @@ def _body(src: str, signature: str) -> str:
 class UndatedResume(unittest.TestCase):
     def setUp(self):
         self.src = (API / "HomeScreenController.cs").read_text(encoding="utf-8")
-        self.next_episodes = _body(self.src, r"private List<\(BaseItem Item, DateTime Played\)> NextEpisodes\(")
+        self.next_episodes = _body(self.src, r"private List<\(BaseItem Item, DateTime Played[^)]*\)> NextEpisodes\(")
         self.continue_watching = _body(self.src, r"public async Task<ActionResult> GetContinueWatching\(")
 
     def test_next_up_keeps_a_show_whose_next_episode_has_a_position(self):
