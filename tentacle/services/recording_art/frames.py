@@ -83,9 +83,10 @@ def offsets(duration: float, pre_padding: float = 0.0, programme: Optional[float
 
 
 def live_offsets(written: float, pre_padding: float = 0.0) -> list:
-    """Seconds into a recording still recording, `written` seconds so far:
-    LIVE_FRAMES spread evenly over the last LIVE_SPAN of it (20 s from its
-    end), inside the programme (30 s past the pre-padding at least)."""
+    """Seconds into a recording still recording, `written` seconds so far
+    (of the programme: not its padding after the end): LIVE_FRAMES spread
+    evenly over the last LIVE_SPAN of it (20 s from its end), inside the
+    programme (30 s past the pre-padding at least)."""
     hi = written - 20
     span = min(hi - (max(0.0, pre_padding or 0.0) + 30), LIVE_SPAN)
     if span < 0:

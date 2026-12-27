@@ -1277,6 +1277,37 @@ class WhileRecording(Base):
         self.assertEqual(2 * n, grab.call_count)
         self.assertNotEqual(tags, self.jf.tags("r1"))
 
+    def guide(self, start, stop):
+        from models.database import EPGProgram
+        self.db.add(EPGProgram(channel_id="m4.x", title="Jeopardy!", start=start, stop=stop))
+        self.db.commit()
+
+    def test_never_a_frame_of_what_comes_on_after_it(self):
+        # 30 min and 90 of padding: from minute 30 on the file holds the next programme
+        self.guide(NOW, NOW + timedelta(minutes=30))
+        self.jf.start("r1", "Jeopardy!", NOW, NOW + timedelta(hours=2))
+        for minutes in (6, 21, 36, 51, 100):
+            self.jf.file_reads.clear()
+            self.live(now=NOW + timedelta(minutes=minutes), grabber=lambda chunk: self.GOOD)
+            starts = [s for _i, s, n in self.jf.file_reads if n == F.READ_BYTES]
+            self.assertEqual(8, len(starts), minutes)
+            end = 50_000_000 * min(minutes, 30) // minutes      # the fake's file is 50 MB
+            self.assertTrue(all(s < end for s in starts), (minutes, end, starts))
+            self.assertEqual("frame", self.row("r1").source)
+
+    def test_a_part_that_began_after_the_programme_keeps_the_title_card(self):
+        from models.database import RecordingBooking
+        self.db.add(RecordingBooking(pool_key="n13", channel_name="CTV", title="Jeopardy!", state="recording",
+                                     start=NOW - timedelta(minutes=30), stop=NOW + timedelta(minutes=1),
+                                     pre_padding_seconds=0, post_padding_seconds=3600))
+        self.db.commit()
+        self.jf.start("r1", "Jeopardy!", NOW, NOW + timedelta(hours=1))
+        grab = mock.Mock(return_value=self.GOOD)
+        for minutes in (6, 21, 40):
+            self.live(now=NOW + timedelta(minutes=minutes), grabber=grab)
+        grab.assert_not_called()
+        self.assertEqual("title", self.row("r1").source)
+
     def test_no_usable_frame_keeps_the_title_card(self):
         self.jf.start("r1", "Jeopardy!", NOW, NOW + timedelta(hours=1))
         black = (_jpeg((0, 0, 0), noise=False), {"YAVG": 16, "YLOW": 16, "YHIGH": 16})

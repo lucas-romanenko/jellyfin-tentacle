@@ -489,16 +489,19 @@ def live_context(db: Session, jf, item: dict, now: datetime, probe=None) -> dict
 def _live_frame(jf, item_id: str, ctx: dict, now: datetime, grabber=None) -> tuple:
     """(the best frame of what a recording still recording has written so
     far (live_context), as a 16:9 JPEG, or None; notes). None until
-    FRAME_AFTER of the programme is written."""
+    FRAME_AFTER of the programme is written. Never from after the
+    programme: the padding past its end is what came on next, often the
+    game a pregame show leads to, with its score."""
     if ctx["container"] not in F.TS_CONTAINERS:
         return None, ["not an MPEG-TS recording"]
     if not ctx.get("file_size"):
         return None, ["the file not read"]
     written = ctx["written"]
     pre = max(0.0, (ctx["start"] - ctx["created"]).total_seconds()) if ctx["start"] else 0.0
-    if written - pre < FRAME_AFTER.total_seconds():
-        return None, [f"{max(0.0, written - pre) / 60:.0f} min of it recorded so far"]
-    at = F.live_offsets(written, pre)
+    of_it = min(written, (ctx["stop"] - ctx["created"]).total_seconds()) if ctx["stop"] else written
+    if of_it - pre < FRAME_AFTER.total_seconds():
+        return None, [f"{max(0.0, of_it - pre) / 60:.0f} min of it recorded so far"]
+    at = F.live_offsets(of_it, pre)
     try:
         best, notes = F.best_frame(lambda s, n: jf.read_file(item_id, s, n), ctx["file_size"], written, at,
                                    grabber=grabber or F.grab)
