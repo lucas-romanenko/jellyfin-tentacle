@@ -295,11 +295,15 @@ def _item(jf, item_id: str) -> Optional[dict]:
 
 # ── What a recording is ─────────────────────────────────────────────────────
 
-def _booking_of(db: Session, name: str, created: datetime) -> Optional[RecordingBooking]:
+def _booking_of(db: Session, name: str, created: datetime, live: bool = False) -> Optional[RecordingBooking]:
     """The rule's booking this recording came from: the same title, and
-    Jellyfin started the file inside its padded window."""
+    Jellyfin started the file inside its padded window. `live`: it records
+    now, so its booking may still say booked (the bookings are checked
+    every few minutes, the first picture is made within one). Not for a
+    finished one: the next game of the same title is booked too."""
     want = M.fold(M.strip_prefix(name))
-    rows = db.query(RecordingBooking).filter(RecordingBooking.state.in_(("ended", "recording")),
+    states = ("ended", "recording", "booked") if live else ("ended", "recording")
+    rows = db.query(RecordingBooking).filter(RecordingBooking.state.in_(states),
                                              RecordingBooking.start >= created - timedelta(days=1),
                                              RecordingBooking.start <= created + timedelta(days=1)).all()
     best = None
@@ -327,6 +331,7 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
     """Everything known about a recording: Jellyfin's item, Tentacle's
     booking, the guide's programme. `created`: when it began recording,
     when known better than DateCreated (one still recording)."""
+    live = created is not None
     name = item.get("Name") or ""
     created = created or _parse(item.get("DateCreated"))
     known = created is not None
@@ -339,7 +344,7 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
            "size": int(sources[0].get("Size") or 0), "container": (item.get("Container") or sources[0].get("Container")
                                                                    or "").lower(),
            "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None}
-    b = _booking_of(db, name, created)
+    b = _booking_of(db, name, created, live=live)
     if b is not None:
         rule = db.get(RecordingRule, b.rule_id) if b.rule_id else None
         ctx.update(start=b.start, stop=b.stop, channel=b.channel_name or ctx["channel"],
