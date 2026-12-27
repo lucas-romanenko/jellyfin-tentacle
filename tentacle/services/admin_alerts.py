@@ -182,18 +182,32 @@ def _seen_livetv(db: Session) -> dict:
     return {}
 
 
+# The last check's question to Jellyfin timed out (_seen_jellyfin)
+_jellyfin_timed_out = False
+
+
 def _seen_jellyfin(db: Session) -> dict:
     import requests
     from services.livetv_tuners import jellyfin_for
     jf = jellyfin_for(db)
     if jf is None:
         return {}
+    global _jellyfin_timed_out
+    before, _jellyfin_timed_out = _jellyfin_timed_out, False
     try:
         jf.get("/System/Info/Public")
         return {}
+    except requests.ReadTimeout:
+        # It took the request and didn't answer in time: as a rule busy, not down
+        # (its nightly trickplay job). Only a second check in a row that says so
+        # is an alert; until then this check fails, so an alert stays as it is.
+        _jellyfin_timed_out = True
+        if not before:
+            raise RuntimeError("Jellyfin is slow to answer; the next check decides")
     except requests.RequestException:
-        return {"jellyfin:down": ("server", "Jellyfin can't be reached",
-                                  "Nobody can watch anything until Jellyfin is back.", True)}
+        pass
+    return {"jellyfin:down": ("server", "Jellyfin can't be reached",
+                              "Nobody can watch anything until Jellyfin is back.", True)}
 
 
 def _disk_size(f: dict) -> int:
