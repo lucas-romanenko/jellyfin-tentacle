@@ -424,6 +424,13 @@ class FakeJellyfin:
                      "LibraryOptions": {"SaveLocalMetadata": self.save_locally}}]
         if path == "/LiveTv/Timers":
             return {"Items": self.timers}
+        if path.startswith("/Items/") and path.endswith("/Images"):    # each file's Size, as stored
+            iid = path.split("/")[2]
+            out = [{"ImageType": k, "ImageIndex": 0, "ImageTag": v[0], "Size": len(v[1])}
+                   for (i, k), v in self.images.items() if i == iid]
+            out += [{"ImageType": "Backdrop", "ImageIndex": n, "ImageTag": b[0], "Size": len(b[1])}
+                    for n, b in enumerate(self.backdrops.get(iid, []))]
+            return out
         if path == "/Items":
             if p.get("Ids"):
                 return {"Items": [self._view(i) for i in p["Ids"].split(",") if i in self.items]}
@@ -2071,7 +2078,8 @@ class BackdropAndLogo(Base):
             self.jf.extra_writes.clear()
             self.tmdb_pass()       # Tentacle's English logo goes ...
             self.tmdb_pass()       # ... and the French pick comes
-        self.assertEqual([("remove", "r1", "Logo"), ("upload", "r1", "Logo")], self.jf.extra_writes)
+        # the French one replaces it (one Logo per item), never removed before it is in hand
+        self.assertEqual([("upload", "r1", "Logo")], self.jf.extra_writes)
         self.assertEqual("fr", self.row("r1").logo_lang)
 
     def test_a_card_that_cant_be_drawn_again_is_a_title_card_and_loses_its_background(self):
@@ -2237,9 +2245,7 @@ class BackdropAndLogo(Base):
                 raise J.requests.HTTPError("500")
             return real(iid, kind, index)
         with mock.patch.object(self.jf, "remove", side_effect=remove):
-            with self.assertRaises(J.requests.HTTPError):
-                self.run_pass()
-        self.db.rollback()
+            self.run_pass()                 # the logo's delete fails: the rest waits for the next pass
         self.run_pass()
         self.assertIsNone(self.row("r1"))      # all of Tentacle's gone, nothing kept as a person's
         self.assertNotIn(("r1", "Logo"), self.jf.images)
@@ -2291,17 +2297,16 @@ class BackdropAndLogo(Base):
 
     def test_a_removed_logo_still_listed_is_not_taken_for_a_persons(self):
         self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
-        with mock.patch.object(J, "_art_language", return_value="en"):
-            self.tmdb_pass()
+        self.tmdb_pass()
         stale = dict(self.jf.tags("r1"), Logo=self.jf.images[("r1", "Logo")][0])
-        with mock.patch.object(J, "_art_language", return_value="fr"):
-            self.tmdb_pass()                                # Tentacle's English logo goes
-            self.jf.listing_tags["r1"] = stale              # the listing still has it a while
-            self.tmdb_pass()
-            self.assertIsNone(self.row("r1").logo_state)
-            del self.jf.listing_tags["r1"]
-            self.tmdb_pass()
-        self.assertEqual(("set", "fr"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+        self.jf.remove("r1", "Logo")                        # gone (Off, then On)
+        row = self.row("r1")
+        row.logo_tag = row.logo_state = row.logo_lang = None
+        self.db.commit()
+        self.jf.listing_tags["r1"] = stale                  # the listing still has it a while
+        self.tmdb_pass()
+        self.assertEqual("set", self.row("r1").logo_state)
+        self.assertEqual("tentacle", self.jf.images[("r1", "Logo")][2])
 
     def test_an_older_frame_of_a_game_never_becomes_the_background(self):
         from models.database import EPGProgram
@@ -2378,3 +2383,50 @@ class BackdropAndLogo(Base):
         with mock.patch.object(self.jf, "upload", side_effect=upload):
             self.run_pass()
         self.assertEqual(["pending"], seen)
+
+    def test_a_lost_answer_is_settled_by_the_files_size(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            if kind == "Backdrop":
+                raise J.requests.ConnectionError("never sent")
+            self.jf.put(iid, kind, "tentacle", data)
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
+        self.assertEqual("pending", self.row("r1").backdrop_state)
+        self.jf.put("r1", "Backdrop", "person", _jpeg((10, 200, 10)))    # a person's, meanwhile
+        self.run_pass()
+        self.assertEqual("theirs", self.row("r1").backdrop_state)
+        from models.database import set_setting
+        set_setting(self.db, J.SETTING, "false")
+        self.run_pass()
+        self.assertEqual("person", self.backdrop("r1")[2])
+
+    def test_a_proxys_408_is_settled_not_taken_for_a_refusal(self):
+        self.jf.add("r1", "Canadiens at Blackhawks", NOW - timedelta(hours=4))
+        real = self.jf.upload
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            real(iid, kind, data, content_type)
+            if kind == "Backdrop":
+                e = J.requests.HTTPError("408")
+                e.response = mock.Mock(status_code=408)
+                raise e
+        with mock.patch.object(self.jf, "upload", side_effect=upload):
+            self.run_pass()
+        self.run_pass()
+        self.assertEqual("set", self.row("r1").backdrop_state)
+
+    def test_a_language_change_with_tmdb_down_keeps_the_logo(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value="en"):
+            self.tmdb_pass()
+        down = mock.Mock()
+        down.search_series.side_effect = TMDBConnectionError("down")
+        down.search_movie.side_effect = TMDBConnectionError("down")
+        self.jf.extra_writes.clear()
+        with mock.patch.object(J, "_art_language", return_value="fr"):
+            for _ in range(4):
+                self.run_pass(tmdb=down)
+        self.assertEqual([], self.jf.extra_writes)
+        self.assertEqual(("set", "en"), (self.row("r1").logo_state, self.row("r1").logo_lang))

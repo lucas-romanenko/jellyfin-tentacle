@@ -2265,12 +2265,15 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   `POSTERS_PER_PASS` writes a pass, newest first, never `while_recording` 1):
   rows `set` get their Thumb as Backdrop (sources in `BACKDROP_SOURCES`;
   never a title card; a folder unless its newest is a title card) and, for
-  `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo. Own
+  `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo (a
+  language change uploads the new one over Tentacle's own, one Logo per
+  item, only once it is downloaded; none in the new language keeps it). Own
   columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
-  (set/left/theirs; `pending` = sent into an item with none but the answer
-  was lost or a 5xx: the next pass (or Off) takes one there as Tentacle's,
-  none = set again, two or more = `theirs`; a 4xx saved nothing, 3 of them
-  = `refused`; `removing` = a delete on record before it is sent, so a lost
+  (set/left/theirs; `pending` = sent but the answer was lost (or a 5xx,
+  408, 429): the tag column holds `size:<bytes sent>` and the next pass (or
+  Off) asks `/Items/{id}/Images`: the first file of that type with that
+  Size is Tentacle's, none = set again, another = `theirs`; 400/413/415/422
+  saved nothing, 3 of them = `refused`; `removing` = a delete on record before it is sent, so a lost
   answer is never read as a person's removal; both committed first; logo `none` = TMDB has none, `logo_lang` = the
   artwork language it was picked in, picked again when that changes, never
   while the language is only the fallback, `_art_language`). A failed TMDB
