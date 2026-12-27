@@ -4927,6 +4927,11 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
                 db.query(EPGProgram).filter(EPGProgram.channel_id.in_(provider_channel_epg_ids)).count()
                 if provider_channel_epg_ids else 0
             )
+            # What catch-up channels aired stays through the sync (#867), so it
+            # is no part of what the new guide is measured against.
+            for gid, until in _keep_aired(db, pid, provider_channel_epg_ids, programs or []).items():
+                old_count -= db.query(EPGProgram).filter(
+                    EPGProgram.channel_id == gid, EPGProgram.stop <= until).count()
 
             # Sanity guards — never replace a healthy guide with a suspiciously
             # empty one. Keep the old data and surface the failure instead.
