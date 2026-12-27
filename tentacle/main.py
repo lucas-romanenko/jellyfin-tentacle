@@ -1005,6 +1005,10 @@ def setup_scheduler(db):
     from services import segments as _seg
     scheduler.add_job(_seg.prune_job, IntervalTrigger(days=7, start_date=datetime.now() + timedelta(hours=1)),
                       id="segments_prune", replace_existing=True, max_instances=1, coalesce=True)
+    # New intros and ad breaks Jellyfin didn't hear about yet (restarting, busy): services/segments.tell_jellyfin
+    scheduler.add_job(_seg.retell_job, IntervalTrigger(minutes=_seg.RETELL_MINUTES,
+                                                       start_date=datetime.now() + timedelta(seconds=150)),
+                      id="segments_retell", replace_existing=True, max_instances=1, coalesce=True)
     # Skip ad break: rows of recordings Jellyfin no longer has, their ads kept (services/ad_breaks.prune, #875)
     from services import ad_breaks as _ads
     scheduler.add_job(_ads.prune_job, IntervalTrigger(days=7, start_date=datetime.now() + timedelta(hours=2)),
