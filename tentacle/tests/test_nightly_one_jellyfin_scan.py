@@ -138,6 +138,7 @@ class NightlyJobRunsBothScansInside(unittest.TestCase):
             mock.patch.object(discovery, "discover_new_provider_content",
                               lambda db, **kw: {"vod_new": [], "live_new": []}),
             mock.patch("services.provider_activity.live_streams_active", lambda: False),
+            mock.patch.object(jellyfin.JellyfinService, "wait_while_restarting", lambda *a, **k: True),
             mock.patch.object(jellyfin.JellyfinService, "wait_for_library_scan", pipeline),
         ]
         for k, v in (("jellyfin_url", "http://jellyfin.test"), ("jellyfin_api_key", "k"),

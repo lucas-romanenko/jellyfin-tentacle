@@ -109,7 +109,8 @@ class SecondLook(_Db):
 class PipelineSaysWhetherTheScanStillRuns(_Db):
     def test_flag(self):
         for running in (True, False):
-            with mock.patch.object(jfmod.JellyfinService, "wait_for_library_scan", return_value=True), \
+            with mock.patch.object(jfmod.JellyfinService, "wait_while_restarting", return_value=True), \
+                    mock.patch.object(jfmod.JellyfinService, "wait_for_library_scan", return_value=True), \
                     mock.patch.object(jfmod.JellyfinService, "library_scan_running", return_value=running), \
                     mock.patch.object(jfmod, "push_tags_to_jellyfin", return_value=0):
                 stats = jfmod.run_full_jellyfin_pipeline(self.db, refresh_playlists=False)

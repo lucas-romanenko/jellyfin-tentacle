@@ -1977,6 +1977,33 @@ class JellyfinService:
         """Names of Jellyfin's library scan / guide refresh tasks running now."""
         return [t.get("Name") or t.get("Key") for t in self._running_tasks(BUSY_LIBRARY_TASKS)]
 
+    def wait_while_restarting(self, max_wait: int = 300, poll_interval: int = 10) -> bool:
+        """Wait for a Jellyfin that is restarting: it refuses connections, then
+        answers 503 until its startup is complete. Any other answer (a wrong
+        key, a slow one) returns at once: that is for the caller's own requests
+        to deal with. False when it was still away after max_wait seconds."""
+        import time
+        waited = 0
+        while True:
+            try:
+                r = self.session.get(f"{self.url}/System/Info", timeout=10)
+                away = r.status_code == 503
+            except requests.ConnectionError:
+                away = True
+            except requests.RequestException:
+                away = False
+            if not away:
+                if waited:
+                    logger.info(f"[Jellyfin] Back after a restart, waited {waited}s")
+                return True
+            if waited >= max_wait:
+                logger.warning(f"[Jellyfin] Still not answering after {waited}s")
+                return False
+            if not waited:
+                logger.info(f"[Jellyfin] Restarting or away, waiting for it (max {max_wait}s)")
+            time.sleep(poll_interval)
+            waited += poll_interval
+
     def library_scan_running(self) -> bool:
         """Jellyfin's "Scan Media Library" runs now (False when it can't say)."""
         return bool(self._running_tasks(("RefreshLibrary",)))
@@ -2714,8 +2741,11 @@ def run_full_jellyfin_pipeline(db, log_prefix: str = "Pipeline", refresh_playlis
         logger.info(f"[{log_prefix}] Jellyfin not configured — skipping pipeline")
         return stats
 
-    # Step 1+2: Library scan + wait
+    # Step 1+2: Library scan + wait. A Jellyfin that restarts at this moment
+    # (an update, a new plugin, a backup) failed the scan and the tag push
+    # within a second, and nothing tried them again before the next night.
     jf = JellyfinService(jf_url, jf_key, jf_uid)
+    jf.wait_while_restarting()
     try:
         stats["library_scan"] = jf.wait_for_library_scan(max_wait=120)
     except Exception as e:

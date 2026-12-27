@@ -53,7 +53,8 @@ class PipelineTagStep(unittest.TestCase):
         def refresh_playlists(db, *a, **k):
             self.refreshed.append(db.query(mdb.Setting).count())   # its first statement
             return {}
-        with mock.patch.object(jfs.JellyfinService, "wait_for_library_scan", lambda *a, **k: True), \
+        with mock.patch.object(jfs.JellyfinService, "wait_while_restarting", lambda *a, **k: True), \
+                mock.patch.object(jfs.JellyfinService, "wait_for_library_scan", lambda *a, **k: True), \
                 mock.patch.object(jfs, "push_tags_to_jellyfin", push), \
                 mock.patch("services.tagger.refresh_recently_added_tags", tag_refresh), \
                 mock.patch("services.smartlists.refresh_smartlist_playlists", refresh_playlists):
