@@ -94,7 +94,11 @@ def start(db, tmdb_id: int, user: Optional[TentacleUser], *, already_in_radarr: 
           profile_id: Optional[int] = None) -> None:
     """After Radarr took the request (added, or it had the film already)."""
     row = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
-    prefer_before = bool(row is not None and row.prefer_download)
+    # Asked again (after "told"): the flag as it was before the first ask,
+    # not the True that ask set, so a cancel still puts it back (review).
+    prior = state(db, tmdb_id) or {}
+    prefer_before = (bool(prior["prefer_before"]) if "prefer_before" in prior
+                     else bool(row is not None and row.prefer_download))
     if row is not None:
         row.prefer_download = True
     st = {"at": datetime.utcnow().isoformat(), "user_id": user.id if user else None,
@@ -131,7 +135,8 @@ def _radarr_entry(db, tmdb_id: int, already: bool, profile_id: Optional[int], ma
     r.raise_for_status()
     movie = next((m for m in r.json() or [] if isinstance(m, dict) and m.get("tmdbId") == tmdb_id), None)
     if movie is None:
-        return
+        # Not listed yet: not done, so run() tries again (review).
+        raise RuntimeError("Radarr doesn't list the film yet")
     tag_id = _tag_id(url, h)
     tags = list(movie.get("tags") or [])
     changed = False
