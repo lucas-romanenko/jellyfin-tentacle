@@ -1034,7 +1034,10 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   the same byte. The log line `[Ads] read …` has the CPU seconds.
 - **Detect** (the research's method 5, `Library/Code/Tentacle/Ad breaks
   research.md` outside the repo): audio repeated in another recording or a
-  kept ad piece (not at the same place in both: show opens), edges grown to
+  kept ad piece (not at the same place in both: show opens; not the programme
+  itself in two recordings, `_programme_twice`: over `LONG_S` in one piece, or
+  all of what two recordings share, as at a change of programme with padding),
+  edges grown to
   black frames while the logo is off; black + silence chains with the logo
   off between them; nothing in the first/last minute, 20 s to 8 min, every
   break ends 1 s early. Pure functions, tested on synthetic series.

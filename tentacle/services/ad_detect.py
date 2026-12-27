@@ -16,7 +16,8 @@ hand-marked hockey recordings: 52 of 58 breaks, 10 s of game play skipped):
 - **Repetition is the core**: an ad airs again, in this recording or in
   another one, so stretches of sound that occur elsewhere too (6 s or more)
   are ads. Not the same place in two recordings, though: that is a show's
-  opening, not an ad. Pieces kept from deleted recordings count as well.
+  opening, not an ad. Nor the programme itself, aired or recorded twice
+  (_programme_twice). Pieces kept from deleted recordings count as well.
 - Each repeated core (15 s or more of repeats within 45 s gaps) grows to
   the black frames around it while the logo stays off.
 - Plus chains of black frames with silence, spaced like ads (at most
@@ -46,6 +47,9 @@ CORE_MIN_S = 15              # repeats within a core add up to at least this
 CORE_GAP_S = 45
 REPEAT_MIN_S = 6             # a repeat lasts at least this
 SAME_PLACE_S = 90            # a repeat at the same place in another recording: a show's opening
+LONG_S = 150                 # one repeat longer than this is the programme again, not ads
+LONG_GAP_S = 10              # …also with gaps this short in it
+SHARED = 0.8                 # a repeat filling this much of what two recordings share: one airing in both
 MIN_SEP_S = 90               # within one recording, a repeat further away than this
 MAX_PER_SOURCE = 8           # a point found more often in one source is too common (silence, a hum)
 MAX_BITS_PER_8 = 8 * 11      # a run carries on while 8 points differ in no more than this many bits
@@ -195,6 +199,34 @@ def _counts(points) -> dict:
     return c
 
 
+def _programme_twice(found: list, na: int, nb: int) -> set:
+    """Which of `found` (Matcher.add's repeats in one other recording) are the
+    programme itself and not ads, by their index:
+    - a repeat of over LONG_S in one piece: an episode or a game shown again.
+      Ads come back one or a few at a time, in another order;
+    - one that fills the whole time the two recordings share: the end of one is
+      the start of the next (padding on both sides of a change of programme).
+    na, nb: how many points the two recordings have."""
+    lines, out = [], set()
+    for i in sorted(range(len(found)), key=lambda i: (found[i][6], found[i][4])):
+        off = found[i][6]
+        if lines and off - lines[-1][1] <= int(1 / POINT_S):        # the same line, a point or two aside
+            lines[-1][0].append(i)
+            lines[-1][1] = off
+        else:
+            lines.append([[i], off])
+    for ids, off in lines:
+        stretches = merge([(found[i][4], found[i][5]) for i in ids], gap=LONG_GAP_S / POINT_S)
+        shared = min(na, nb - off) - max(0, -off)
+        if sum(b - a for a, b in merge([(found[i][4], found[i][5]) for i in ids])) >= SHARED * shared:
+            out.update(ids)
+            continue
+        for a, b in stretches:
+            if (b - a) * POINT_S > LONG_S:
+                out.update(i for i in ids if a <= found[i][4] and found[i][5] <= b)
+    return out
+
+
 class Matcher:
     """This recording's fingerprint, matched against itself and other sources
     one at a time (another recording, or the kept ad pieces), so memory holds
@@ -269,6 +301,9 @@ class Matcher:
                     found.append((lo * POINT_S, hi * POINT_S, partner, (lo + off) * POINT_S if placed else None,
                                   lo, hi, off))
         found.sort()
+        if placed:
+            twice = _programme_twice(found, na, nb)
+            found = [f for i, f in enumerate(found) if i not in twice]
         self.runs += [f[:4] for f in found]
         return found
 

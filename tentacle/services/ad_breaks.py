@@ -52,7 +52,7 @@ from services import ad_detect as D
 
 logger = logging.getLogger(__name__)
 
-DETECTOR = 1                 # bump when ad_detect changes: every kept recording is worked out again
+DETECTOR = 2                 # bump when ad_detect changes: every kept recording is worked out again
 READY = ("ok", "retimed", "no_window")       # recording_check states after which a recording is read
 PARTNERS = 30                # other recordings each one is compared with (newest)
 REDETECT = 10                # recordings worked out again after each new read
