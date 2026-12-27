@@ -79,6 +79,7 @@ class TestNightlyRefreshRunsOncePerUser(unittest.TestCase):
                               lambda db: {"vod_new": [], "live_new": []}),
             # A live stream another test left open must not make this wait.
             mock.patch("services.provider_activity.live_streams_active", lambda: False),
+            mock.patch.object(jellyfin.JellyfinService, "wait_while_restarting", lambda *a, **k: True),
             mock.patch.object(jellyfin.JellyfinService, "wait_for_library_scan",
                               lambda self, **kw: False),
         ]
