@@ -95,7 +95,7 @@ def record_listing(db: Session, provider_id: int, entries: list, complete: bool)
                 added += 1
             elif r.label != label or (hint and r.provider_tmdb_id != hint):
                 if r.label and r.label != label:
-                    r.provider_seconds = None   # another stream now: its old length says nothing
+                    r.provider_seconds = r.played_seconds = None   # another stream now: its old length says nothing
                 r.label, r.updated_at = label, now
                 if hint:   # a listing without one keeps the id get_vod_info gave
                     r.provider_tmdb_id = hint
@@ -144,6 +144,30 @@ def record_vod_info(db: Session, provider_id: int, stream_key: str, info: dict) 
         logger.debug(f"[Evidence] Could not keep the length of stream {stream_key}: {type(e).__name__}")
     finally:
         s.close()
+
+
+def record_played(db: Session, minutes_by_tmdb: dict) -> None:
+    """The runtime check measured these films' streams (Jellyfin's probe):
+    from now on their played length, not the provider's, speaks for the length."""
+    if not minutes_by_tmdb:
+        return
+    from services.wrong_match import stream_key_from_strm
+    try:
+        rows = db.query(Movie.tmdb_id, Movie.provider_id, Movie.strm_path).filter(
+            Movie.tmdb_id.in_(list(minutes_by_tmdb))).all()
+        for tmdb_id, pid, strm in rows:
+            key = stream_key_from_strm(strm) if strm and pid else None
+            if not key:
+                continue
+            r = db.query(StreamEvidence).filter(StreamEvidence.provider_id == pid,
+                                                StreamEvidence.media_type == "movie",
+                                                StreamEvidence.stream_key == key).first()
+            if r is not None:
+                r.played_seconds = int(minutes_by_tmdb[tmdb_id] * 60)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[Evidence] Could not keep played lengths: {type(e).__name__}: {e}")
 
 
 # ── What contradicts a match ─────────────────────────────────────────────────
@@ -284,8 +308,14 @@ def _check(db: Session, tmdb, cap: int) -> dict:
     year_only = {}      # provider_id -> [tmdb_id]
     labelled = {}       # provider_id -> films with a label year
 
+    from services.wrong_match import override_keys
+    fixed = {}   # provider_id -> stream keys an admin fixed: the label is known to be wrong there
     for tmdb_id, key in _strm_keys(movies).items():
         m = by_id[tmdb_id]
+        if m.provider_id not in fixed:
+            fixed[m.provider_id] = set(override_keys(db, m.provider_id))
+        if key in fixed[m.provider_id]:
+            continue
         ev = evidence.get((m.provider_id, key))
         if ev is None:
             continue
@@ -318,7 +348,8 @@ def _check(db: Session, tmdb, cap: int) -> dict:
                         kinds.append("provider_id")
 
         actual = None
-        if ev.provider_seconds:
+        if ev.provider_seconds and not ev.played_seconds:
+            # Once Jellyfin has measured it, the runtime check owns the length
             stats["with_length"] += 1
             if ev.provider_seconds % 60 == 0:
                 stats["whole_minutes"] += 1
@@ -353,6 +384,7 @@ def _check(db: Session, tmdb, cap: int) -> dict:
                         f"film; its years are not used as evidence")
             for tmdb_id in ids:
                 found.pop(tmdb_id, None)
+                undecided.add(tmdb_id)   # an existing flag stays: no clear-and-tell-again near the threshold
 
     for tmdb_id, (reasons, kinds, suggested, actual) in found.items():
         for k in kinds:
@@ -368,6 +400,10 @@ def _check(db: Session, tmdb, cap: int) -> dict:
             stats["flagged"] += 1
             logger.warning(f"[Evidence] '{m.title}' may be the wrong film: {detail}")
         elif s.reason == REASON:
+            if tmdb_id in undecided and s.suggested_tmdb_id and not suggested:
+                # Not looked up tonight: the provider's id still says what it said
+                kept = [p for p in (s.detail or "").split(" · ") if p.startswith("Your provider says this stream is")]
+                detail, suggested = " · ".join(kept + reasons)[:500], s.suggested_tmdb_id
             s.detail, s.suggested_tmdb_id = detail, suggested
             s.expected_minutes = m.runtime
             s.actual_minutes = actual if "length" in kinds else None

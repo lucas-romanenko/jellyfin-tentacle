@@ -623,7 +623,11 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   and year ±1; length by `is_mismatch` (a whole-minute length equal to the
   provider film's runtime is metadata); sequel number; label year ≥ 2 off
   (dropped for a provider where > 5 % of labels are). A played length that
-  confirms an "evidence" flag turns it into a runtime flag. Fix it lists
+  confirms an "evidence" flag turns it into a runtime flag; any played
+  length is kept (`played_seconds`) and replaces the provider's for good.
+  Streams with a Fix it override are skipped (their label is known to be
+  wrong). A film not compared tonight (unreadable .strm, TMDB down, years
+  ignored) keeps its flag, so admins are never told twice. Fix it lists
   `suggested_tmdb_id` first. Streams only: downloads are Radarr's pick.
 - "Fix it" (`services/wrong_match.py:rematch_movie`) keeps the `.strm`'s
   path when its folder holds only that copy: it rewrites the NFO and asks

@@ -264,7 +264,7 @@ def check_runtime_mismatches(db: Session) -> dict:
         Movie.tmdb_id, Movie.runtime, Movie.title).filter(Movie.source.like("provider_%")).all()}
     existing = {s.tmdb_id: s for s in db.query(MatchSuspect).filter(MatchSuspect.media_type == "movie").all()}
 
-    checked, flagged, still = 0, 0, set()
+    checked, flagged, still, played = 0, 0, set(), {}
     for item in items:
         try:
             tmdb_id = int((item.get("ProviderIds") or {}).get("Tmdb") or 0)
@@ -284,6 +284,7 @@ def check_runtime_mismatches(db: Session) -> dict:
         if not actual or not runtime:
             continue
         checked += 1
+        played[tmdb_id] = actual
         if not is_mismatch(runtime, actual):
             continue
         still.add(tmdb_id)
@@ -308,6 +309,10 @@ def check_runtime_mismatches(db: Session) -> dict:
         if tmdb_id not in still and not s.dismissed and (not s.reason or tmdb_id not in expected):
             db.delete(s)
     db.commit()
+    # A played length is the stream's real one: the evidence check stops using
+    # the provider's length for these, so its length-only flag clears (#309).
+    from services.stream_evidence import record_played
+    record_played(db, played)
     logger.info(f"[WrongMatch] Runtime check: {checked} probed VOD movie(s) compared, {flagged} newly flagged")
     return {"checked": checked, "flagged": flagged}
 

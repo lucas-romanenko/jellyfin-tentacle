@@ -1174,6 +1174,7 @@ class StreamEvidence(Base):
     label = Column(String, nullable=True)             # the provider's name for it
     provider_tmdb_id = Column(Integer, nullable=True)
     provider_seconds = Column(Integer, nullable=True)  # get_vod_info's duration
+    played_seconds = Column(Integer, nullable=True)    # Jellyfin's probe once played (the runtime check's)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (

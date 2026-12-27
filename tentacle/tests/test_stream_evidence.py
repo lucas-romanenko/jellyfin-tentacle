@@ -407,6 +407,46 @@ class TestWhoOwnsTheFlags(_Base):
         finally:
             se._run_lock.release()
 
+    def test_a_film_fixed_with_fix_it_is_not_flagged_again(self):
+        """Review: after Fix it the label names the old film by definition."""
+        mdb_ = __import__("models.database", fromlist=["MatchOverride"])
+        self.db.add(mdb_.MatchOverride(provider_id=self.provider.id, media_type="movie",
+                                       stream_key=str(self.target), tmdb_id=self.target))
+        self.db.commit()
+        self.assertEqual(0, self.check()["flagged"])
+        self.assertIsNone(self.flag(self.target))
+
+    def test_a_played_length_that_matches_clears_a_length_flag(self):
+        """Review: the panel's length was wrong; Jellyfin measured the film's."""
+        self.set_ev(self.target, provider_tmdb_id=None, provider_seconds=119 * 60 + 7)
+        self.check()
+        self.assertIn("Plays 119", self.flag(self.target).detail)
+        self.runtime_check({self.target: 98})
+        self.assertEqual("evidence", self.flag(self.target).reason, "the runtime check leaves it to its owner")
+        self.check()
+        self.assertIsNone(self.flag(self.target), "the played length speaks for the length now")
+
+    def test_tmdb_down_keeps_the_providers_reason_and_suggestion(self):
+        self.set_ev(self.target, provider_seconds=119 * 60 + 7)
+        self.check()
+        self.assertEqual(self.other, self.flag(self.target).suggested_tmdb_id)
+        self.tmdb.down = True
+        self.check()
+        f = self.flag(self.target)
+        self.assertEqual(self.other, f.suggested_tmdb_id)
+        self.assertIn("Your provider says this stream is", f.detail)
+        self.assertIn("Plays 119", f.detail)
+
+    def test_ignored_years_keep_an_existing_flag(self):
+        self.set_ev(self.target, provider_tmdb_id=None, label="Movie 9 (2001)")
+        self.check()
+        self.assertIsNotNone(self.flag(self.target))
+        for i in range(40):
+            self.set_ev(FakeTMDB.ids[f"Movie {i}"], label=f"Movie {i} (2001)")
+        r = self.check()
+        self.assertEqual(0, r["cleared"])
+        self.assertIsNotNone(self.flag(self.target), "kept, so it is never told again as new")
+
     def test_a_flag_whose_contradiction_is_gone_is_cleared(self):
         self.check()
         self.set_ev(self.target, provider_tmdb_id=None)
