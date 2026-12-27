@@ -47,7 +47,9 @@ _YOUTUBE_KEY = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
 # The form Jellyfin's own NFO saver writes; its NFO reader turns it into the
 # RemoteTrailer https://www.youtube.com/watch?v=<key>, the same URL its TMDB
 # lookup adds, so a trailer Jellyfin already has isn't listed twice (#933).
-TRAILER_PREFIX = "plugin://plugin.video.youtube/?action=play_video&videoid="
+# (The older "/?action=play_video&videoid=" is read too, with a "deprecated
+# format" warning in Jellyfin's log at every read of the file.)
+TRAILER_PREFIX = "plugin://plugin.video.youtube/play/?video_id="
 
 
 def trailer_line(key) -> str:

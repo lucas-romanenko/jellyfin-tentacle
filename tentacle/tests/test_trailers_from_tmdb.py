@@ -174,6 +174,20 @@ class Nfo(unittest.TestCase):
         line = f"{TRAILER_PREFIX}turkce01".replace(TRAILER_PREFIX, "https://www.youtube.com/watch?v=")
         self.assertEqual(line, "https://www.youtube.com/watch?v=turkce01")
 
+    def test_the_form_jellyfin_advises(self):
+        # The older one works, but Jellyfin 10.11 logs a warning each time it reads the file
+        nfo = Path(temp_dir(self)) / "m.nfo"
+        write_movie_nfo(nfo, {"title": "Alien", "tmdb_id": 348, "nfo_trailer": "alien001"}, [])
+        self.assertIn("<trailer>plugin://plugin.video.youtube/play/?video_id=alien001</trailer>", nfo.read_text())
+
+    def test_a_trailer_in_the_older_form_is_kept(self):
+        nfo = Path(temp_dir(self)) / "m.nfo"
+        body = ("<movie>\n  <trailer>plugin://plugin.video.youtube/?action=play_video&amp;videoid=alien001"
+                "</trailer>\n</movie>")
+        nfo.write_text(body)
+        self.assertEqual(add_nfo_trailer(nfo, "alien002"), "has")
+        self.assertEqual(nfo.read_text(), body)
+
     def test_added_to_an_existing_nfo_changing_nothing_else(self):
         nfo = Path(temp_dir(self)) / "Alien (1979) Bluray-1080p.nfo"
         body = '<?xml version="1.0"?>\n<movie>\n  <title>Alien</title>\n  <dateadded>2019-01-01 10:00:00</dateadded>\n</movie>'
@@ -189,7 +203,7 @@ class Nfo(unittest.TestCase):
         nfo = Path(temp_dir(self)) / "m.nfo"
         nfo.write_text("<movie>\n  <trailer></trailer>\n</movie>")
         self.assertEqual(add_nfo_trailer(nfo, "alien001"), "written")
-        self.assertIn("videoid=alien001</trailer>", nfo.read_text())
+        self.assertIn("video_id=alien001</trailer>", nfo.read_text())
 
     def test_an_nfo_that_isnt_ours_is_left(self):
         nfo = Path(temp_dir(self)) / "x.nfo"
@@ -250,7 +264,7 @@ class Pass(unittest.TestCase):
         counts = C.run_pass(self.db, jf, self.tmdb, now=self.now)
         self.assertEqual(counts.get("written"), 3)
         for f in (self.stream_nfo, self.download_nfo, self.show_nfo):
-            self.assertIn("videoid=turkce01</trailer>", f.read_text())
+            self.assertIn("video_id=turkce01</trailer>", f.read_text())
         refreshed = sorted(p for p, _ in jf.posts)
         self.assertEqual(refreshed, [f"/Items/{c * 32}/Refresh" for c in "abc"])
         params = jf.posts[0][1]
