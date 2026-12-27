@@ -9,23 +9,26 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// The byte-range lists of recordings in progress (#929, see <see cref="GrowingIndex"/>).
 /// Every few seconds it follows each recording Jellyfin is writing (a .ts in its recording
 /// folders, written in the last minutes, that <see cref="IRecordingsManager.GetActiveRecordingInfo"/>
-/// knows), reading what was added since (still in the page cache), so a player's list is
+/// knows; the folders are listed for new ones every 30 s), reading what was added since (still in the page cache), so a player's list is
 /// ready at once, also for Watch live on a long game. A list nobody asked for in
-/// <see cref="Idle"/> whose recording ended is closed.
+/// <see cref="Idle"/> whose recording ended is closed, and never opened again: the file at that
+/// path may by then be the after-recording check's retimed copy, whose bytes are elsewhere.
 /// </summary>
 public sealed class GrowingRecordings : BackgroundService
 {
     /// <summary>How long a finished recording's list stays open after its last use.</summary>
-    public static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan Idle = TimeSpan.FromMinutes(60);
 
     private const long Step = 64L << 20;          // read at most this much under the lock at a time
 
     private static readonly TimeSpan Every = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan Look = TimeSpan.FromSeconds(30);     // how often the folders are listed for new ones
     private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(3);
 
     private readonly ConcurrentDictionary<string, GrowingIndex> _lists = new(StringComparer.Ordinal);
     private readonly IRecordingsManager _recordings;
     private readonly ILogger<GrowingRecordings> _logger;
+    private DateTime _looked = DateTime.MinValue;
 
     public GrowingRecordings(IRecordingsManager recordings, ILogger<GrowingRecordings> logger)
     {
@@ -36,21 +39,33 @@ public sealed class GrowingRecordings : BackgroundService
     /// <summary>Whether Jellyfin is still recording into <paramref name="path"/>.</summary>
     public bool IsActive(string path) => _recordings.GetActiveRecordingInfo(path) is not null;
 
-    /// <summary>The list of <paramref name="path"/> (opened on first use), its use noted; null when the file can't be opened.</summary>
-    public GrowingIndex? Get(string path)
+    /// <summary>
+    /// The list of <paramref name="path"/>, its use noted; a new one only while Jellyfin records it
+    /// (<paramref name="active"/>). Null when there is none or the file can't be opened.
+    /// </summary>
+    public GrowingIndex? Get(string path, bool active)
     {
-        try
+        var key = Key(path);
+        if (!_lists.TryGetValue(key, out var idx))
         {
-            var idx = _lists.GetOrAdd(path, p => new GrowingIndex(p));
-            idx.LastUsed = DateTime.UtcNow;
-            return idx;
+            if (!active)
+            {
+                return null;
+            }
+
+            idx = Open(key);
+            if (idx is null)
+            {
+                return null;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning("[Tentacle] Recording in progress {Path}: can't be read ({Error})", path, ex.Message);
-            return null;
-        }
+
+        idx.LastUsed = DateTime.UtcNow;
+        return idx;
     }
+
+    /// <summary>Whether everything written to <paramref name="idx"/>'s file has been read (less a partial packet).</summary>
+    public static bool AllRead(GrowingIndex idx) => idx.Indexed >= idx.Length - (3 * 188);
 
     /// <summary>
     /// Reads what was added to <paramref name="idx"/>'s file: at most <paramref name="budget"/> bytes,
@@ -80,11 +95,19 @@ public sealed class GrowingRecordings : BackgroundService
             try
             {
                 Follow(stoppingToken);
-                Close();
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[Tentacle] Following the recordings in progress failed");
+            }
+
+            try
+            {
+                Close();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[Tentacle] Closing finished recordings' lists failed");
             }
 
             try
@@ -110,38 +133,78 @@ public sealed class GrowingRecordings : BackgroundService
         base.Dispose();
     }
 
-    private void Follow(CancellationToken stop)
+    private static string Key(string path) => System.IO.Path.GetFullPath(path);
+
+    // One list per file, even when a request and the follower ask at once.
+    private GrowingIndex? Open(string key)
     {
-        var since = DateTime.UtcNow - Fresh;
-        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-        foreach (var folder in _recordings.GetRecordingFolders().SelectMany(f => f.Locations ?? Array.Empty<string>()))
+        lock (_lists)
         {
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            if (_lists.TryGetValue(key, out var idx))
             {
-                continue;
+                return idx;
             }
 
-            foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.ts", options))
+            try
             {
-                if (stop.IsCancellationRequested)
-                {
-                    return;
-                }
+                idx = new GrowingIndex(key);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("[Tentacle] Recording in progress {Path}: can't be read ({Error})", key, ex.Message);
+                return null;
+            }
 
-                if (file.LastWriteTimeUtc < since || !IsActive(file.FullName))
+            _lists[key] = idx;
+            return idx;
+        }
+    }
+
+    private void Follow(CancellationToken stop)
+    {
+        // new recordings: the folders are listed every Look (the ones already followed every tick)
+        if (DateTime.UtcNow - _looked >= Look)
+        {
+            _looked = DateTime.UtcNow;
+            var since = DateTime.UtcNow - Fresh;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+            foreach (var folder in _recordings.GetRecordingFolders().SelectMany(f => f.Locations ?? Array.Empty<string>()))
+            {
+                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
                 {
                     continue;
                 }
 
-                var idx = _lists.GetOrAdd(file.FullName, p => new GrowingIndex(p));
-                while (!stop.IsCancellationRequested)
+                foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.ts", options))
                 {
-                    var before = idx.Indexed;
-                    idx.Pump(Step);
-                    if (idx.Indexed == before)
+                    var path = Key(file.FullName);
+                    if (file.LastWriteTimeUtc >= since && !_lists.ContainsKey(path) && IsActive(file.FullName))
                     {
-                        break;
+                        Open(path);
                     }
+                }
+            }
+        }
+
+        // every list still being written, or not read to its end yet (it ended while the plugin caught up)
+        foreach (var (path, idx) in _lists)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var before = idx.Indexed;
+                try
+                {
+                    idx.Pump(Step);
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException or IOException)
+                {
+                    _logger.LogDebug("[Tentacle] Recording in progress {Path}: {Error}", path, ex.Message);
+                    break;
+                }
+
+                if (idx.Indexed == before)
+                {
+                    break;
                 }
             }
         }

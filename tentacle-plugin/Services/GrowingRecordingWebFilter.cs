@@ -101,7 +101,7 @@ public sealed class GrowingRecordingWebFilter : IAsyncActionFilter
                 return;
             }
 
-            var idx = _lists.Get(item.Path);
+            var idx = _lists.Get(item.Path, active: true);
             if (idx is null)
             {
                 return;

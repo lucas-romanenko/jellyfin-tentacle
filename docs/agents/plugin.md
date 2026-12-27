@@ -135,14 +135,18 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   playlist of its own bytes: a segment starts at the last PAT before a
   keyframe (random-access flag, or H.264 IDR/SPS, HEVC IRAP/VPS/SPS NALs:
   some providers never set the flag), ~6 s apart; a video clock step (not
-  -1 s..+5 s) starts one with `#EXT-X-DISCONTINUITY`; lost TS sync (a cut
-  packet) is found again. GrowingRecordings (a BackgroundService) follows
+  -1 s..+5 s) cuts one where it is, keyframe or not, and the next carries
+  `#EXT-X-DISCONTINUITY` (no segment holds two clocks); the PAT/PMT are
+  read again when they change (a re-dial with other ids); lost TS sync (a
+  cut packet) is found again; TARGETDURATION starts at 10 and only grows. GrowingRecordings (a BackgroundService) follows
   every recording Jellyfin is writing every 4 s (.ts in the recording
-  folders written in the last 3 min that GetActiveRecordingInfo knows), so
-  the list is ready when someone presses play; a list unused for 10 min
-  whose recording ended is closed. The file stays open while listed: the
-  retimed copy that replaces it later never shifts ranges already handed
-  out. GrowingRecordingWebFilter (PlaybackInfo, LiveStreams/Open; Jellyfin
+  folders written in the last 3 min that GetActiveRecordingInfo knows; the
+  folders are listed for new ones every 30 s), so
+  the list is ready when someone presses play; a list unused for 60 min
+  whose recording ended is closed, and a list is only ever opened while
+  Jellyfin records the file (after that the routes answer 404). The file
+  stays open while listed: the retimed copy that replaces it later never
+  shifts ranges already handed out. GrowingRecordingWebFilter (PlaybackInfo, LiveStreams/Open; Jellyfin
   Web only) puts the list in the infinite source's TranscodingUrl when the
   file is H.264 + AAC LC only (what hls.js and every browser play as is);
   anything else keeps Jellyfin's remux. tentacle-recordings.js needs no

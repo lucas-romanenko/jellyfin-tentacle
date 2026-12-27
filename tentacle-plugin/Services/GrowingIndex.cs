@@ -47,6 +47,8 @@ public sealed class GrowingIndex : IDisposable
     private int _videoPid = -1;
     private bool _hevc;
     private string? _video;
+    private int _pmtVersion = -1;
+    private int _target = 10;                     // #EXT-X-TARGETDURATION: only ever grows (an EVENT list keeps it)
 
     // the open segment
     private bool _open;
@@ -55,9 +57,7 @@ public sealed class GrowingIndex : IDisposable
     private bool _curDisc;
     private double _high;                         // highest pts on the current clock
     private double? _last;                        // last frame's pts
-    private bool _stepped;                        // the clock stepped since the open segment began
-    private double _highBeforeStep;
-    private double _firstAfterStep;
+    private long _lastAt = -1;                    // where the last frame started
 
     // a frame start whose keyframe-ness the next video packet decides
     private bool _pending;
@@ -163,11 +163,11 @@ public sealed class GrowingIndex : IDisposable
             var segs = new List<Segment>(_segments);
             if (ended && _open && _pos > _curStart)
             {
-                var d = _stepped ? _highBeforeStep - _curPts + OneFrame + (_high - _firstAfterStep) : _high - _curPts + OneFrame;
-                segs.Add(new Segment(_curStart, _pos - _curStart, Math.Max(d, OneFrame), _curDisc));
+                segs.Add(new Segment(_curStart, _pos - _curStart, Math.Max(_high - _curPts + OneFrame, OneFrame), _curDisc));
             }
 
-            var target = (int)Math.Ceiling(Math.Max(SegmentSeconds, segs.Count == 0 ? 0 : segs.Max(s => s.Duration)));
+            _target = Math.Max(_target, (int)Math.Ceiling(segs.Count == 0 ? 0 : segs.Max(s => s.Duration)));
+            var target = _target;
             var sb = new StringBuilder(64 + (segs.Count * (40 + uri.Length)));
             sb.Append("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:").Append(target)
               .Append("\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n");
@@ -314,10 +314,7 @@ public sealed class GrowingIndex : IDisposable
             if (pusi)
             {
                 _lastPat = at;
-                if (_pmtPid < 0)
-                {
-                    Pat(o + ps, o + P);
-                }
+                Pat(o + ps, o + P);    // every time: a re-dial may come back with other ids
             }
 
             return;
@@ -325,7 +322,7 @@ public sealed class GrowingIndex : IDisposable
 
         if (pid == _pmtPid)
         {
-            if (pusi && _video is null)
+            if (pusi)
             {
                 Pmt(o + ps, o + P);
             }
@@ -380,7 +377,13 @@ public sealed class GrowingIndex : IDisposable
             var program = (_buf[e] << 8) | _buf[e + 1];
             if (program != 0)
             {
-                _pmtPid = ((_buf[e + 2] & 0x1F) << 8) | _buf[e + 3];
+                var pmt = ((_buf[e + 2] & 0x1F) << 8) | _buf[e + 3];
+                if (pmt != _pmtPid)
+                {
+                    _pmtPid = pmt;
+                    _pmtVersion = -1;
+                }
+
                 return;
             }
         }
@@ -394,8 +397,24 @@ public sealed class GrowingIndex : IDisposable
             return;
         }
 
+        var version = (_buf[t + 5] >> 1) & 0x1F;
+        if (version == _pmtVersion)
+        {
+            return;
+        }
+
         var len = ((_buf[t + 1] & 0x0F) << 8) | _buf[t + 2];
-        var stop = Math.Min(end, t + 3 + len - 4);
+        if (t + 3 + len > end)
+        {
+            return; // a PMT over more than one packet: not read (never seen in a recording)
+        }
+
+        _pmtVersion = version;
+        _audioPids.Clear();
+        _audio.Clear();
+        _videoPid = -1;
+        _hevc = false;
+        var stop = t + 3 + len - 4;
         var e = t + 12 + (((_buf[t + 10] & 0x0F) << 8) | _buf[t + 11]);
         string? video = null;
         while (e + 5 <= stop)
@@ -563,7 +582,9 @@ public sealed class GrowingIndex : IDisposable
     private void Frame(long at, double pts, bool key)
     {
         var step = _last.HasValue && !(pts - _last.Value > -1.0 && pts - _last.Value < 5.0);
+        var prevAt = _lastAt;
         _last = pts;
+        _lastAt = at;
         if (!_open)
         {
             if (key)
@@ -578,33 +599,30 @@ public sealed class GrowingIndex : IDisposable
             return;
         }
 
-        if (step)
+        // A clock step cuts the segment where it is, keyframe or not: no segment holds two clocks
+        // (a re-dial that comes back mid-GOP starts with pictures the player drops until a keyframe).
+        if (step || (key && pts - _curPts >= SegmentSeconds))
         {
-            if (!_stepped)
+            // at the PAT just before this frame, if there is one since the last frame; else at the frame
+            var start = _lastPat > _curStart && _lastPat > prevAt && _lastPat <= at ? _lastPat : at;
+            var d = step ? _high - _curPts + OneFrame : pts - _curPts;
+            if (start > _curStart)
             {
-                _stepped = true;
-                _highBeforeStep = _high;
+                _segments.Add(new Segment(_curStart, start - _curStart, Math.Max(d, OneFrame), _curDisc));
+                _curStart = start;
+                _curDisc = step;
+            }
+            else
+            {
+                _curDisc |= step;
             }
 
-            _firstAfterStep = pts;
+            _curPts = pts;
             _high = pts;
-        }
-        else
-        {
-            _high = Math.Max(_high, pts);
+            return;
         }
 
-        if (key && (_stepped || pts - _curPts >= SegmentSeconds))
-        {
-            var start = _lastPat > _curStart && _lastPat <= at ? _lastPat : at;
-            var d = _stepped ? _highBeforeStep - _curPts + OneFrame + (pts - _firstAfterStep) : pts - _curPts;
-            _segments.Add(new Segment(_curStart, start - _curStart, Math.Max(d, OneFrame), _curDisc));
-            _curStart = start;
-            _curPts = pts;
-            _curDisc = _stepped;
-            _stepped = false;
-            _high = pts;
-        }
+        _high = Math.Max(_high, pts);
     }
 
     private readonly record struct Segment(long Offset, long Length, double Duration, bool Discontinuity);

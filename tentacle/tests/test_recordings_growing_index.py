@@ -135,9 +135,44 @@ class GrowingRecording(unittest.TestCase):
                 no_rai[o + 5] &= ~0x40 & 0xFF
         cls.no_rai = d / "no_rai.ts"
         cls.no_rai.write_bytes(bytes(no_rai))
+        # a re-dial that comes back mid-GOP (1 s into a 2 s GOP), and one with other PIDs
+        mid = cls._packet_after(b, 1.0)
+        cls.midgop = d / "midgop.ts"
+        cls.midgop.write_bytes(a + b[mid:])
+        _ffmpeg(*src[:8], "-t", "30", *src[8:], "-output_ts_offset", "5000", "-mpegts_pmt_start_pid", "0x1200",
+                "-mpegts_start_pid", "0x300", str(d / "c.ts"))
+        cls.otherpids = d / "otherpids.ts"
+        cls.otherpids.write_bytes(a + (d / "c.ts").read_bytes())
         cls.hevc = d / "hevc.ts"
         _ffmpeg(*src[:8], "-t", "20", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
                 "keyint=50:min-keyint=50:scenecut=0:log-level=error", "-c:a", "aac", "-f", "mpegts", str(cls.hevc))
+
+    @staticmethod
+    def _packet_after(data, seconds):
+        """The offset of the first video PES start whose PTS is `seconds` past the first one."""
+        first = None
+        for o in range(0, len(data) - 187, 188):
+            if data[o] != 0x47 or not data[o + 1] & 0x40:
+                continue
+            afc = (data[o + 3] >> 4) & 3
+            ps = 4 + (1 + data[o + 4] if afc & 2 else 0)
+            q = data[o + ps:o + ps + 14]
+            if len(q) < 14 or q[:3] != b"\0\0\1" or q[3] != 0xE0 or not q[7] & 0x80:
+                continue
+            pts = (((q[9] >> 1) & 7) << 30 | q[10] << 22 | (q[11] >> 1) << 15 | q[12] << 7 | q[13] >> 1) / 90000
+            first = pts if first is None else first
+            if pts - first >= seconds:
+                return o
+        raise AssertionError("no such frame")
+
+    def video_pts(self, data, o, n):
+        """The first and last video PTS in data[o:o+n], by ffprobe."""
+        piece = self.dir / "piece.ts"
+        piece.write_bytes(data[o:o + n])
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time",
+                              "-of", "csv=p=0", str(piece)], capture_output=True, text=True, timeout=60).stdout.split()
+        times = [float(t.strip(",")) for t in out if t.strip(",") not in ("", "N/A")]
+        return min(times), max(times)
 
     def run_h(self, *args):
         out = subprocess.run(["dotnet", str(self.dir / "out" / "h.dll"), *map(str, args)],
@@ -180,6 +215,23 @@ class GrowingRecording(unittest.TestCase):
         segs = _segments(pl)
         self.assertGreaterEqual(len(segs), 3)
         self.assertAlmostEqual(20.0, sum(s[2] for s in segs), delta=1.0)
+
+    def test_a_re_dial_mid_gop_is_cut_where_the_clock_steps(self):
+        # no segment holds two clocks, and the tag is on the segment the new clock starts in
+        data = self.midgop.read_bytes()
+        segs = _segments(self.run_h("once", self.midgop))
+        steps = [i for i, s in enumerate(segs) if s[3]]
+        self.assertEqual(1, len(steps), segs)
+        for i, (o, n, _, _) in enumerate(segs):
+            lo, hi = self.video_pts(data, o, n)
+            self.assertLess(hi - lo, 10, f"segment {i} spans {lo}..{hi}")
+        self.assertGreater(self.video_pts(data, *segs[steps[0]][:2])[0], 4000)
+        self.assertAlmostEqual(60.0, sum(s[2] for s in segs[:steps[0]]), delta=1.0)
+
+    def test_a_re_dial_with_other_ids_keeps_the_list_growing(self):
+        segs = _segments(self.run_h("once", self.otherpids))
+        self.assertEqual(1, sum(1 for s in segs if s[3]))
+        self.assertAlmostEqual(90.0, sum(s[2] for s in segs), delta=1.5)
 
     def test_a_clock_step_is_a_discontinuity_and_the_lengths_stay_right(self):
         segs = _segments(self.run_h("once", self.joined))
@@ -268,11 +320,16 @@ class Wiring(unittest.TestCase):
 
     def test_only_while_jellyfin_records_it(self):
         self.assertIn("|| !_lists.IsActive(item.Path))", PLUGIN_SRC["Services/GrowingRecordingWebFilter.cs"])
-        self.assertIn("idx.Playlist(uri, !active)", PLUGIN_SRC["Api/GrowingRecordingController.cs"])
+        src = PLUGIN_SRC["Api/GrowingRecordingController.cs"]
+        self.assertIn("idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx))", src)
+        # a list is never opened again for a recording that ended: the file at the path may be the retimed copy
+        self.assertIn("var idx = _lists.Get(item.Path, active);", src)
+        self.assertIn("if (!active)\n            {\n                return null;", PLUGIN_SRC["Services/GrowingRecordings.cs"])
 
     def test_only_for_someone_who_may_see_the_recording(self):
         src = PLUGIN_SRC["Api/GrowingRecordingController.cs"]
-        self.assertIn("[Authorize]", src)
+        self.assertEqual(2, src.count("[Authorize]"))
+        self.assertIn("CallerIdentity.ResolveAsync(_authContext, HttpContext, default)", src)
         self.assertIn("!RecordingFiles.IsRecording(video, _recordingsManager)", src)
         self.assertIn("if (user is null || !video.IsVisible(user))", src)
 
