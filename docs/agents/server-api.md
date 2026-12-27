@@ -352,6 +352,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/settings/jellyfin-music/libraries` | admin | settings.py:jellyfin_music_libraries |
 | GET | `/api/settings/paths` | admin | settings.py:check_paths |
 | GET | `/api/settings/plugin-keys` | user | settings.py:get_plugin_keys |
+| POST | `/api/segments/opened/{item_id}` | user | subtitles.py:segments_opened (the plugin: someone opened a series/season/episode page; its next episode is read ahead for Skip intro, `{queued}`) |
 | GET | `/api/segments/{item_id}` | none (allowlisted: times only) | subtitles.py:segments_for (the plugin's media segment provider: `{segments: [{type: Intro|Outro|Commercial, start_ms, end_ms, source}]}`; Commercial = a recording's ad breaks, services/ad_breaks.py) |
 | POST | `/api/subtitles/playing/{item_id}` | user | subtitles.py:playing (the plugin: someone started it; it and its season's next 6 episodes are queued) |
 | GET | `/api/subtitles/queue` | admin | subtitles.py:queue_list |

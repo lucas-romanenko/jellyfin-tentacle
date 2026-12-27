@@ -396,6 +396,12 @@ def get_item_detail(
             from models.database import others_who_asked
             result["can_delete"] = bool(has_request) and not others_who_asked(db, user, tmdb_id, media_type)
 
+    # Tentacle's own show page: its next episode is read ahead for Skip intro
+    # (services/segments.py read_ahead; Jellyfin's pages tell it through the plugin)
+    if media_type == "series" and item.jellyfin_item_id and user is not None and user.jellyfin_user_id:
+        from services import segments
+        segments.read_ahead_soon(user.jellyfin_user_id, item.jellyfin_item_id)
+
     # ▶ Play / Open in Jellyfin (services/watch_links.py)
     from services import watch_links
     links = watch_links.linker(db, request, user).links(media_type, tmdb_id, item.jellyfin_item_id)

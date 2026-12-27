@@ -67,6 +67,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         // when it read the whole file
         // Skip intro / Skip credits: Tentacle's times as Jellyfin media segments
         serviceCollection.AddSingleton<MediaBrowser.Controller.MediaSegments.IMediaSegmentProvider, SegmentProvider>();
+        // ... read ahead when someone opens a show's page, so the first episode has them
+        serviceCollection.AddSingleton<SegmentReadAheadFilter>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<SegmentReadAheadFilter>());
         // ... and again when Jellyfin prunes them because the file changed (#1014)
         serviceCollection.AddSingleton<IHostedService, SegmentRepublisher>();
         serviceCollection.AddSingleton<SubtitleCallerFilter>();
