@@ -10,6 +10,7 @@ Run from the tentacle/ directory:  python -m unittest tests.test_channel_logos
 import logging
 import os
 import struct
+import io
 import unittest
 import zlib
 from datetime import datetime, timedelta
@@ -303,6 +304,56 @@ class OneMargin(LogoCase):
         self.assertEqual((50, 50), img.size)
         self.assertEqual(white, img.getpixel((0, 0)))
         self.assertEqual((200, 30, 30, 255), img.getpixel((25, 25)))
+
+    def _logo(self, *parts, size=(200, 100)):
+        """A see-through PNG with filled boxes: (box, colour) each."""
+        from PIL import Image, ImageDraw
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+        for box, colour in parts:
+            ImageDraw.Draw(img).rectangle(box, fill=colour)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+
+    def _framed(self, data):
+        from PIL import Image
+        return Image.open(io.BytesIO(CL.frame(data, "png")[0])).convert("RGBA")
+
+    def test_dark_letters_on_nothing_get_a_white_square(self):
+        # Black, dark blue, and a red logo with a third of its letters in black
+        for parts in ([((20, 20, 179, 79), (20, 20, 20, 255))],
+                      [((20, 20, 179, 79), (0, 0, 110, 255))],
+                      [((20, 20, 179, 39), (20, 20, 20, 255)), ((20, 40, 179, 79), (255, 0, 0, 255))]):
+            with self.subTest(parts=parts):
+                out = self._framed(self._logo(*parts))
+                self.assertEqual((255, 255, 255, 255), out.getpixel((0, 0)))
+                self.assertEqual(out.width, out.height)
+
+    def test_a_logo_a_dark_page_shows_stays_see_through(self):
+        # White, red, and white letters with a dark box under them (a white square would hide the letters)
+        for parts in ([((20, 20, 179, 79), (255, 255, 255, 255))],
+                      [((20, 20, 179, 79), (230, 20, 20, 255))],
+                      [((20, 20, 179, 59), (255, 255, 255, 255)), ((20, 60, 179, 79), (20, 20, 20, 255))]):
+            with self.subTest(parts=parts):
+                self.assertEqual(0, self._framed(self._logo(*parts)).getpixel((0, 0))[3])
+
+    def test_a_tight_logo_whose_ink_touches_a_corner_gets_its_margin_too(self):
+        out = self._framed(self._logo(((0, 0, 39, 99), (255, 200, 0, 255)), ((60, 30, 199, 69), (255, 255, 255, 255))))
+        self.assertEqual((250, 250), out.size)              # 200 wide + 10 % of the square on each side
+        self.assertEqual(0, out.getpixel((0, 0))[3])
+        self.assertEqual((255, 200, 0, 255), out.getpixel((30, 80)))
+
+    def test_soft_edges_stay_as_soft_as_they_were(self):
+        data = self._logo(((20, 20, 179, 79), (230, 20, 20, 255)), ((20, 80, 179, 89), (230, 20, 20, 100)))
+        once = CL.frame(data, "png")[0]
+        for framed in (once, CL.frame(once, "png")[0]):
+            self.assertIn((230, 20, 20, 100), {c for _, c in self._framed(framed).getcolors(maxcolors=9999)})
+
+    def test_framing_a_framed_copy_again_changes_no_colour(self):
+        dark = CL.frame(self._logo(((20, 20, 179, 79), (20, 20, 20, 255))), "png")[0]
+        again = self._framed(dark)
+        self.assertEqual((255, 255, 255, 255), again.getpixel((0, 0)))
+        self.assertEqual((20, 20, 20, 255), again.getpixel((again.width // 2, again.height // 2)))
 
     def test_a_photo_or_an_svg_is_kept_as_it_came(self):
         from io import BytesIO

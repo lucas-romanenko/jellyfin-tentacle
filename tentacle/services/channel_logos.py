@@ -28,7 +28,9 @@ library logo of BIG_SIDE or more that works. Nothing better: it stays.
 One margin for all (#1043): the copy Tentacle keeps is framed (frame()): the
 empty border trimmed, the logo centred on a square with MARGIN room on each
 side, on a transparent background, or the logo's own background colour when
-it has a solid one. A logo with neither (a photo) is kept as it came. When
+it has a solid one. A logo with neither (a photo) is kept as it came. A
+see-through logo that a dark page hides (black letters on nothing) gets a white
+square instead: the guides are dark. When
 Tentacle has an address (tentacle_address), the guide gets that copy, not the
 provider's address.
 
@@ -84,7 +86,9 @@ TIMEOUT = 10
 SMALL_SIDE = 200               # a logo whose longest side is under this ...
 BIG_SIDE = 300                 # ... gives way to a library logo this big (#1043)
 MARGIN = 0.10                  # room on each side of a framed copy
-COPY_VERSION = "f1"            # in a copy's name: copies made before framing get framed
+COPY_VERSION = "f2"            # in a copy's name: copies framed by older rules get framed again
+DARK_PAGE = (18, 18, 18)       # about what the guides (web, TV app) draw logos on
+DARK_SHARE = 0.2               # a see-through logo with this much dark ink gets a white square
 
 GROUP_MIN_NAMES = 3            # a group picture: this many different names ...
 GROUP_BRAND_SHARE = 0.6        # ... and no word in this share of them
@@ -326,6 +330,11 @@ def _too_small(data: bytes, fmt: str) -> bool:
         return True   # says it is a picture, but nothing can draw it
 
 
+def _see_through(img) -> bool:
+    w, h = img.size
+    return any(img.getpixel(p)[3] < 16 for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)))
+
+
 def _corner_colour(img):
     """The colour all four corners share (within a few levels), or None."""
     w, h = img.size
@@ -336,12 +345,34 @@ def _corner_colour(img):
     return None
 
 
+def _luminance(rgb) -> float:
+    """WCAG relative luminance, 0 (black) to 1 (white)."""
+    r, g, b = (c / 255 / 12.92 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _needs_white(logo) -> bool:
+    """A see-through logo (RGBA) that a dark page hides: DARK_SHARE or more of
+    its ink has less than 2:1 contrast there, and more ink is lost on dark
+    than on white."""
+    small = logo.copy()
+    small.thumbnail((128, 128))
+    ink = [_luminance(p[:3]) for p in small.getdata() if p[3] >= 128]
+    if not ink:
+        return False
+    page = _luminance(DARK_PAGE) + 0.05
+    lost_on_dark = sum((lum + 0.05) / page < 2 for lum in ink) / len(ink)
+    lost_on_white = sum(1.05 / (lum + 0.05) < 2 for lum in ink) / len(ink)
+    return lost_on_dark >= DARK_SHARE and lost_on_dark > lost_on_white
+
+
 def frame(data: bytes, fmt: str) -> tuple:
     """(data, fmt) of a logo framed for the guide: empty border trimmed, centred
     on a square with MARGIN room on each side. Transparent around the logo
-    when its corners are; its own colour when the corners share one solid
-    colour; a picture with neither, an SVG, or anything Pillow can't read is
-    returned as it came."""
+    when any corner is (a tight logo's ink may touch the others), white when a
+    dark page would hide such a logo (_needs_white); its own colour when the corners
+    share one solid colour; a picture with neither, an SVG, or anything Pillow
+    can't read is returned as it came."""
     if fmt == "svg":
         return data, fmt
     try:
@@ -350,9 +381,11 @@ def frame(data: bytes, fmt: str) -> tuple:
         with Image.open(BytesIO(data)) as src:
             img = src.convert("RGBA")
         bg = _corner_colour(img)
+        if _see_through(img):
+            bg = (0, 0, 0, 0)
         if bg is None:
             return data, fmt
-        if bg[3] < 16:                       # transparent corners: trim on alpha
+        if bg[3] < 16:                       # see-through around the logo: trim on alpha
             box = img.getchannel("A").point(lambda a: 255 if a >= 16 else 0).getbbox()
             fill = (0, 0, 0, 0)
         else:                                # a solid background: trim that colour
@@ -363,9 +396,12 @@ def frame(data: bytes, fmt: str) -> tuple:
         if not box:
             return data, fmt                 # nothing but background
         logo = img.crop(box)
+        if fill[3] == 0 and _needs_white(logo):
+            fill = (255, 255, 255, 255)
         side = max(1, round(max(logo.size) / (1 - 2 * MARGIN)))
         out = Image.new("RGBA", (side, side), fill)
-        out.paste(logo, ((side - logo.width) // 2, (side - logo.height) // 2), logo)
+        # Not paste() with the logo as its mask: that squares the alpha of soft edges
+        out.alpha_composite(logo, ((side - logo.width) // 2, (side - logo.height) // 2))
         buf = BytesIO()
         out.save(buf, "PNG", optimize=True)
         return buf.getvalue(), "png"

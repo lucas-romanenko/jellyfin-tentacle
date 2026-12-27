@@ -1542,8 +1542,9 @@ User docs: `docs/features/live-tv.md`.
   copy) gives way to a working library logo of `BIG_SIDE` (300 px) or
   more; every copy is framed (`frame()`: empty border trimmed, centred on
   a square with 10 % room per side, transparent or the logo's own solid
-  background; photos and SVGs kept as they came; copies named before
-  framing are framed in place by `reframe()`, no fetch), and with a
+  background; white for a see-through logo a dark page would hide,
+  `_needs_white()`; photos and SVGs kept as they came; copies named by an
+  older `COPY_VERSION` are framed in place by `reframe()`, no fetch), and with a
   Tentacle address the guide gets the copy's URL. The dashboard loads
   copies from its own origin (`logoSrc()` in app.js), since Tentacle's
   address is the one Jellyfin reaches.
