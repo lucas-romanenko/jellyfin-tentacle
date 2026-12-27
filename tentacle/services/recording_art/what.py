@@ -408,19 +408,40 @@ def _sporty(category: str, genres: Optional[list]) -> bool:
     return any(w.strip() in _SPORT_GENRES or M.any_of(w, ("sport", "sports")) for w in words)
 
 
+# a competition's short name ("LKL", "BNXT", "ABA", "KHL"), as guides write it before a game
+_LETTERS = re.compile(r"(?<!\w)[A-Z]{3,6}(?!\w)")
+
+
+def _competition_game(head: str) -> bool:
+    """ "LKL: Rytas - Lietkabelis", "Hungarian Cup. A - B", "Basketball: A vs B":
+    two sides after a competition's or a sport's name. For a guide that gives
+    no category at all; "Mission: Impossible - Fallout" isn't one."""
+    m = _PREFIXED.match(head)
+    if not m or not _TWO_SIDES.search(m.group(2)):
+        return False
+    named = M.fold(m.group(1))
+    return bool(_LETTERS.search(m.group(1))
+                or M.any_of(named, list(_COMPETITION) + list(M._OTHER_LEAGUES) + list(M._SPORT_WORDS)))
+
+
 def could_show_score(subject: Subject, title: str, sub_title: str = "", category: str = "",
                      genres: Optional[list] = None) -> bool:
     """A recording that is a game no card is drawn for (a league or teams
     Tentacle doesn't know): the guide calls it sport and its title names
     two sides ("A - B", "A vs B", "A at B", "A @ B") or a league or
     tournament. A frame of it could show the score (#1148): it gets the
-    title card instead. Games and league events get their cards; talk
-    shows, news and the like about a sport keep their frames."""
-    if subject.kind != "show" or subject.film or not _sporty(category, genres):
+    title card instead. Many guides give no category at all: then the title
+    has to say it by itself (`_competition_game`). Games and league events
+    get their cards; talk shows, news and the like about a sport keep their
+    frames."""
+    unlabelled = not (category or "").strip() and not [g for g in genres or [] if g]
+    if subject.kind != "show" or subject.film or not (unlabelled or _sporty(category, genres)):
         return False
     heads = [h for h in (clean_title(title)[0], M.strip_prefix(sub_title or "")) if h]
     if any(M.any_of(M.fold(h), _NOT_A_GAME) for h in heads):
         return False
+    if unlabelled:
+        return any(_competition_game(h) for h in heads)
     if any(_TWO_SIDES.search(h) for h in heads):
         return True
     names = list(_COMPETITION) + list(M._OTHER_LEAGUES) + [lg["name"] for lg in LG.leagues()]
