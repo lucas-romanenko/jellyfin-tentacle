@@ -43,6 +43,23 @@ class TestReading(unittest.TestCase):
         self.assertFalse(se.sequel_conflict("Film 2", "Other Film"), "only parts of the same series")
         self.assertFalse(se.sequel_conflict("9", "9"))
 
+    def test_a_sequel_known_by_its_subtitle_is_no_conflict(self):
+        """Review: these are correct matches."""
+        for label, film in (("Avatar 2", "Avatar: The Way of Water"), ("Dune 2", "Dune: Part Two"),
+                            ("Top Gun 2", "Top Gun: Maverick"), ("Avengers 4", "Avengers: Endgame"),
+                            ("Joker 2", "Joker: Folie à Deux"),
+                            ("Sicario 2: Day of the Soldado", "Sicario: Day of the Soldado")):
+            self.assertFalse(se.sequel_conflict(label, film), (label, film))
+
+    def test_the_stated_year_is_never_part_of_the_title(self):
+        self.assertEqual(2019, se.stated_year("Film (2019)", "Film"))
+        self.assertEqual(2019, se.stated_year("EN - Film - 2019", "Film"))
+        self.assertIsNone(se.stated_year("Wonder Woman 1984", "Wonder Woman 1984"))
+        self.assertIsNone(se.stated_year("Death Race 2000", "Death Race 2000"))
+        self.assertIsNone(se.stated_year("Escape from New York 1997", "Escape from New York"))
+        self.assertIsNone(se.stated_year("Wonder Woman (1984)", "Wonder Woman 1984"),
+                          "the title's own digits, even in brackets")
+
     def test_same_title(self):
         self.assertTrue(se.same_title("The Decline", "Decline"))
         self.assertTrue(se.same_title("Fast & Furious", "Fast and Furious"))
@@ -162,6 +179,21 @@ class TestKeptFromTheSync(_Base):
         self.assertIsNone(self.ev(self.target).provider_seconds)
 
 
+class TestListingAndSweepTogether(_Base):
+    def test_a_listing_without_an_id_keeps_the_one_get_vod_info_gave(self):
+        self.night()
+        self.set_ev(self.target, provider_tmdb_id=555, provider_seconds=7147)
+        self.night()
+        e = self.ev(self.target)
+        self.assertEqual((555, 7147), (e.provider_tmdb_id, e.provider_seconds))
+
+    def test_the_first_listing_keeps_a_length_the_sweep_saved_before_it(self):
+        se.record_vod_info(self.db, self.provider.id, str(self.target), {"duration_secs": 7147})
+        self.night()
+        e = self.ev(self.target)
+        self.assertEqual(("Movie 9 (2010)", 7147), (e.label, e.provider_seconds))
+
+
 class TestKeptFromTheHealthSweep(_Base):
     def test_the_catalogue_answer_it_already_gets_keeps_its_length(self):
         from services import stream_health
@@ -236,11 +268,11 @@ class TestWhatIsSuspect(_Base):
         self.assertEqual(0, self.check()["flagged"])
 
     def test_a_length_copied_from_the_providers_film_is_not_a_measurement(self):
-        self.tmdb.films[self.other]["title"] = "Another"   # the id alone is no evidence here
+        self.tmdb.films[self.other].update(title="Another", runtime=100)   # the id alone is no evidence here
         self.set_ev(self.target, provider_tmdb_id=self.other, provider_seconds=119 * 60)
         self.check()
         self.assertIsNotNone(self.flag(self.target), "whole minutes, but no TMDB runtime it copies")
-        self.tmdb.films[self.other]["title"] = "Movie 9"
+        self.tmdb.films[self.other].update(title="Movie 9", runtime=119)
         self.check()
         f = self.flag(self.target)
         self.assertNotIn("Plays", f.detail, "119 whole minutes = the provider's film's runtime: metadata")
@@ -259,6 +291,18 @@ class TestWhatIsSuspect(_Base):
         self.set_ev(self.target, label="Movie 9 (2009)")
         self.check()
         self.assertIsNone(self.flag(self.target), "one year apart is release-date noise; the flag goes")
+
+    def test_a_year_in_the_title_is_not_a_release_year(self):
+        self.set_movie(self.target, title="Death Race 2000", year="1975")
+        self.set_ev(self.target, label="Death Race 2000")
+        self.assertEqual(0, self.check()["flagged"])
+
+    def test_a_length_copied_from_an_unrelated_provider_film_is_not_shown_as_played(self):
+        """Review: the panel's id names another film (no title match) and its
+        whole-minute length is that film's runtime: metadata, not a length."""
+        self.tmdb.films[777002]["runtime"] = 110
+        self.set_ev(self.target, provider_tmdb_id=777002, provider_seconds=110 * 60)
+        self.assertEqual(0, self.check()["flagged"])
 
     def test_a_provider_labelling_with_other_years_everywhere_is_not_believed(self):
         for i in range(40):
@@ -346,6 +390,22 @@ class TestWhoOwnsTheFlags(_Base):
         self.check()
         self.assertTrue(self.flag(self.target).dismissed)
         self.assertEqual(1, self.db.query(MatchSuspect).count())
+
+    def test_a_film_not_compared_tonight_keeps_its_flag(self):
+        """Review: an unreadable .strm (a mount hiccup) is no all-clear; the
+        flag stays, so the admins are not told about it again tomorrow."""
+        self.check()
+        with mock.patch("services.wrong_match.stream_key_from_strm", return_value=None):
+            self.assertEqual(0, self.check()["cleared"])
+        self.assertIsNotNone(self.flag(self.target))
+        self.assertEqual(0, self.check()["flagged"], "not new again")
+
+    def test_one_check_at_a_time(self):
+        se._run_lock.acquire()
+        try:
+            self.assertEqual({"busy": True, "flagged": 0}, se.check_stream_evidence(self.db, tmdb=self.tmdb, wait=False))
+        finally:
+            se._run_lock.release()
 
     def test_a_flag_whose_contradiction_is_gone_is_cleared(self):
         self.check()

@@ -20,6 +20,7 @@ confirms it, and leaves "evidence" flags alone otherwise.
 """
 import logging
 import re
+import threading
 from datetime import datetime
 from typing import Optional
 
@@ -31,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 REASON = "evidence"
 TMDB_NIGHTLY_CAP = 3000     # details lookups a night (cached for 30 days by TMDBService)
+TMDB_MANUAL_CAP = 100       # "Check now" answers within a request; the night does the rest
 YEAR_APART = 2              # label year this far from the film's: contradicted
 PROVIDER_YEAR_SLACK = 1     # the provider's film must be within this of the label's year
 # A provider whose labels' years disagree with this many of its films is
@@ -91,10 +93,12 @@ def record_listing(db: Session, provider_id: int, entries: list, complete: bool)
                 s.add(StreamEvidence(provider_id=provider_id, media_type="movie", stream_key=key,
                                      label=label, provider_tmdb_id=hint, updated_at=now))
                 added += 1
-            elif r.label != label or r.provider_tmdb_id != hint:
-                if r.label != label:
+            elif r.label != label or (hint and r.provider_tmdb_id != hint):
+                if r.label and r.label != label:
                     r.provider_seconds = None   # another stream now: its old length says nothing
-                r.label, r.provider_tmdb_id, r.updated_at = label, hint, now
+                r.label, r.updated_at = label, now
+                if hint:   # a listing without one keeps the id get_vod_info gave
+                    r.provider_tmdb_id = hint
                 changed += 1
         pruned = 0
         if complete:
@@ -163,19 +167,41 @@ _SEQUEL = re.compile(r"^(.*?\S)\s+(\d{1,2}|ii|iii|iv|v|vi)$", re.IGNORECASE)
 
 
 def _sequel(title: str) -> tuple:
-    """("film", 2) for "Film 2: Subtitle" / "Film II"; ("film", 1) for "Film"."""
-    head = re.split(r"\s*[:–—]\s*|\s+-\s+", (title or "").strip())[0].strip()
+    """(base, number or None, has a subtitle): ("film", 2, True) for
+    "Film 2: Subtitle", ("film", 2, False) for "Film II", ("film", None,
+    False) for "Film"."""
+    parts = re.split(r"\s*[:–—]\s*|\s+-\s+", (title or "").strip(), maxsplit=1)
+    head, subtitle = parts[0].strip(), len(parts) > 1 and bool(parts[1].strip())
     m = _SEQUEL.match(head)
     if m and _norm(m.group(1)):
         n = m.group(2).lower()
-        return _norm(m.group(1)), _ROMAN.get(n) or int(n)
-    return _norm(head), 1
+        return _norm(m.group(1)), _ROMAN.get(n) or int(n), subtitle
+    return _norm(head), None, subtitle
 
 
 def sequel_conflict(label_title: str, film_title: str) -> bool:
-    """The label and the film are different parts of the same series."""
-    (lb, ln), (fb, fn) = _sequel(label_title), _sequel(film_title)
-    return bool(lb) and lb == fb and ln != fn
+    """The label and the film are different parts of the same series. Both
+    numbered and different ("Film 2" / "Film 3"), or one numbered and the
+    other the bare title ("Film 2" / "Film"). A sequel known by its subtitle
+    ("Avatar 2" / "Avatar: The Way of Water") is no conflict."""
+    (lb, ln, ls), (fb, fn, fs) = _sequel(label_title), _sequel(film_title)
+    if not lb or lb != fb or ln == fn:
+        return False
+    if ln and fn:
+        return True
+    unnumbered_has_subtitle = fs if fn is None else ls
+    return not unnumbered_has_subtitle
+
+
+def stated_year(label: str, film_title: str) -> Optional[int]:
+    """The release year the label states: in brackets ("Film (2019)") or
+    after a separator ("Film - 2019"), never digits that are part of the
+    title ("Wonder Woman 1984", "Death Race 2000")."""
+    m = re.search(r"[(\[]\s*((?:19|20)\d{2})\s*[)\]]|(?:\s[-–|]\s*)((?:19|20)\d{2})\s*$", label or "")
+    if not m:
+        return None
+    y = m.group(1) or m.group(2)
+    return None if y in (film_title or "") else int(y)
 
 
 def _year(v) -> Optional[int]:
@@ -215,8 +241,21 @@ def _strm_keys(movies: list) -> dict:
     return out
 
 
-def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -> dict:
-    """Flag streamed films the provider's own data contradicts. Returns counts."""
+_run_lock = threading.Lock()   # one check at a time: the nightly and "Check now" never add the same flag
+
+
+def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP, wait: bool = True) -> dict:
+    """Flag streamed films the provider's own data contradicts. Returns counts;
+    {"busy": True} when another run holds the check and wait is False."""
+    if not _run_lock.acquire(blocking=wait):
+        return {"busy": True, "flagged": 0}
+    try:
+        return _check(db, tmdb, cap)
+    finally:
+        _run_lock.release()
+
+
+def _check(db: Session, tmdb, cap: int) -> dict:
     from services.wrong_match import _tmdb, _tmdb_call, is_mismatch, WrongMatchError
     from services.cleaner import clean_title
 
@@ -241,6 +280,7 @@ def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -
 
     found = {}          # tmdb_id -> (reasons, suggested, expected, actual)
     undecided = set()   # provider id not checked tonight (TMDB down, cap): keep its flag
+    compared = set()    # films with evidence read tonight; the others' flags stay (a mount hiccup)
     year_only = {}      # provider_id -> [tmdb_id]
     labelled = {}       # provider_id -> films with a label year
 
@@ -250,8 +290,10 @@ def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -
         if ev is None:
             continue
         stats["compared"] += 1
+        compared.add(tmdb_id)
         label_title, label_year = clean_title(ev.label) if ev.label else (None, None)
         label_year = _year(label_year)
+        stated = stated_year(ev.label, m.title) if label_year else None
         reasons, kinds, suggested, copied = [], [], None, None
 
         if ev.provider_tmdb_id:
@@ -267,10 +309,11 @@ def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -
                     tmdb_ok = False     # 429/5xx: stop for tonight, never read as "no such film"
                     undecided.add(tmdb_id)
                 elif details:
+                    copied = details.get("runtime")   # a whole-minute length equal to it is its metadata
                     py = _year(details.get("year"))
                     if (same_title(label_title, details.get("title") or "") and py
                             and abs(py - label_year) <= PROVIDER_YEAR_SLACK):
-                        suggested, copied = ev.provider_tmdb_id, details.get("runtime")
+                        suggested = ev.provider_tmdb_id
                         reasons.append(f"Your provider says this stream is “{details.get('title')}” ({py})")
                         kinds.append("provider_id")
 
@@ -289,13 +332,13 @@ def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -
             kinds.append("sequel")
 
         fy = _year(m.year)
-        if label_year and fy:
+        if stated and fy:
             labelled.setdefault(m.provider_id, 0)
             labelled[m.provider_id] += 1
-            if abs(label_year - fy) >= YEAR_APART:
+            if abs(stated - fy) >= YEAR_APART:
                 if not kinds:
                     year_only.setdefault(m.provider_id, []).append(tmdb_id)
-                reasons.append(f"Your provider's label says {label_year}, this film is {fy}")
+                reasons.append(f"Your provider's label says {stated}, this film is {fy}")
                 kinds.append("year")
 
         if reasons:
@@ -334,7 +377,8 @@ def check_stream_evidence(db: Session, tmdb=None, cap: int = TMDB_NIGHTLY_CAP) -
         if s.reason != REASON:
             continue
         gone = tmdb_id not in by_id
-        if gone or (tmdb_id not in found and tmdb_id not in undecided and not s.dismissed):
+        if gone or (tmdb_id in compared and tmdb_id not in found and tmdb_id not in undecided
+                    and not s.dismissed):
             db.delete(s)
             stats["cleared"] += 1
     db.commit()

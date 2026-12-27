@@ -1119,10 +1119,10 @@ def undo_follow(tmdb_id: int, db: Session = Depends(get_db),
 
 @router.post("/match-suspects/check", dependencies=[Depends(require_admin)])
 def check_match_suspects_now(db: Session = Depends(get_db)):
-    from services.stream_evidence import check_stream_evidence
+    from services.stream_evidence import TMDB_MANUAL_CAP, check_stream_evidence
     from services.wrong_match import check_runtime_mismatches
     result = check_runtime_mismatches(db)
-    evidence = check_stream_evidence(db)
+    evidence = check_stream_evidence(db, cap=TMDB_MANUAL_CAP, wait=False)
     from services import live_updates
     live_updates.publish("health", admins=True)
     return {**result, "evidence": evidence,
