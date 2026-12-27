@@ -1049,6 +1049,9 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   in its MediaSegments, which Jellyfin Web, the phone apps and the TV app
   read. Jellyfin Web's skip action per type is per device: the plugin's
   tentacle-subs.js writes each person's choice into it.
+  An item stays in the `segments_untold` setting until Jellyfin answered that
+  POST with a 2xx; `retell_job` tries again every RETELL_MINUTES (Jellyfin
+  restarting or busy, an older plugin). Ad breaks go the same way.
 
 ## Skip commercial in recordings (`services/ad_breaks.py`, `ad_detect.py`, #875)
 
