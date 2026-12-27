@@ -3,6 +3,7 @@ read through ffmpeg, the rows the plugin gets, and the tidying.
 
 Everything here is invented: no broadcast, no real fingerprint."""
 import io
+import json
 import os
 import random
 import shutil
@@ -223,6 +224,24 @@ class Queue(unittest.TestCase):
         self.assertEqual(A.next_job(self.db).jellyfin_item_id, _id(4))
         self.assertEqual({j.jellyfin_item_id for j in self.db.query(AdBreakJob)}, {_id(1), _id(2), _id(4)})
 
+    def test_a_read_on_another_clock_is_read_again_once(self):
+        def rec(n, seconds):
+            return {"Id": _id(n), "RunTimeTicks": int(seconds * 1e7)}
+        recs = [rec(1, 13881), rec(2, 7954), rec(3, 13881)]
+        with mock.patch.dict(os.environ, {"DATA_DIR": temp_dir(self)}):
+            for n, took in ((1, 18584), (2, 7960), (3, 18584)):
+                self.db.add(A.AdBreakJob(jellyfin_item_id=_id(n), state="done", duration_s=took, attempts=1))
+                A.save_features(_id(n), took, [], [], [], b"")
+            self.db.commit()
+            for n in (1, 2):                                          # kept by a version that didn't note its clock
+                f = A._dir() / f"{_id(n)}.json"
+                kept = json.loads(f.read_text())
+                kept.pop("clock")
+                f.write_text(json.dumps(kept))
+            self.assertEqual(A.requeue_off_clock(self.db, recs), 1)
+            states = {j.jellyfin_item_id: j.state for j in self.db.query(A.AdBreakJob)}
+            self.assertEqual(states, {_id(1): "queued", _id(2): "done", _id(3): "done"})
+
     def test_a_failed_read_waits_a_day(self):
         A.queue_new(self.db, [self._item(1, 1)])
         job = A.next_job(self.db)
@@ -361,6 +380,39 @@ class Scan(unittest.TestCase):
         self.assertTrue(any(4.5 < s < 5.5 and 6.5 < e < 7.5 for s, e in got["quiet"]), got["quiet"])
         self.assertIn(len(got["logo"]), (12, 13))
         self.assertGreater(len(got["fp_raw"]), 0)
+
+    def _clip(self, *times):
+        """90 s, black and silent at 60-64, cut in quarters sent in the given order."""
+        clip = Path(temp_dir(self)) / "clip.ts"
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc=size=320x180:rate=25:d=90,drawbox=enable='between(t,60,64)':color=black:t=fill",
+                        "-f", "lavfi", "-i", "sine=f=440:d=90,volume=enable='between(t,60,64)':volume=0",
+                        "-c:v", "mpeg2video", "-g", "12", "-c:a", "mp2", "-shortest", str(clip)], check=True)
+        data = clip.read_bytes()
+        q = len(data) // 188 // 4 * 188
+        return b"".join(data[q * i:q * (i + 1) if i < 3 else len(data)] for i in times)
+
+    def _scan(self, data, duration=90, **kw):
+        with mock.patch.dict(os.environ, {"DATA_DIR": temp_dir(self)}):
+            return A.scan(lambda off: _Response(data, off), duration, lambda: False, **kw)
+
+    def test_a_stretch_sent_twice_moves_no_break(self):
+        # The provider sends a stretch again and the file's clock steps back:
+        # players show the file's clock, so the break is still at 60 s.
+        got = self._scan(self._clip(0, 1, 1, 2, 3))
+        self.assertAlmostEqual(got["duration"], 90, delta=1)
+        self.assertTrue(any(59 < s < 61 and 63 < e < 65 for s, e in got["blacks"]), got["blacks"])
+        self.assertTrue(any(59 < s < 61 and 63 < e < 65 for s, e in got["quiet"]), got["quiet"])
+        self.assertAlmostEqual(len(got["logo"]), 90, delta=2)
+
+    def test_a_clock_that_leaps_ahead_is_read_evened_out(self):
+        data = self._clip(0, 1, 2, 3)
+        with mock.patch.object(A, "JUMP_SLACK_S", 10):
+            with self.assertRaises(A.ClockJumps):
+                self._scan(data, duration=20)
+            got = self._scan(data, duration=20, file_clock=False)
+        self.assertAlmostEqual(got["duration"], 90, delta=1)
+        self.assertEqual(got["clock"], "even")
 
     def test_the_key_never_on_a_command_line(self):
         cmd = " ".join(A.ffmpeg_cmd("/tmp/x", True))
