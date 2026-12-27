@@ -131,7 +131,7 @@ public sealed class StrmDownloadFilter : IAsyncActionFilter
     /// Where to pull the video from, and whether that is Tentacle's relay
     /// (then the offline header goes with it).
     /// </summary>
-    internal static async Task<(Uri Url, bool Relay)> SourceFor(Uri target, CancellationToken token)
+    internal static async Task<(Uri Url, bool Relay)> SourceFor(Uri target, string jellyfinToken, CancellationToken token)
     {
         if (VodNoVideoCopyFilter.IsTentacleVodUrl(target.ToString()))
         {
@@ -149,7 +149,10 @@ public sealed class StrmDownloadFilter : IAsyncActionFilter
             using var body = new StringContent(JsonSerializer.Serialize(new { url = target.ToString() }), Encoding.UTF8, "application/json");
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
-            using var resp = await Client.PostAsync($"{tentacle}/api/vod/link", body, cts.Token).ConfigureAwait(false);
+            // The downloader's own Jellyfin token: Tentacle answers only a
+            // signed-in caller (it would otherwise confirm a guessed login).
+            var link = $"{tentacle}/api/vod/link?api_key={Uri.EscapeDataString(jellyfinToken ?? "")}";
+            using var resp = await Client.PostAsync(link, body, cts.Token).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
@@ -190,7 +193,7 @@ public sealed class StrmDownloadFilter : IAsyncActionFilter
         {
             var http = context.HttpContext;
             var aborted = http.RequestAborted;
-            var (url, relay) = await SourceFor(_target, aborted).ConfigureAwait(false);
+            var (url, relay) = await SourceFor(_target, PluginKeysClient.ExtractToken(http.Request), aborted).ConfigureAwait(false);
             var ext = ExtensionOf(_target);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);

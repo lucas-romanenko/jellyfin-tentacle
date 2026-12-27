@@ -300,6 +300,26 @@ class DirectProviderLinks(unittest.TestCase):
             vod_link(_DirectLink(url="http://example.test/film.mkv"), self.db)
         self.assertEqual(404, cm.exception.status_code)
 
+    def test_the_route_answers_only_a_signed_in_caller(self):
+        """Release review: open to anyone, it confirmed a guessed provider
+        login (200 or 404) and handed out a relay address on its account."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from models.database import get_db
+        from routers import vod
+        from routers.auth import get_user_from_request
+        app = FastAPI()
+        app.include_router(vod.router)
+        app.dependency_overrides[get_db] = lambda: self.db
+        url = f"{PANEL}/movie/us%20er/p%40ss/52300.mkv"
+        with TestClient(app) as c:
+            self.assertEqual(401, c.post("/api/vod/link", json={"url": url}).status_code)
+            self.assertEqual(401, c.post("/api/vod/link?api_key=", json={"url": url}).status_code)
+            app.dependency_overrides[get_user_from_request] = lambda: object()
+            r = c.post("/api/vod/link", json={"url": url})
+            self.assertEqual(200, r.status_code)
+            self.assertTrue(r.json()["path"].startswith("/api/vod/movie/"))
+
 
 class _FakeJellyfin:
     url = "http://jf.test"

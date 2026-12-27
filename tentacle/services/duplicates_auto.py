@@ -64,6 +64,7 @@ SETTING_INDEXERS = "duplicates_rule_indexers"
 # (#911): sync recorded the duplicate and wrote no .strm, so there's no stream
 # to keep.
 NEVER_WRITTEN = "downloaded before the provider offered it: no stream copy was written to keep"
+STREAM_ALREADY_GONE = "the stream copy was already removed (a Keep Downloaded finished after a restart)"
 SETTING_QBIT_TAG = "duplicates_rule_qbit_tag"
 SETTING_LAST = "duplicates_rule_last"
 DEFAULT_CAP = 10
@@ -305,8 +306,9 @@ def decide(db, dup, rule: str, facts: _Facts) -> dict:
             # first (#911).
             return result(SKIP, NEVER_WRITTEN)
         # A provider row whose .strm is gone: a Keep Downloaded a restart
-        # cut short after deleting it (#332) is finished.
-        return keep_download("no stream copy on disk")
+        # cut short after deleting it (#332) is finished. Its own reason,
+        # so the #911 clean-up below never re-opens it.
+        return keep_download(STREAM_ALREADY_GONE)
     pid = _provider_id(dup, record)
     health = facts.providers.get(str(pid)) if pid is not None else None
     state = (health or {}).get("state")
@@ -408,6 +410,12 @@ def _reopen_never_written(db) -> None:
     rows = db.query(Duplicate).filter(Duplicate.media_type == "movie", Duplicate.resolved_by == "rule",
                                       Duplicate.resolution == "keep_radarr",
                                       Duplicate.resolved_why == "duplicates rule: no stream copy on disk").all()
+    # Only films downloaded before the provider offered them (decide()'s own
+    # test): a provider row with that reason was a finished #332 Keep
+    # Downloaded, which must stay resolved.
+    provider = {m.tmdb_id for m in db.query(Movie.tmdb_id).filter(
+        Movie.tmdb_id.in_([d.tmdb_id for d in rows]), Movie.source.like("provider_%"))} if rows else set()
+    rows = [d for d in rows if d.tmdb_id not in provider]
     for d in rows:
         d.resolution, d.resolved_at, d.resolved_by, d.resolved_why = "pending", None, None, None
     if rows:

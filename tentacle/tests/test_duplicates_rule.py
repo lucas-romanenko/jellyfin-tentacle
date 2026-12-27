@@ -338,7 +338,25 @@ class StreamFirst(_Base):
         strm.unlink()
         self.played = {"heat.mkv"}
         d = self.decision(self.run_rule(), 1)
-        self.assertEqual(("keep_download", "no stream copy on disk"), (d["action"], d["why"]))
+        self.assertEqual("keep_download", d["action"], d)
+        self.assertIn("already removed", d["why"])
+
+    def test_a_finished_keep_downloaded_of_a_provider_film_is_never_reopened(self):
+        """Release review: the #911 clean-up matched the #332 reason too, so
+        Stream first re-opened and resolved the same film every 15 minutes,
+        and with the rule off finished ones came back as pending."""
+        strm, mkv = self.film(1, "Heat")
+        strm.unlink()
+        self.played = {"heat.mkv"}
+        self.run_rule()
+        self.assertEqual("keep_radarr", self.dup(1).resolution)
+        calls = len(Arr.calls)
+        self.run_rule()
+        self.assertEqual("keep_radarr", self.dup(1).resolution)
+        self.assertEqual(calls, len(Arr.calls))
+        self.set("duplicates_rule", "off")
+        self.run_rule()
+        self.assertEqual("keep_radarr", self.dup(1).resolution)
 
     def test_prefer_download_keeps_the_download(self):
         from routers import duplicates

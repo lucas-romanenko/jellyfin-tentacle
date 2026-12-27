@@ -14,7 +14,7 @@
  *     and its record in IndexedDB marked saved, page open or not.
  * Bump CACHE to force all clients to re-fetch the shell after a deploy.
  */
-const CACHE = 'tentacle-shell-v8';
+const CACHE = 'tentacle-shell-v9';
 const SHELL = [
   '/',
   // The Offline page's download worker (static/js/offline.js); the page's
