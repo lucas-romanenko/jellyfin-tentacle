@@ -141,8 +141,8 @@ class PluginAndWeb(unittest.TestCase):
     def test_next_up_row_reads_all_then_orders_then_limits(self):
         body = self._action("NextUp")
         self.assertIn("TentacleRows.NextUp", body)
-        self.assertIn("RowOf(user, NextEpisodes(user, dtoOptions), limit, dtoOptions)", body)
-        start = self.controller.index("private List<(BaseItem Item, DateTime Played)> NextEpisodes(")
+        self.assertIn("RowOf(user, NextEpisodes(user, dtoOptions).Select(n => (n.Item, n.Played)).ToList(), limit, dtoOptions)", body)
+        start = self.controller.index("private List<(BaseItem Item, DateTime Played, DateTime LastFinished)> NextEpisodes(")
         reader = self.controller[start:self.controller.index("\n    }\n", start)]
         self.assertIn("Limit = NextUpFetchLimit", reader, "not the row's limit: an old show with a new season would be cut first")
         self.assertRegex(self.controller, r"private const int NextUpFetchLimit = (\d{3,});")
@@ -155,6 +155,18 @@ class PluginAndWeb(unittest.TestCase):
         self.assertIn("added <= lastPlayed", body)
         self.assertIn("added - before < NewEpisodeGap", body)
         self.assertIn("TimeSpan.FromHours(6)", self.rows)
+
+    def test_an_episode_left_behind_gives_way_to_the_shows_next_one(self):
+        """S1E1 opened by accident stayed on the card although S4E2 was finished after it.
+        Checked with real plays in a Jellyfin; here: that both conditions stay."""
+        body = self._action("ContinueWatching")
+        self.assertLess(body.index("TentacleRows.LeftBehind("), body.index("entries.AddRange(next"))
+        self.assertGreater(body.index("TentacleRows.LeftBehind("), body.index("if (includeNextUp)"),
+                           "without the next episodes on the row, what was started is all it has")
+        start = self.rows.index("public static bool LeftBehind(")
+        rule = self.rows[start:self.rows.index(";", start)]
+        self.assertIn("lastFinished > stopped", rule)
+        self.assertIn("(nextSeason, nextEpisode).CompareTo((season, episode)) > 0", rule)
 
     def test_sections_never_send_next_up_beside_merged_continue_watching(self):
         body = self._action("Sections")
@@ -175,7 +187,7 @@ class LastWatchedIsAskedOnce(unittest.TestCase):
 
     def setUp(self):
         src = (Path(__file__).resolve().parents[2] / "tentacle-plugin" / "Api" / "HomeScreenController.cs").read_text(encoding="utf-8")
-        start = src.index("private List<(BaseItem Item, DateTime Played)> NextEpisodes(")
+        start = src.index("private List<(BaseItem Item, DateTime Played, DateTime LastFinished)> NextEpisodes(")
         self.body = src[start:src.index("/// <summary>", start)]
 
     def test_no_question_per_show(self):

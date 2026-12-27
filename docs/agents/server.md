@@ -451,7 +451,9 @@ user_id)` computes them every time from source tags, list subscriptions
   at least 6 h after the last watched episode was added (a new season jumps to
   the front; a library re-scan that re-dates every file doesn't):
   `TentacleRows.NextUpDate`; the plugin reads up to 200 of Jellyfin's Next Up
-  before ordering, as Jellyfin lists them by last play. `normalize_rows()` keeps
+  before ordering, as Jellyfin lists them by last play. Continue Watching has one card per show:
+  the episode in progress, unless the person finished one later and the next
+  one comes after it (`TentacleRows.LeftBehind`: opened by accident, given up). `normalize_rows()` keeps
   every config that way (`write_home_config`, the default); once per install
   (`home_rows_tentacle_only`, 26 Oct) every saved home lost Jellyfin's
   sections (Jellyfin's lone Next Up became Continue Watching with next
