@@ -970,6 +970,38 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   provider (503) or a restart mid-read doesn't cost one, and the worker waits
   2 min after a title that wasn't read. A failed title is queued again by a
   play more than a day later (#998).
+- **Read-ahead** (`read_ahead`, priority 3, below a play's 1/2): an episode
+  has no intro until a partner is read, so the first episode anybody watched
+  of a show never offered Skip intro. Opening a show's, season's or episode's
+  page queues the episode they'd play (series: Jellyfin's Next Up as the
+  person, else S01E01 not a special; Next Up's episode without a file: nothing; season: its half-watched, else first
+  unwatched, else first; episode: itself), the one before and the next 3.
+  Hook: the plugin's `SegmentReadAheadFilter` after Jellyfin's item request
+  (`UserLibrary.GetItem`/`GetItemLegacy`), which every client's details page
+  makes (Jellyfin Web, the iOS/Android apps built on it, the TV app); NextUp
+  isn't asked by every page. The home hero's trailer lookup (`Fields=RemoteTrailers`,
+  one per slide) is skipped: nobody opened that page. Waiting read-ahead
+  jobs run the page opened last first (the episode they'd play, then its
+  partner before it, then the next ones; set by `queued_at`); a failed title a page queues again (after
+  a day) is retried as read-ahead, so it too waits for a quiet provider. It POSTs `/api/segments/opened/{item}`; Tentacle's
+  own show page (`/api/library/item/series/{tmdb}`) calls it too. Gentle: once
+  per person and title per 10 min (plugin: 30 min; never for a server API
+  key, e.g. Tentacle's own tagging), at most 12 waiting (oldest dropped, room
+  made only for episodes not already read or waiting; the DELETE re-checks
+  queued + read-ahead, so a job a play raised meanwhile stays), unstarted after 3 h dropped; a read-ahead job starts only while
+  nothing plays or records (`provider_activity.something_busy`), and when a
+  play's job arrives during its read (`read_ends`, the long part; also when that
+  play raised the episode being read to a neighbour, SEASON) the read is
+  stopped (ffmpeg killed) and the job put back in the queue without costing
+  an attempt; intro/credits its chapters gave are published at once
+  (`_run_yielding`, `_unless_play`). Never cut: its season work-out, or a read
+  whose own episode was just played (it goes on, now at the play's
+  priority). Unstarted read-ahead jobs past 3 h are dropped before the worker
+  picks one (re-opening, or a failed title queued again, starts the 3 h
+  afresh). `/api/segments/opened` answers 503 when it couldn't queue, and the
+  plugin then tries again on the next open. `run_job` commits before the read:
+  a write transaction held through it made `queue()` in a request thread wait
+  for the whole read. No setting.
 - **Per title:** ffprobe (chapters, duration). Chapters named like an
   intro/credits (`from_chapters`) are used as they are and never overwritten
   by a guess. Otherwise the first min(25%, 6 min) and last min(25%, 6 min)
