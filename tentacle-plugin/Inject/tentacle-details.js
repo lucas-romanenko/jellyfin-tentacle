@@ -3081,7 +3081,10 @@ var Details = {
         var serverUrl = this.getServerUrl();
         var headers = this.getAuthHeaders();
 
-        fetch(serverUrl + '/Users/' + userId + '/Items?IncludeItemTypes=Playlist&Recursive=true&SortBy=SortName&SortOrder=Ascending', {
+        // Names and ids only: with user data Jellyfin counts every playlist's
+        // unwatched entries first (13-29 s on a large catalogue, nothing shown meanwhile)
+        fetch(serverUrl + '/Users/' + userId + '/Items?IncludeItemTypes=Playlist&Recursive=true&SortBy=SortName&SortOrder=Ascending' +
+              '&EnableUserData=false&EnableImages=false', {
             headers: headers
         }).then(function(resp) {
             return resp.json();

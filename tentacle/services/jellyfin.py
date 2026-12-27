@@ -2182,6 +2182,21 @@ class JellyfinService:
         """Check if an item exists by ID."""
         return self._get(self._item_path(item_id))
 
+    def _listed(self, item_id: str) -> bool:
+        """True when Jellyfin names the item in a listing for this user; False
+        says nothing (not there, hidden, or no answer): see item_exists()."""
+        try:
+            r = self.session.get(f"{self.url}/Items", params={
+                "Ids": item_id, "UserId": self.user_id,
+                "EnableUserData": "false", "EnableImages": "false"}, timeout=15)
+            if r.status_code != 200:
+                return False
+            want = item_id.replace("-", "").lower()
+            return any((i.get("Id") or "").replace("-", "").lower() == want
+                       for i in (r.json() or {}).get("Items") or [])
+        except Exception:
+            return False
+
     def item_exists(self, item_id: str) -> Optional[bool]:
         """Tri-state existence probe: True = present, False = definitely gone
         (Jellyfin answered 404), None = unknown (timeout / transport failure).
@@ -2189,9 +2204,17 @@ class JellyfinService:
         `get_item_by_id()` conflates the last two — it returns None for a
         timeout and *raises* on a real 404 — which read as "deleted, recreate
         it" and produced runaway duplicate playlists. Callers must only act on
-        an explicit False. The timeout is generous because the user-scoped item
-        endpoint is slow for playlist-sized items on a large library.
+        an explicit False.
+
+        The user-scoped item endpoint works out the watched state of every
+        entry of a playlist (13-14 s for 21,893 episodes, over 45 s while
+        Jellyfin is busy: that playlist then wasn't refreshed), so the item is
+        looked up in a listing without user data first. Only when that doesn't
+        name it is the item endpoint asked: for something gone, or hidden from
+        this user, its 404 comes at once. A failed listing is no answer either.
         """
+        if self.user_id and self._listed(item_id):
+            return True
         path = self._item_path(item_id)
         try:
             r = self.session.get(f"{self.url}{path}", timeout=45)

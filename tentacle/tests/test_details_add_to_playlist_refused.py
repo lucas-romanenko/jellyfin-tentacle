@@ -66,5 +66,37 @@ class AddToPlaylist(unittest.TestCase):
         self.assertEqual(["Added to playlist"], self.toasts(True, 204))
 
 
+LISTING = r"""
+var asked = [];
+var headers = {}, overlays = 0;
+function fetch(url) { asked.push(url); return new Promise(function () {}); }
+var window = { ApiClient: { getCurrentUserId: function () { return 'u1'; } } };
+var page = { getServerUrl: function () { return 'http://jf'; }, getAuthHeaders: function () { return {}; },
+             %PICKER% };
+page.showPlaylistPicker({ Id: 'i1' });
+process.stdout.write(JSON.stringify(asked));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PickerListing(unittest.TestCase):
+    """The picker shows names. With user data in the listing Jellyfin first
+    works out the watched state of every entry of every playlist."""
+
+    def test_the_listing_leaves_out_what_the_picker_does_not_show(self):
+        src = DETAILS_JS.read_text(encoding="utf-8")
+        start = src.index("showPlaylistPicker: function(item)")
+        end = src.index("\n    },\n", start) + len("\n    }")
+        out = subprocess.run(["node", "-e", LISTING.replace("%PICKER%", src[start:end])],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, out.returncode, out.stderr)
+        asked = json.loads(out.stdout)
+        self.assertEqual(1, len(asked))
+        query = asked[0].split("?", 1)[1].split("&")
+        self.assertIn("IncludeItemTypes=Playlist", query)
+        self.assertIn("SortBy=SortName", query)
+        self.assertIn("EnableUserData=false", query)
+
+
 if __name__ == "__main__":
     unittest.main()
