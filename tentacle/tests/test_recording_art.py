@@ -1666,6 +1666,20 @@ class ScoreSafe(unittest.TestCase):
         self.assertTrue(self.safe("Ferencváros - Újpest", category="", genres=["Sports"]))
         self.assertTrue(self.safe("Ferencváros - Újpest", category="Soccer"))
 
+    def test_a_guide_without_categories(self):
+        # Then the title has to say it: a competition or a sport, then two sides
+        for title in ("LKL: Rytas Vilnius - Lietkabelis Panevėžys", "LKL čempionatas. Rytas – Lietkabelis",
+                      "Live  LKL  Rytas - Lietkabelis 2026_12_26_16_30_00", "Hungarian Cup: Ferencváros vs Újpest",
+                      "Basketball: Hapoel Holon - Bnei Herzliya", "BNXT League. Oostende - Leiden"):
+            with self.subTest(title=title):
+                self.assertTrue(self.safe(title, category=""))
+                self.assertFalse(self.safe(title, category="Documentary"))
+        for title in ("Mission: Impossible - Fallout", "Star Wars: Episode IV - A New Hope", "Ferencváros - Újpest",
+                      "Law & Order", "LKL: Season Preview - Part One", "LKL Magazine: Rytas - Lietkabelis",
+                      "Planet Earth: From Pole to Pole", "NCIS: Los Angeles", "Hungarian Cup"):
+            with self.subTest(title=title):
+                self.assertFalse(self.safe(title, category=""))
+
     def test_a_sub_title_naming_the_sides(self):
         self.assertTrue(self.safe("Live: Basketball", sub_title="Hapoel Holon vs Bnei Herzliya"))
 
@@ -1707,6 +1721,16 @@ class ScoreSafePictures(Base):
         grab.assert_not_called()
         self.assertEqual([], self.jf.reads)
         self.assertEqual((800, 1200), _size(self.jf.image("r1", "Primary")))
+
+    def test_a_finished_game_without_a_category_too(self):
+        start = NOW - timedelta(hours=3)
+        self.guide("LKL: Rytas - Lietkabelis", start, category=None)
+        self.jf.add("r1", "LKL: Rytas - Lietkabelis", start, minutes=120)
+        grab = mock.Mock(return_value=self.GOOD)
+        self.run_pass(grabber=grab)
+        row = self.row("r1")
+        self.assertEqual(("set", "title", J.NO_FRAME), (row.state, row.source, row.detail))
+        grab.assert_not_called()
 
     def test_a_talk_show_on_a_sports_channel_keeps_its_frame(self):
         start = NOW - timedelta(hours=3)
