@@ -2139,7 +2139,10 @@ everyone's: it shows only one plain line while a limit is on
   (`/Sessions`), recording now (timer InProgress or inside its padded window
   with the same name, booking `recording`, or DateCreated < 10 min ago), a
   rule's `keep_forever` or its newest `keep_last` (item → booking by
-  `recording_art.job._booking_of`).
+  `recording_art.job._booking_of`: the title or the one in the file's name,
+  and the padded window that ended when the file was closed, which is what a
+  finished recording's DateCreated says; not the nearest start, that is the
+  next game's).
 - Anything unreadable (any of those calls, an item without Path, size or
   DateCreated) skips the pass, nothing deleted; the reason shows on the page.
 - `plan()` (pure): older than days, then oldest until total <= limit.
