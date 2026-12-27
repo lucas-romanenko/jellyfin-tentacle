@@ -152,6 +152,9 @@ def _answer(iid: str, row: Optional[OfflineSave], job: Optional[C.Job], direct: 
     return out
 
 
+_request_lock = threading.Lock()
+
+
 def _row(db, user, iid: str, phone: bool, caps: frozenset) -> Optional[OfflineSave]:
     return db.query(OfflineSave).filter(OfflineSave.user_id == user.id, OfflineSave.jellyfin_item_id == iid,
                                         OfflineSave.device == ("phone" if phone else "pc"),
@@ -167,6 +170,15 @@ def request(db: Session, user: TentacleUser, item_id: str, phone: bool, caps: fr
     if as_is(item, phone, caps):
         return _answer(iid, None, None, direct=True)
     job = start_job(db, item, phone, caps, user.display_name)
+    with _request_lock:   # a double tap must not store two rows for one save
+        row = _save_row(db, user, iid, item, phone, caps, job, push_endpoint)
+    _forget_wanted()
+    logger.info(f"[Offline] {user.display_name}: Save offline {row.name} on a {row.device} "
+                f"({'ready' if job.done else 'the server makes its copy first'})")
+    return _answer(iid, row, job)
+
+
+def _save_row(db, user, iid, item, phone, caps, job, push_endpoint) -> OfflineSave:
     row = _row(db, user, iid, phone, caps)
     if row is None:
         row = OfflineSave(user_id=user.id, jellyfin_item_id=iid, device="phone" if phone else "pc",
@@ -184,10 +196,7 @@ def request(db: Session, user: TentacleUser, item_id: str, phone: bool, caps: fr
     else:
         row.state, row.error, row.notified_at = "preparing", None, None
     db.commit()
-    _forget_wanted()
-    logger.info(f"[Offline] {user.display_name}: Save offline {row.name} on a {row.device} "
-                f"({'ready' if job.done else 'the server makes its copy first'})")
-    return _answer(iid, row, job)
+    return row
 
 
 def status(db: Session, user: TentacleUser, ids: list, phone: bool, caps: frozenset) -> list:
@@ -225,7 +234,11 @@ def forget(db: Session, user: TentacleUser, item_id: str, phone: bool, caps: fro
     row = _row(db, user, iid, phone, caps)
     if row is None:
         return False
-    db.delete(row)
+    # Every matching row (a twin from before the request lock would keep the
+    # server's copy wanted for days).
+    db.query(OfflineSave).filter(OfflineSave.user_id == user.id, OfflineSave.jellyfin_item_id == iid,
+                                 OfflineSave.device == row.device, OfflineSave.caps == row.caps
+                                 ).delete(synchronize_session=False)
     db.commit()
     _forget_wanted()
     still = db.query(OfflineSave).filter(OfflineSave.copy_key == row.copy_key).count()
