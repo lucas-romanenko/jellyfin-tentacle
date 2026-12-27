@@ -2249,7 +2249,8 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   honours it, `Content-Range` gives the size so far (`file_size`,
   `read_file`). Offsets `frames.live_offsets`: `LIVE_FRAMES` (8) spread
   over the last `LIVE_SPAN` (14 min), 20 s from the end, 30 s past the
-  pre-padding at least (bytes ∝ time).
+  pre-padding at least, never past the programme's `stop` (the
+  post-padding is the next programme) (bytes ∝ time).
 - Frames: MPEG-TS only; `GET /Videos/{id}/stream?static=true` with a
   `Range` of `READ_BYTES` (6 MB) at 30/50/70 % of the programme after the
   pre-padding (byte offset ∝ time); ffmpeg `-skip_frame nokey` from stdin,
