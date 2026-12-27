@@ -13,6 +13,9 @@ There is no C# test host in the repo; this reads the plugin source.
 - The provider also takes Live TV recordings and reads their ad breaks
   as Commercial segments (#875).
 - A failed read is logged once per outage, not once per item.
+- The constructor takes nothing Jellyfin builds its segment providers for:
+  IRecordingsManager there was a circular dependency, and Jellyfin 10.11 with
+  plugin 2.302.0 didn't start.
 """
 import re
 import unittest
@@ -40,6 +43,16 @@ class SegmentProviderTakesEpisodesOnly(unittest.TestCase):
                       "recordings' ad breaks never reach Jellyfin")
         self.assertRegex(src, r'"Commercial"\s*=>\s*MediaSegmentType\.Commercial',
                          "the provider drops Tentacle's Commercial rows")
+
+    def test_the_constructor_leaves_jellyfin_able_to_start(self):
+        src = (PLUGIN / "SegmentProvider.cs").read_text(encoding="utf-8")
+        ctor = re.search(r"public SegmentProvider\(([^)]*)\)", src)
+        self.assertTrue(ctor, "no constructor found")
+        taken = {arg.split()[0] for arg in ctor.group(1).split(",")}
+        self.assertEqual({"ILogger<SegmentProvider>", "IServiceProvider"}, taken,
+                         "a Jellyfin manager here can close a circle: IProviderManager -> "
+                         "IMediaSegmentManager -> this provider -> ... -> IProviderManager. "
+                         "Ask IServiceProvider for it on first use")
 
     def test_a_failed_read_is_logged_once_per_outage(self):
         src = (PLUGIN / "SegmentProvider.cs").read_text(encoding="utf-8")

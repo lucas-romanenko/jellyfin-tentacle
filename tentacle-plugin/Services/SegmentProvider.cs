@@ -7,6 +7,7 @@ using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Model;
 using MediaBrowser.Model.MediaSegments;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Tentacle.Services;
@@ -27,7 +28,10 @@ public class SegmentProvider : IMediaSegmentProvider
 {
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly ILogger<SegmentProvider> _logger;
-    private readonly IRecordingsManager _recordings;
+    // Asked for on first use, never in the constructor: Jellyfin builds its segment
+    // providers while it builds IProviderManager, which IRecordingsManager needs too.
+    // As a constructor argument that is a circular dependency and Jellyfin doesn't start.
+    private readonly IServiceProvider _services;
 
     // Reads that failed since the last one that worked: Jellyfin's "Extract
     // media segments" task asks for every episode, so Tentacle down would be
@@ -35,10 +39,10 @@ public class SegmentProvider : IMediaSegmentProvider
     // line when Tentacle answers again.
     private static int _misses;
 
-    public SegmentProvider(ILogger<SegmentProvider> logger, IRecordingsManager recordings)
+    public SegmentProvider(ILogger<SegmentProvider> logger, IServiceProvider services)
     {
         _logger = logger;
-        _recordings = recordings;
+        _services = services;
     }
 
     /// <inheritdoc />
@@ -48,7 +52,7 @@ public class SegmentProvider : IMediaSegmentProvider
     /// #875) only: Tentacle looks for nothing in films (services/segments.py
     /// on_play), so asking for every film is a wasted call each (#1016).</summary>
     public ValueTask<bool> Supports(BaseItem item)
-        => ValueTask.FromResult(item is Episode || RecordingFiles.IsRecording(item, _recordings));
+        => ValueTask.FromResult(item is Episode || RecordingFiles.IsRecording(item, _services.GetRequiredService<IRecordingsManager>()));
 
     /// <summary>Jellyfin 12 added this to IMediaSegmentProvider (#1013); without
     /// it the plugin fails to load there ("does not have an implementation").
