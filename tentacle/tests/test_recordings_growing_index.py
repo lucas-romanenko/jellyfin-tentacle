@@ -247,6 +247,9 @@ class GrowingRecording(unittest.TestCase):
         segs = _segments(self.run_h("once", self.samepmt))
         self.assertAlmostEqual(90.0, sum(s[2] for s in segs), delta=1.5)
 
+    def test_a_plain_play_starts_at_the_beginning(self):
+        self.assertIn("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES", self.run_h("live", self.plain))
+
     def test_the_caught_up_mark_only_when_asked(self):
         self.assertNotIn("#EXT-X-TENTACLE-CAUGHT-UP", self.run_h("live", self.plain))
 
@@ -355,7 +358,7 @@ class Wiring(unittest.TestCase):
     def test_only_while_jellyfin_records_it(self):
         self.assertIn("|| !_lists.IsActive(item.Path))", PLUGIN_SRC["Services/GrowingRecordingWebFilter.cs"])
         src = PLUGIN_SRC["Api/GrowingRecordingController.cs"]
-        self.assertIn("idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx))", src)
+        self.assertIn("uri, !active && GrowingRecordings.Settled(item.Path) && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx)),", src)
         # a list is never opened again for a recording that ended: the file at the path may be the retimed copy
         self.assertIn("var idx = _lists.Get(item.Path, active);", src)
         self.assertIn("if (!active)\n            {\n                return null;", PLUGIN_SRC["Services/GrowingRecordings.cs"])

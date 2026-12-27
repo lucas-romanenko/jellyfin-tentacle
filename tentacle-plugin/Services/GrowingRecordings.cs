@@ -68,6 +68,13 @@ public sealed class GrowingRecordings : BackgroundService
     public static bool AllRead(GrowingIndex idx) => idx.Indexed >= idx.Length - (3 * 188);
 
     /// <summary>
+    /// Whether a recording that ended has really stopped growing: Jellyfin forgets it as soon as it is
+    /// cancelled, a moment before its last writes, so the list ends only after 5 s without one.
+    /// </summary>
+    public static bool Settled(string path)
+        => DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// Reads what was added to <paramref name="idx"/>'s file: at most <paramref name="budget"/> bytes,
     /// a <see cref="Step"/> at a time, so a player's request never waits behind a long first read.
     /// </summary>

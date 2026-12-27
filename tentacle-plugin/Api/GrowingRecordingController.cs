@@ -79,7 +79,8 @@ public class GrowingRecordingController : ControllerBase
             Response.Headers.CacheControl = "no-cache, no-store";
             return new ContentResult
             {
-                Content = idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx)),
+                Content = idx.Playlist(
+                    uri, !active && GrowingRecordings.Settled(item.Path) && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx)),
                 ContentType = "application/vnd.apple.mpegurl",
                 StatusCode = StatusCodes.Status200OK,
             };
@@ -137,7 +138,8 @@ public class GrowingRecordingController : ControllerBase
                 var n = idx.Read(at, buf.AsSpan(0, (int)Math.Min(buf.Length, to - at + 1)));
                 if (n <= 0)
                 {
-                    break;
+                    HttpContext.Abort(); // fewer bytes than promised (the file shrank): a cut, not a short segment
+                    return;
                 }
 
                 await Response.Body.WriteAsync(buf.AsMemory(0, n), abort).ConfigureAwait(false);

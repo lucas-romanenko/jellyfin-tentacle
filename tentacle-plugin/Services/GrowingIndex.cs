@@ -170,8 +170,10 @@ public sealed class GrowingIndex : IDisposable
             _target = Math.Max(_target, (int)Math.Ceiling(segs.Count == 0 ? 0 : segs.Max(s => s.Duration)));
             var target = _target;
             var sb = new StringBuilder(64 + (segs.Count * (40 + uri.Length)));
+            // EXT-X-START: a plain Play starts at 0:00 like a finished recording, not at the live end
+            // (Tentacle's Watch live seeks there itself)
             sb.Append("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:").Append(target)
-              .Append("\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n");
+              .Append("\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n");
             foreach (var s in segs)
             {
                 if (s.Discontinuity)
