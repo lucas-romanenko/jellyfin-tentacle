@@ -5,8 +5,11 @@ MediaSegments table empty), so no app ever offered Skip intro, and the
 prompt late in the credits was Jellyfin's next-episode timer.
 
 When someone starts an episode, it, the one before it and the next
-episodes of its season (SEASON_AHEAD) are queued. For each, one title at a
-time (`_worker`):
+episodes of its season (SEASON_AHEAD) are queued. When someone opens a
+show's, season's or episode's page, the episode they'd play next, its
+partner and the next few are queued too (`read_ahead`), below every play,
+started only while nothing plays or records, and stopped when a play's job
+comes. For each, one title at a time (`_worker`):
 - ffprobe reads its chapters (the file's head): chapters named like an
   intro or the credits are used as they are.
 - Its first minutes (HEAD_S) and last minutes (TAIL_S) are made into audio
@@ -38,12 +41,14 @@ time (`_worker`):
   show Skip intro / Skip credits, and next-episode comes at the credits.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
 import math
 import struct
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -57,7 +62,14 @@ logger = logging.getLogger(__name__)
 HEAD_FRACTION, HEAD_MAX_S, HEAD_MIN_S = 0.25, 360, 90
 TAIL_FRACTION, TAIL_MAX_S = 0.25, 360
 SEASON_AHEAD = 6
-WATCHING, SEASON = 1, 2
+WATCHING, SEASON, READ_AHEAD = 1, 2, 3
+# Read-ahead: someone opened a show's (season's, episode's) page, so the
+# episode they'd play next is read before they press play (`read_ahead`).
+READ_AHEAD_NEXT = 3              # episodes after the one they'd play
+READ_AHEAD_EVERY_S = 600         # the same person and title opened again within this: nothing new
+READ_AHEAD_MAX_QUEUED = 12       # read-ahead jobs waiting at most (older ones dropped): never a library's backlog
+READ_AHEAD_KEEP = timedelta(hours=3)   # a read-ahead job not started by then is dropped
+BUSY_POLL_S = 60                 # read-ahead waits this long while something plays or records
 MAX_ATTEMPTS = 3
 NEAREST = 6                      # episodes each one is compared with
 AGREE_S = 3.0                    # two stretches whose edges are this close are the same one
@@ -78,6 +90,7 @@ MAX_TRACKS = 3                   # audio tracks fingerprinted when no language t
 BLACK_LUMA = 20
 
 _wake: Optional[asyncio.Event] = None
+_loop: Optional[asyncio.AbstractEventLoop] = None
 _worker_task: Optional[asyncio.Task] = None
 
 
@@ -101,21 +114,56 @@ def _points(path: Path) -> list:
 
 
 def queue(db, item_id: str, priority: int, season_id: Optional[str] = None, name: str = "") -> SegmentJob:
+    from sqlalchemy.exc import IntegrityError
     item_id = item_id.replace("-", "").lower()
     job = db.query(SegmentJob).filter(SegmentJob.jellyfin_item_id == item_id).first()
     if job is None:
         job = SegmentJob(jellyfin_item_id=item_id, season_id=(season_id or "").replace("-", "").lower() or None,
                          name=name or None, priority=priority, state="queued")
         db.add(job)
-    elif job.state == "failed" and (job.finished_at is None
-                                    or datetime.utcnow() - job.finished_at >= FAILED_RETRY_AFTER):
-        job.state, job.attempts, job.priority = "queued", 0, priority
+        try:
+            db.commit()
+        except IntegrityError:
+            # A page open and a play queue the same new episode at once
+            # (two requests): the other one inserted it; this one's priority still counts.
+            db.rollback()
+            job = db.query(SegmentJob).filter(SegmentJob.jellyfin_item_id == item_id).one()
+            _requeue(job, priority)
+            db.commit()
     else:
-        job.priority = min(job.priority, priority)
-    db.commit()
-    if _wake is not None:
-        _wake.set()
+        _requeue(job, priority)
+        db.commit()
+    wake()
     return job
+
+
+def _requeue(job: SegmentJob, priority: int) -> None:
+    now = datetime.utcnow()
+    if job.state == "failed" and (job.finished_at is None or now - job.finished_at >= FAILED_RETRY_AFTER):
+        # retried for today's reason: a page open's retry is read-ahead (gentle), not the old play's priority
+        job.state, job.attempts, job.priority, job.queued_at = "queued", 0, priority, now
+    else:
+        if job.state == "queued" and job.priority >= READ_AHEAD and priority >= READ_AHEAD:
+            job.queued_at = now                 # opened again: read-ahead's 3 h start from now
+        job.priority = min(job.priority, priority)
+
+
+def wake() -> None:
+    """Wake the worker. queue() runs in request threads too, and an
+    asyncio.Event is set safely only from its own loop."""
+    w, loop = _wake, _loop
+    if w is None:
+        return
+    if loop is not None and not loop.is_closed():
+        try:
+            if asyncio.get_running_loop() is loop:
+                w.set()
+                return
+        except RuntimeError:
+            pass
+        loop.call_soon_threadsafe(w.set)
+    else:
+        w.set()
 
 
 def on_play(db, item: dict, season_items: list) -> int:
@@ -132,6 +180,153 @@ def on_play(db, item: dict, season_items: list) -> int:
     for e in season_items[max(0, at - 1):at] + season_items[at + 1:at + 1 + SEASON_AHEAD]:
         queue(db, e["Id"], SEASON, item["SeasonId"], _episode_name(e))
         n += 1
+    return n
+
+
+_opened: dict = {}               # (person, item) → monotonic time it was last read ahead for
+
+
+def _watchable(eps: list) -> list:
+    """Episodes there is a file for (not Jellyfin's "missing" placeholders), in order."""
+    from services.subtitles import readable
+    return [e for e in eps if e.get("LocationType") != "Virtual" and readable(e)]
+
+
+def _next_in(eps: list) -> Optional[dict]:
+    """Of a season's episodes (with the person's UserData): the one they'd
+    play, as Jellyfin's Play button does: a half-watched one, else the first
+    not watched, else the first."""
+    for e in eps:
+        u = e.get("UserData") or {}
+        if (u.get("PlaybackPositionTicks") or 0) > 0 and not u.get("Played"):
+            return e
+    return next((e for e in eps if not (e.get("UserData") or {}).get("Played")), eps[0] if eps else None)
+
+
+def read_ahead(db, jellyfin_user_id: str, item_id: str) -> int:
+    """Someone opened this show's, season's or episode's page: the episode
+    they'd play next (Jellyfin's Next Up: the resume point or next
+    unwatched; nothing watched: S01E01), the one before it (a partner to
+    compare with) and the next READ_AHEAD_NEXT are queued at READ_AHEAD,
+    below every play, so Skip intro is there when they press play (the
+    first episode anybody watched of a show never had it: an episode has no
+    intro until a partner is read). Jellyfin is asked as the person, so it
+    names only what they may watch. Returns how many were queued."""
+    uid = (jellyfin_user_id or "").replace("-", "").lower()
+    item_id = (item_id or "").replace("-", "").lower()
+    if not uid or not item_id:
+        return 0
+    now = time.monotonic()
+    if now - _opened.get((uid, item_id), -READ_AHEAD_EVERY_S) < READ_AHEAD_EVERY_S:
+        return 0
+    if len(_opened) > 5000:
+        _opened.clear()
+    _opened[(uid, item_id)] = now
+    try:
+        return _read_ahead(db, uid, item_id)
+    except Exception:
+        _opened.pop((uid, item_id), None)       # Jellyfin didn't answer: opening it again tries again
+        raise
+
+
+def _read_ahead(db, uid: str, item_id: str) -> int:
+    import requests
+    from services.subtitles import _episode_name, _jellyfin
+    url, key = _jellyfin(db)
+    if not url or not key:
+        return 0
+
+    def get(path: str, **params) -> dict:
+        r = requests.get(f"{url}{path}", params={"userId": uid, "Fields": "Path", "EnableImages": "false", **params},
+                         headers=jf_headers(key), timeout=20)
+        r.raise_for_status()
+        return r.json() or {}
+
+    items = get("/Items", Ids=item_id, EnableUserData="false").get("Items") or []
+    if not items:
+        return 0
+    item = items[0]
+    kind = item.get("Type")
+    if kind == "Episode":
+        target = item
+    elif kind == "Season":
+        eps = _watchable(get(f"/Shows/{item.get('SeriesId')}/Episodes", seasonId=item["Id"]).get("Items") or [])
+        target = _next_in(eps)
+    elif kind == "Series":
+        up = get("/Shows/NextUp", seriesId=item["Id"], limit=1, enableResumable="true",
+                 disableFirstEpisode="false").get("Items") or []
+        target = next(iter(_watchable(up)), None)
+        if not up:                              # S01E01 only for a show not started; a next one without a file: nothing
+            eps = _watchable(get(f"/Shows/{item['Id']}/Episodes").get("Items") or [])
+            target = next((e for e in eps if (e.get("ParentIndexNumber") or 0) >= 1), eps[0] if eps else None)
+    else:
+        return 0
+    if not target or not _watchable([target]) or not target.get("SeasonId") or not target.get("SeriesId"):
+        return 0
+    eps = _watchable(get(f"/Shows/{target['SeriesId']}/Episodes", seasonId=target["SeasonId"],
+                         EnableUserData="false").get("Items") or [])
+    ids = [e["Id"] for e in eps]
+    at = ids.index(target["Id"]) if target["Id"] in ids else None
+    picked = [target] if at is None else eps[max(0, at - 1):at + 1 + READ_AHEAD_NEXT]
+    ids_of = {e["Id"].replace("-", "").lower(): e for e in picked}
+    now = datetime.utcnow()
+    known = {j.jellyfin_item_id: j for j in db.query(SegmentJob).filter(SegmentJob.jellyfin_item_id.in_(list(ids_of))).all()}
+    new = [i for i in ids_of if i not in known or (known[i].state == "failed" and (
+        known[i].finished_at is None or now - known[i].finished_at >= FAILED_RETRY_AFTER))]   # what queue() will take
+    if new:                                     # room only for what isn't read or waiting already
+        _trim_read_ahead(db, room=len(new), keep=set(ids_of))
+    for e in picked:
+        queue(db, e["Id"], READ_AHEAD, target["SeasonId"], _episode_name(e))
+    # One open, one place in line, read in this order (the worker takes the
+    # newest queued_at first): the episode they'd play, its partner before
+    # it, then the next ones; each a microsecond older than the one before.
+    first = target["Id"].replace("-", "").lower()
+    order = [first] + [i for i in ids_of if i != first]    # ids: target and picked come from different answers
+    stamp = datetime.utcnow()
+    for n, iid in enumerate(order):
+        (db.query(SegmentJob).filter(SegmentJob.jellyfin_item_id == iid,
+                                     SegmentJob.state == "queued", SegmentJob.priority >= READ_AHEAD)
+         .update({"queued_at": stamp - timedelta(microseconds=n)}, synchronize_session=False))
+    db.commit()
+    logger.info(f"[Skip] read ahead for an opened page: {_episode_name(target)}, {len(new)} of {len(picked)} new")
+    return len(new)
+
+
+def read_ahead_soon(jellyfin_user_id: str, item_id: str) -> None:
+    """read_ahead in a thread of its own (a page that shouldn't wait for Jellyfin's answers)."""
+    import threading
+
+    def run():
+        db = SessionLocal()
+        try:
+            read_ahead(db, jellyfin_user_id, item_id)
+        except Exception as e:
+            logger.info(f"[Skip] {item_id}: not read ahead ({type(e).__name__})")
+        finally:
+            db.close()
+    threading.Thread(target=run, name="skip-read-ahead", daemon=True).start()
+
+
+def _trim_read_ahead(db, room: int = 0, keep: frozenset = frozenset()) -> int:
+    """Read-ahead never grows into a backlog: waiting read-ahead jobs older
+    than READ_AHEAD_KEEP go, and the oldest beyond READ_AHEAD_MAX_QUEUED
+    (leaving `room` for the ones about to be queued; `keep`, that open's
+    own episodes, aren't counted or dropped). A job a play raised isn't
+    READ_AHEAD any more, so it stays."""
+    waiting = (db.query(SegmentJob).filter(SegmentJob.state == "queued", SegmentJob.priority >= READ_AHEAD)
+               .order_by(SegmentJob.queued_at.desc(), SegmentJob.id.desc()).all())
+    room += sum(j.jellyfin_item_id in keep for j in waiting)      # they stay waiting, so count in the 12
+    waiting = [j for j in waiting if j.jellyfin_item_id not in keep]
+    cutoff = datetime.utcnow() - READ_AHEAD_KEEP
+    gone = [j for n, j in enumerate(waiting)
+            if (j.queued_at and j.queued_at < cutoff) or n >= max(0, READ_AHEAD_MAX_QUEUED - room)]
+    if not gone:
+        return 0
+    # Conditions again in the DELETE: a play may have raised one, or the
+    # worker started it, since they were read.
+    n = (db.query(SegmentJob).filter(SegmentJob.id.in_([j.id for j in gone]), SegmentJob.state == "queued",
+                                     SegmentJob.priority >= READ_AHEAD).delete(synchronize_session=False))
+    db.commit()
     return n
 
 
@@ -427,13 +622,21 @@ def prune_job() -> None:
         db.close()
 
 
-async def run_job(job_id: int) -> list:
-    """Read one title's ends; returns the items whose segments changed."""
+class _PutBack(Exception):
+    pass
+
+
+async def run_job(job_id: int, yielding: bool = False) -> Optional[list]:
+    """Read one title's ends; returns the items whose segments changed.
+    `yielding` (a read-ahead job): a play's job queued during the read
+    (read_ends, the long part) stops it and puts it back: None."""
     from services import subtitles as S
     db = SessionLocal()
     changed = []
     try:
         job = db.get(SegmentJob, job_id)
+        if job is None or job.state != "queued":
+            return []                           # dropped (_trim_read_ahead) or taken meanwhile
         job.state, job.attempts = "running", (job.attempts or 0) + 1
         db.commit()
         me = job.jellyfin_item_id
@@ -460,12 +663,13 @@ async def run_job(job_id: int) -> list:
             for kind, span in marks.items():
                 if _save(db, me, kind, D.credits_end(span, duration) if kind == "credits" else span, "chapters"):
                     changed.append(me)
+            db.commit()                         # no write transaction held through the read: queue() in a request thread would wait on it
             if not ({"intro", "credits"} <= set(marks)):
                 from services import watch_prefs
                 audio = audio_tracks(streams, watch_prefs.household_languages(db))
                 video = any(s.get("codec_type") == "video" for s in streams)
-                heads, tails, tail_start, frames = await read_ends(source, title is not None, duration, me, audio,
-                                                                   video=video)
+                reading = read_ends(source, title is not None, duration, me, audio, video=video)
+                heads, tails, tail_start, frames = await (_unless_play(reading, job_id) if yielding else reading)
                 for end, points in (("head", heads), ("tail", tails)):
                     for n, raw in enumerate(points):
                         _save_points(_track_file(me, end, n), raw)
@@ -488,6 +692,15 @@ async def run_job(job_id: int) -> list:
                      for r in db.query(MediaSegment).filter(MediaSegment.jellyfin_item_id == me).all()}
             logger.info(f"[Skip] {job.name or me}: " + (", ".join(f"{k} {a:.0f}-{b:.0f} s ({s})" for k, (a, b, s) in found.items())
                                                        or "nothing found yet (needs another episode to compare)"))
+        except _PutBack:
+            # A play came while a read-ahead read: back in the queue as it
+            # was, not an attempt; what chapters gave is published now.
+            job.state, job.attempts = "queued", max(0, (job.attempts or 1) - 1)
+            db.commit()
+            logger.info(f"[Skip] {job.name or me}: read-ahead put back, a play goes first")
+            if changed:
+                await asyncio.to_thread(tell_jellyfin, db, sorted(set(changed)))
+            return None
         except _Gone:
             db.rollback()
             label = job.name or me
@@ -532,9 +745,91 @@ def _requeue_cut() -> None:
         db.close()
 
 
+def _provider_busy() -> bool:
+    """Something plays or records (provider_activity.something_busy): read-ahead waits."""
+    from services import provider_activity
+    db = SessionLocal()
+    try:
+        return provider_activity.something_busy(db)
+    finally:
+        db.close()
+
+
+def _play_queued(db) -> bool:
+    return db.query(SegmentJob).filter(SegmentJob.state == "queued",
+                                       SegmentJob.priority < READ_AHEAD).first() is not None
+
+
+def _play_waiting(running_id: int) -> bool:
+    """A play's job waits while a read-ahead job is still reading (not yet
+    working out its season): a queued job more urgent than the running one.
+    Not when they pressed play on the episode being read (WATCHING): it
+    goes on. A neighbour a play raised to SEASON still yields to the
+    played episode itself."""
+    db = SessionLocal()
+    try:
+        if running_id is None:
+            return _play_queued(db)
+        running = db.get(SegmentJob, running_id)
+        if running is None or running.state != "running" or running.priority <= WATCHING:
+            return False
+        return db.query(SegmentJob).filter(SegmentJob.state == "queued",
+                                           SegmentJob.priority < min(running.priority, READ_AHEAD)).first() is not None
+    finally:
+        db.close()
+
+
+async def _wait_wake(timeout: float, clear: bool = True) -> None:
+    if clear:
+        _wake.clear()
+    try:
+        await asyncio.wait_for(_wake.wait(), timeout)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _unless_play(reading, job_id: int):
+    """Await a read-ahead job's read (read_ends); a play's job queued
+    meanwhile stops it (ffmpeg killed, its files gone): _PutBack."""
+    task = asyncio.ensure_future(reading)
+    try:
+        while True:
+            waiter = asyncio.ensure_future(_wake.wait())
+            try:
+                await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiter.cancel()
+            if task.done():
+                return task.result()
+            _wake.clear()
+            try:
+                play = await asyncio.to_thread(_play_waiting, job_id)
+            except Exception as e:              # a brief database hiccup doesn't cost a good read
+                logger.info(f"[Skip] couldn't check for a play, reading on: {type(e).__name__}")
+                play = False
+            if play:
+                if task.done():                 # it finished while we looked: keep the read
+                    return task.result()
+                raise _PutBack()
+    finally:                                    # every way out (put back, an error, cancelled): no ffmpeg left reading
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+async def _run_yielding(job_id: int) -> Optional[list]:
+    """run_job for a read-ahead job: not started when a play's job is
+    queued, put back when one comes during its read. None when so."""
+    _wake.clear()                               # cleared before looking: a play from now on wakes `_unless_play`
+    if await asyncio.to_thread(_play_waiting, None):
+        return None
+    return await run_job(job_id, yielding=True)
+
+
 async def _worker() -> None:
-    global _wake
-    _wake = asyncio.Event()
+    global _wake, _loop
+    _wake, _loop = asyncio.Event(), asyncio.get_running_loop()
     started = False
     while True:
         # As services/subtitles.py: a queue that can't be read for a moment
@@ -545,9 +840,13 @@ async def _worker() -> None:
                 started = True
             db = SessionLocal()
             try:
-                job = (db.query(SegmentJob).filter(SegmentJob.state == "queued")
-                       .order_by(SegmentJob.priority, SegmentJob.queued_at, SegmentJob.id).first())
-                job_id = job.id if job else None
+                _trim_read_ahead(db)                # none older than READ_AHEAD_KEEP is started
+                job = (db.query(SegmentJob).filter(SegmentJob.state == "queued", SegmentJob.priority < READ_AHEAD)
+                       .order_by(SegmentJob.priority, SegmentJob.queued_at, SegmentJob.id).first()
+                       # read-ahead: the page opened last first (its episode first, see _read_ahead)
+                       or db.query(SegmentJob).filter(SegmentJob.state == "queued", SegmentJob.priority >= READ_AHEAD)
+                       .order_by(SegmentJob.queued_at.desc(), SegmentJob.id).first())
+                job_id, ahead = (job.id, job.priority >= READ_AHEAD) if job else (None, False)
             finally:
                 db.close()
         except Exception as e:
@@ -555,14 +854,17 @@ async def _worker() -> None:
             await asyncio.sleep(30)
             continue
         if job_id is None:
-            _wake.clear()
-            try:
-                await asyncio.wait_for(_wake.wait(), 600)
-            except asyncio.TimeoutError:
-                pass
+            await _wait_wake(600)
             continue
         try:
-            changed = await run_job(job_id)
+            if ahead:
+                _wake.clear()                       # before asking: a play queued meanwhile wakes the wait at once
+                if await asyncio.to_thread(_provider_busy):
+                    await _wait_wake(BUSY_POLL_S, clear=False)
+                    continue
+            changed = await (_run_yielding(job_id) if ahead else run_job(job_id))
+            if changed is None:
+                continue                            # put back for a play: no pause
             if changed:
                 db = SessionLocal()
                 try:

@@ -256,6 +256,21 @@ def queue_list(db: Session = Depends(get_db)):
 
 # ── Skip intro / Skip credits (services/segments.py) ────────────────────────
 
+@router.post("/api/segments/opened/{item_id}")
+async def segments_opened(item_id: str, db: Session = Depends(get_db),
+                          user: TentacleUser = Depends(get_user_from_request)):
+    """The plugin: someone opened this show's, season's or episode's page.
+    The episode they'd play next is read ahead, below every play
+    (services/segments.py read_ahead), so Skip intro is there when they press play."""
+    from services import segments
+    try:
+        n = await asyncio.to_thread(segments.read_ahead, db, user.jellyfin_user_id, item_id)
+    except Exception as e:
+        logger.info(f"[Skip] {item_id}: not read ahead ({type(e).__name__})")
+        raise HTTPException(503, "Jellyfin didn't answer; try again")   # the plugin tells it again on the next open
+    return {"queued": n}
+
+
 @router.get("/api/segments/{item_id}")
 def segments_for(item_id: str, db: Session = Depends(get_db)):
     """The plugin's media segment provider (Jellyfin calls it with no person
