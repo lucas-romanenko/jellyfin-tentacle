@@ -1093,6 +1093,7 @@ def list_match_suspects(db: Session = Depends(get_db)):
         "tmdb_id": r.tmdb_id, "media_type": r.media_type, "title": r.title,
         "expected_minutes": r.expected_minutes, "actual_minutes": r.actual_minutes,
         "jellyfin_item_id": r.jellyfin_item_id, "poster_path": posters.get(r.tmdb_id), "reason": r.reason,
+        "detail": r.detail, "suggested_tmdb_id": r.suggested_tmdb_id,
         "detected_at": r.detected_at.isoformat() + "Z" if r.detected_at else None,
     } for r in rows]}
 
@@ -1123,8 +1124,14 @@ def undo_follow(tmdb_id: int, db: Session = Depends(get_db),
 
 @router.post("/match-suspects/check", dependencies=[Depends(require_admin)])
 def check_match_suspects_now(db: Session = Depends(get_db)):
+    from services.stream_evidence import TMDB_MANUAL_CAP, check_stream_evidence
     from services.wrong_match import check_runtime_mismatches
-    return check_runtime_mismatches(db)
+    result = check_runtime_mismatches(db)
+    evidence = check_stream_evidence(db, cap=TMDB_MANUAL_CAP, wait=False)
+    from services import live_updates
+    live_updates.publish("health", admins=True)
+    return {**result, "evidence": evidence,
+            "flagged": (result.get("flagged") or 0) + (evidence.get("flagged") or 0)}
 
 
 @router.get("/blocked-streams", dependencies=[Depends(require_admin)])

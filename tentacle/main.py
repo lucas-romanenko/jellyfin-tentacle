@@ -331,15 +331,14 @@ def _run_scheduled_sync():
             _rollback(db)
             logger.error(f"Carrying saved watched state over failed: {e}")
 
+        wrong_new = 0   # films newly flagged as possibly the wrong one, by either check
         # Flag VOD movies that play a different film than their label (found
         # once Jellyfin has probed them on first play). Same slot as the sweep:
         # it reads the whole movie library.
         try:
             from services.wrong_match import check_runtime_mismatches
             found = check_runtime_mismatches(db)
-            if found.get("flagged"):
-                log_activity(db, "wrong_match", f"{found['flagged']} VOD movie(s) may be the wrong film — "
-                                                f"see Library → Possible wrong movies")
+            wrong_new += found.get("flagged") or 0
         except Exception as e:
             _rollback(db)
             logger.error(f"Wrong-match check failed: {e}")
@@ -403,6 +402,23 @@ def _run_scheduled_sync():
         except Exception as e:
             _rollback(db)
             logger.error(f"VOD sweep failed: {e}")
+
+        # Possible wrong movies from what the provider itself says about each
+        # stream (#309): no provider request, TMDB only for contradicted titles,
+        # capped. After the guide, so it never delays the EPG.
+        try:
+            from services.stream_evidence import check_stream_evidence
+            wrong_new += check_stream_evidence(db).get("flagged") or 0
+        except Exception as e:
+            _rollback(db)
+            logger.error(f"Wrong-movie evidence check failed: {e}")
+        if wrong_new:
+            try:
+                from services.wrong_match import tell_admins_new_suspects
+                tell_admins_new_suspects(db, wrong_new)
+            except Exception as e:
+                _rollback(db)
+                logger.error(f"Telling the admins about possible wrong movies failed: {e}")
 
         # Repair season-folder ownership on hybrid shows (no-op unless PUID set)
         try:

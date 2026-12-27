@@ -2475,6 +2475,13 @@ def sync_provider(
             run.movies_skipped = m_stats["skipped"]
             new_movies_feed = m_feed
             category_stats.update(m_cat_stats)
+            # Keep the label and TMDB id of every listed stream (#309), in a
+            # session of its own: it never fails or rolls back the sync.
+            if m_cleanup and m_cleanup.get("evidence") is not None:
+                from services.stream_evidence import record_listing
+                db.commit()
+                record_listing(db, provider.id, m_cleanup.pop("evidence"),
+                               complete=bool(m_cleanup.get("fetch_ok")) and not m_cleanup.get("unread"))
             if isinstance(client, XtreamClient):
                 # Other-language copies as versions of the same films (#957).
                 # Never fails the run: what it can't read stays as it was.
@@ -3019,6 +3026,7 @@ def _sync_movies(
     logger.info(f"Movies: {len(whitelisted_cats)} whitelisted categories")
     failed_lookups = _FailedLookups(db, provider.id, "movie")
     lookup_now = datetime.utcnow()
+    evidence_entries = []   # (stream key, label, provider's TMDB id) of every listed stream (#309)
 
     stats = {"new": 0, "existing": 0, "failed": 0, "skipped": 0}
     feed = []
@@ -3414,10 +3422,13 @@ def _sync_movies(
 
         total_in_cat = len(streams)
         for listed in streams:
-            ref = _play_ref(client.movie_stream_url(listed.get("stream_id"),
-                                                    listed.get("container_extension", "mp4")))
+            listed_url = client.movie_stream_url(listed.get("stream_id"), listed.get("container_extension", "mp4"))
+            ref = _play_ref(listed_url)
             if ref:
                 listed_refs.add(ref)
+            # What the provider says about it, kept for the wrong-movie check (#309)
+            evidence_entries.append((stream_key_for_url(listed_url), listed.get("name"),
+                                     _provider_tmdb_hint(listed)))
             if relist_rows:
                 listed_keys.add(_key_of(listed))
                 listed_labels.setdefault(_stream_label(listed), set()).add(_key_of(listed))
@@ -3830,7 +3841,8 @@ def _sync_movies(
         logger.info(f"[Sync] Skipped {blocked_skips} blocked (mislabelled) stream(s) from {provider.name}")
     _save_failed_lookups(db, failed_lookups, "movie")
     return stats, feed, category_stats, {"seen_ids": seen_ids_all, "fetch_ok": fetch_ok,
-                                          "categories": len(whitelisted_cats), "unread": unread}
+                                          "categories": len(whitelisted_cats), "unread": unread,
+                                          "evidence": evidence_entries}
 
 
 def _episode_refs(client, episodes) -> set:
