@@ -117,6 +117,69 @@ class Matching(unittest.TestCase):
         self.assertEqual(D.Matcher("me", a).add("other", b), [])
 
 
+class ProgrammeTwice(unittest.TestCase):
+    """The programme itself in two recordings isn't an ad: the end of one recording is
+    the start of the next (padding), or the same episode or game is recorded again."""
+
+    setUp, _points = Matching.setUp, Matching._points
+
+    def _breaks(self, me, other, off=()):
+        m = D.Matcher("me", me)
+        m.add("other", other)
+        seconds = int(len(me) * D.POINT_S)
+        blacks = [_black(t) for a, b in off for t in (a, b)]
+        return [(s, e) for s, e, _ in D.detect(seconds, blacks, [], _logo(seconds, list(off)), m.runs, "me")]
+
+    def _same(self, got, want):
+        self.assertEqual(len(got), len(want), got)
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g[0], w[0], delta=2)
+            self.assertAlmostEqual(g[1], w[1], delta=2)
+
+    def test_the_end_of_one_recording_is_the_start_of_the_next(self):
+        for shared in (100, 300, 420):
+            first, second = self._points(_at(1920)), self._points(_at(1920))
+            second[:_at(shared)] = first[-_at(shared):]
+            self.assertEqual(self._breaks(first, second), [], shared)
+            self.assertEqual(self._breaks(second, first), [], shared)
+
+    def test_an_ad_beside_the_shared_part_is_still_found(self):
+        first, second = self._points(_at(1920)), self._points(_at(1920))
+        second[:_at(300)] = first[-_at(300):]
+        second[_at(900):_at(960)] = first[_at(700):_at(760)]
+        self._same(self._breaks(first, second), [(700, 759)])
+        self._same(self._breaks(second, first), [(900, 959)])
+
+    def test_an_episode_shown_again_with_other_ads(self):
+        # three parts of 6 min; the second showing starts 2 min later and its breaks are longer
+        parts = [self._points(_at(360)) for _ in range(3)]
+        ad = self._points(_at(60))
+
+        def showing(lead, ads):
+            out = self._points(_at(lead))
+            for i, part in enumerate(parts):
+                out.extend(part)
+                out.extend(self._points(_at(ads)))
+                if i == 1:
+                    out.extend(ad)
+                    out.extend(self._points(_at(ads)))
+            out.extend(self._points(_at(300)))
+            return out
+        one, two = showing(300, 120), showing(420, 200)
+        # only the ad both showings carry: 300 + 360 + 120 + 360 + 120 = 1260 in the first
+        self._same(self._breaks(one, two), [(1260, 1319)])
+
+    def test_a_show_that_repeats_all_day_in_one_recording(self):
+        show = self._points(_at(1800))
+        rec = array("I", show + show + show[:_at(400)])
+        self.assertEqual(self._breaks(rec, self._points(_at(600))), [])
+
+    def test_two_minutes_of_ads_in_the_same_order_still_count(self):
+        a, b = self._points(_at(3600)), self._points(_at(3600))
+        b[_at(2500):_at(2620)] = a[_at(1000):_at(1120)]
+        self._same(self._breaks(a, b, off=[(1000, 1120)]), [(1000, 1119)])
+
+
 class Logo(unittest.TestCase):
     def test_a_still_corner_is_the_logo(self):
         from PIL import Image, ImageDraw
