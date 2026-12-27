@@ -718,6 +718,13 @@ def radarr_webhook(payload: dict, request: Request, db: Session = Depends(get_db
             if late or again:    # after the message is stored: the next look may find it
                 late_imports.wait_for("movie", tmdb_id, title)
             ready = bool(jf_item)
+            if event_type == "Download" and jf_item:
+                # "Get a better copy" (#906): the download replaces the stream now.
+                try:
+                    from services import better_copy
+                    better_copy.settle(db, tmdb_id)
+                except Exception as e:
+                    logger.warning(f"[Radarr webhook] better copy of '{title}' not settled: {e}")
 
             # Activity log
             from models.database import log_activity as _log_act

@@ -2191,7 +2191,8 @@ var Details = {
                     .then(function(r) { return r.ok ? r.json() : null; })
                     .then(function(detail) {
                         self._buildMoreMenu(item, user, detail && detail.can_delete, detail && detail.can_report_wrong,
-                            item.Type === 'Movie' && detail && detail.can_replace);
+                            item.Type === 'Movie' && detail && detail.can_replace,
+                            item.Type === 'Movie' && detail && detail.can_better_copy ? detail : null);
                     })
                     .catch(function() {
                         self._buildMoreMenu(item, user, false);
@@ -2228,7 +2229,7 @@ var Details = {
         return /\.strm$/i.test(path);
     },
 
-    _buildMoreMenu: function(item, user, tentacleCanDelete, tentacleCanReportWrong, tentacleCanReplace) {
+    _buildMoreMenu: function(item, user, tentacleCanDelete, tentacleCanReportWrong, tentacleCanReplace, tentacleBetterCopy) {
         var self = this;
         var policy = (user && user.Policy) || {};
         var isAdmin = policy.IsAdministrator || false;
@@ -2287,6 +2288,14 @@ var Details = {
         // the release it came from, delete the file, search for another.
         if (tentacleCanReplace) {
             menuItems.push({ id: 'badcopy', name: 'Bad copy? Get another one', icon: '<svg viewBox="0 -960 960 960" fill="currentColor"><path d="M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z"/></svg>' });
+        }
+
+        // Get a better copy (#906) — a film that plays from a provider stream and
+        // has no download: download it at a quality picked from Radarr's list; the
+        // download then replaces the stream and stays. A request like any other.
+        if (tentacleBetterCopy) {
+            this._betterCopyDetail = tentacleBetterCopy;
+            menuItems.push({ id: 'bettercopy', name: 'Get a better copy', icon: '<svg viewBox="0 -960 960 960" fill="currentColor"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>' });
         }
 
         // Wrong movie — admin, IPTV (VOD) movie: the provider's stream is a different
@@ -2502,6 +2511,9 @@ var Details = {
             case 'badcopy':
                 self.confirmReplace(item);
                 break;
+            case 'bettercopy':
+                self.showBetterCopy(item, self._betterCopyDetail || {});
+                break;
         }
     },
 
@@ -2679,6 +2691,94 @@ var Details = {
 
         document.body.appendChild(overlay);
         load('');
+    },
+
+    // What Jellyfin already knows about the stream, without opening it:
+    // "1080p · 3.5 Mbps", or null when nobody has played it yet.
+    _streamQuality: function(item) {
+        var src = item.MediaSources && item.MediaSources[0];
+        var streams = (src && src.MediaStreams) || item.MediaStreams || [];
+        var video = null;
+        for (var i = 0; i < streams.length; i++) { if (streams[i].Type === 'Video') { video = streams[i]; break; } }
+        if (!video || !video.Width) return null;
+        var w = video.Width, h = video.Height || 0;
+        var res = (w >= 3200 || h >= 1800) ? '2160p' : (w >= 1800 || h >= 1000) ? '1080p' : (w >= 1200 || h >= 700) ? '720p' : (h ? h + 'p' : 'SD');
+        var bps = video.BitRate || (src && src.Bitrate) || 0;
+        return res + (bps ? ' \u00b7 ' + (bps / 1e6).toFixed(1) + ' Mbps' : '');
+    },
+
+    showBetterCopy: function(item, detail) {
+        var self = this;
+        var tmdbId = item.ProviderIds && item.ProviderIds.Tmdb;
+        if (!tmdbId) return;
+        var uid = (window.ApiClient && window.ApiClient.getCurrentUserId) ? window.ApiClient.getCurrentUserId() : '';
+        var ask = detail.request_mode === 'ask';
+        var quality = this._streamQuality(item);
+        var overlay = document.createElement('div');
+        overlay.className = 'moonfin-more-overlay';
+        overlay.innerHTML = '<div class="moonfin-more-menu">' +
+            '<h3 class="moonfin-more-title">Get a better copy</h3>' +
+            '<p style="color:rgba(255,255,255,0.75);margin:0 0 14px;text-align:center;line-height:1.5"><strong>' + this.esc(item.Name || 'This film') + '</strong> plays from the provider\u2019s stream' +
+                (quality ? ' (' + this.esc(quality) + ')' : ' (its quality isn\u2019t known until someone plays it)') + '.<br>' +
+                '<span style="font-size:13px;color:rgba(255,255,255,0.55)">A download is searched for at the quality you pick. The stream keeps playing until it\u2019s in; then the download takes its place, with your progress, and is kept.' +
+                (ask ? ' Your request waits for ' + this.esc(detail.approver || 'an admin') + ' first.' : '') + '</span></p>' +
+            '<label style="display:block;font-size:12px;color:rgba(255,255,255,.6);margin:0 0 4px">Quality</label>' +
+            '<select class="tbc-profile" style="width:100%;margin:0 0 18px;padding:8px;background:#222;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px"><option value="">Loading\u2026</option></select>' +
+            '<div style="display:flex;gap:12px;justify-content:center">' +
+                '<button class="moonfin-more-item moonfin-focusable tbc-cancel" tabindex="0"><span class="moonfin-more-item-text">Cancel</span></button>' +
+                '<button class="moonfin-more-item moonfin-focusable tbc-go" tabindex="0"><span class="moonfin-more-item-text">' + (ask ? 'Request it' : 'Get it') + '</span></button>' +
+            '</div>' +
+        '</div>';
+        var close = function() {
+            if (overlay._escHandler) document.removeEventListener('keydown', overlay._escHandler, true);
+            overlay.remove();
+        };
+        overlay._escHandler = function(e) {
+            if (e.key === 'Escape' || e.keyCode === 27 || e.keyCode === 461 || e.keyCode === 10009) {
+                e.preventDefault(); e.stopPropagation(); close();
+            }
+        };
+        document.addEventListener('keydown', overlay._escHandler, true);
+        overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
+        overlay.querySelector('.tbc-cancel').addEventListener('click', close);
+        var sel = overlay.querySelector('.tbc-profile');
+        fetch(self.getServerUrl() + '/TentacleDiscover/RadarrProfiles?userId=' + encodeURIComponent(uid), { headers: self.getAuthHeaders() })
+            .then(function(r) { return r.ok ? r.json() : []; })
+            .then(function(profiles) {
+                profiles = Array.isArray(profiles) ? profiles : [];
+                var def = null, html = '';
+                for (var i = 0; i < profiles.length; i++) { if (profiles[i].is_default) { def = profiles[i]; break; } }
+                html = '<option value="">' + (def ? 'Default \u2014 ' + self.esc(def.name) : 'Default') + '</option>';
+                for (var j = 0; j < profiles.length; j++) {
+                    if (profiles[j].is_default) continue;
+                    html += '<option value="' + self.esc(String(profiles[j].id)) + '">' + self.esc(profiles[j].name) + '</option>';
+                }
+                sel.innerHTML = html;
+            })
+            .catch(function() { sel.innerHTML = '<option value="">Default</option>'; });
+        var go = overlay.querySelector('.tbc-go');
+        go.addEventListener('click', function() {
+            if (go.disabled) return;
+            go.disabled = true;
+            go.querySelector('.moonfin-more-item-text').textContent = 'Working\u2026';
+            var body = { tmdb_ids: [parseInt(tmdbId, 10)], better_copy: true };
+            if (sel.value) body.quality_profile_override = parseInt(sel.value, 10);
+            fetch(self.getServerUrl() + '/TentacleDiscover/AddToRadarr?userId=' + encodeURIComponent(uid), {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, self.getAuthHeaders()),
+                body: JSON.stringify(body)
+            }).then(function(resp) {
+                return resp.json().catch(function() { return {}; }).then(function(out) {
+                    close();
+                    if (!resp.ok) { self.showToast((out && out.detail) || ('Failed (HTTP ' + resp.status + ')')); return; }
+                    if (out.pending) { self.showToast(out.detail || 'Request sent'); return; }
+                    if (out.added || out.already_exists) { self.showToast('Looking for a better copy. The stream plays until it\u2019s in.'); return; }
+                    self.showToast(out.detail || 'Radarr didn\u2019t take it');
+                });
+            }).catch(function() { close(); self.showToast("Can't reach the server right now"); });
+        });
+        document.body.appendChild(overlay);
+        setTimeout(function() { sel.focus(); }, 50);
     },
 
     confirmReplace: function(item) {

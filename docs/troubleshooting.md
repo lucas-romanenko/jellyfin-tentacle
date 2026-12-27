@@ -88,6 +88,10 @@ Activity lists episodes of the shows Sonarr is monitoring that air in the next s
 
 Use **Bad copy? Get another one**: in Jellyfin it's in the title's **⋯** menu (for a movie, or for a single downloaded episode), on the TV it's the **Bad copy?** button, and on the dashboard it's on the movie's detail, or the **↻** next to a downloaded episode. Tentacle marks the release the file came from as failed in Radarr/Sonarr (which blocklists it, so it isn't picked again), deletes the file and searches for a different one. The title shows under Activity → Searching until the new copy arrives, and whoever requested it is told when it's ready. Admins can do this for anything downloaded; everyone else for titles they requested. IPTV streams aren't downloads. For those, use **Wrong movie? Fix it**.
 
+### A film's stream looks poor (blocky, low bitrate)
+
+Use **Get a better copy** in the film's **⋯** menu in Jellyfin. It is offered for a film that plays from your IPTV provider and has no download yet. The dialog shows what Jellyfin knows about the stream (for example "1080p · 3.5 Mbps"; nothing until someone has played it) and lets you pick a quality profile from Radarr's list. Radarr then looks for a download; the stream keeps playing meanwhile. When the download is in, it takes the stream's place: watched state and progress move over, the stream's files go, and the nightly sync doesn't bring the stream back. The duplicates rule keeps it in every mode, also when the rule is off, and Radarr's entry gets the tag `tentacle-keep`, so a cleaner outside Tentacle (Janitorr's exclusion tags, for example) can be told to leave it. It is a request like any other: if your requests wait for an admin, this one does too. If nothing is found in 14 days you're told once; the stream plays as before and Radarr keeps looking. For a show, use **Download More** on the show's page: downloaded episodes replace their streams the same way.
+
 ### Discover or Activity says "Tentacle is busy" or "Can't reach Tentacle"
 
 The Jellyfin plugin couldn't get an answer from the Tentacle dashboard, so it says why instead of showing an empty page:

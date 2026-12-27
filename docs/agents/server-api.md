@@ -153,7 +153,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | POST | `/api/library/wrong-match/movie/{tmdb_id}` | admin | library.py:report_wrong_match |
 | GET | `/api/lists` | user | lists.py:get_lists |
 | POST | `/api/lists` | user | lists.py:create_list |
-| POST | `/api/lists/add-to-radarr` | user | lists.py:add_to_radarr |
+| POST | `/api/lists/add-to-radarr` | user | lists.py:add_to_radarr (`better_copy: true`: "Get a better copy", #906, services/better_copy.py) |
 | POST | `/api/lists/add-to-sonarr` | user | lists.py:add_to_sonarr |
 | GET | `/api/lists/radarr-folders` | user | lists.py:radarr_folders |
 | GET | `/api/lists/radarr-profiles` | user | lists.py:radarr_profiles |
