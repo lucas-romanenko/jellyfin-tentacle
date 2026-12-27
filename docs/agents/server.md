@@ -1654,7 +1654,7 @@ User docs: `docs/features/live-tv.md`.
   frames each, begun 2 frames apart: Sportsnet Ontario, 2026-12-27), which
   match none sent. `_settle` drops such a PES when it isn't later than the
   sound sent last and all its ES bytes went out in one go (`_sound`: the
-  last 2 MB per track; `_overlap` keeps them seamless over a join). The PES
+  last 4 MB per track; `_overlap` keeps them seamless over a join). The PES
   that straddles the join goes out whole: a few frames of sound twice.
 - A viewer's stream starts on a keyframe with sound (`services/ts_start.py`,
   `AvStart` in `_subscriber_body`). Some encoders mux the audio seconds
