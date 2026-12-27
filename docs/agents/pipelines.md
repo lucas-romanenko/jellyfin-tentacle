@@ -572,7 +572,7 @@ order).
   the cached details; details without `trailer_v` = TRAILER_VERSION are
   fetched again, and so are details whose extra request TMDB didn't
   answer (no `trailer_v` kept).
-- `.nfo`: `<trailer>plugin://plugin.video.youtube/?action=play_video&videoid=<key></trailer>`
+- `.nfo`: `<trailer>plugin://plugin.video.youtube/play/?video_id=<key></trailer>`
   (Jellyfin's saver's form; its reader turns it into the same watch URL
   its TMDB lookup adds, so no duplicates). Nothing when TMDB has nothing.
 - Titles Jellyfin already has: `services/trailer_check.py`, every 15 min,
