@@ -41,7 +41,7 @@ TIMER = {"Name": "Evening News", "ChannelName": "One", "Status": "New",
 
 
 def schedule(**answers):
-    return node(HARNESS % (json.dumps(answers), _function("load") + _function("renderSchedule")))
+    return node(HARNESS % (json.dumps(answers), _function("load") + _function("allRecordings") + _function("renderSchedule")))
 
 
 @unittest.skipUnless(HAVE_NODE, "node is not installed")

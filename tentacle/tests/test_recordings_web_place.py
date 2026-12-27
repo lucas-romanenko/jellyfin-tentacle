@@ -25,7 +25,7 @@ def _function(name):
     return SRC[start:SRC.index("\n  }\n", start) + 4]
 
 
-FUNCTIONS = ("routeTab", "routeShow", "onRoute", "keepScroll", "activate", "deactivate", "load",
+FUNCTIONS = ("routeTab", "routeShow", "onRoute", "keepScroll", "activate", "deactivate", "load", "allRecordings",
              "focusIn", "sameCards", "refocus")
 # Everything the click on a card does, up to the item itself.
 CLICK = SRC[SRC.index("    el.addEventListener('click', function (e) {"):SRC.index("      var a = e.target.closest('[data-item]');")]
@@ -40,7 +40,7 @@ document.body = { classList: { add: function () {}, remove: function () {} } };
 var R = { active: false, tab: 0, container: { style: {}, firstChild: null, querySelector: function () { return body; } },
   poll: 1, seq: 0, items: {}, show: null, last: null, key: '', y: {}, fromRows: false };
 var LOADING = 'Loading';
-var POLL_MS = 30000;
+var POLL_MS = 30000, PAGE = 300;
 function setInterval() { return 1; }
 function api() { return window.ApiClient; }
 function ensureContainer() {}
