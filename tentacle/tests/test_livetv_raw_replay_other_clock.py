@@ -297,10 +297,10 @@ def _piece(u: int) -> bytes:
     return b"\xff\xf1" + u.to_bytes(4, "big") + random.Random(u).randbytes(PIECE - 6)
 
 
-def repacked(begin: int, end: int, clock: int = 0, cc: int = 0, shift: int = 0):
+def repacked(begin: int, end: int, clock: int = 0, cc: int = 0, shift: int = 0, per_pes: int = PER_PES):
     """Units begin..end-1 of a channel as one edge group muxes them: a video
-    frame (one packet) and a sound frame each. The sound goes out PER_PES
-    frames to a PES packet, begun at the units that are `shift` mod PER_PES:
+    frame (one packet) and a sound frame each. The sound goes out `per_pes`
+    frames to a PES packet, begun at the units that are `shift` mod `per_pes`:
     groups pack the same sound at other places."""
     out, v, a = [], cc, cc
     pend = []
@@ -328,9 +328,9 @@ def repacked(begin: int, end: int, clock: int = 0, cc: int = 0, shift: int = 0):
         body = head + pes + b"VIDEO" + u.to_bytes(4, "big")
         out.append(body + bytes((u * 7 + j) & 0xFF for j in range(188 - len(body))))
         v += 1
-        if u % PER_PES == shift:
+        if u % per_pes == shift:
             flush()
-        if pend or u % PER_PES == shift:
+        if pend or u % per_pes == shift:
             pend.append(u)
     flush()
     return out
@@ -385,6 +385,16 @@ class SoundPackedOtherwise(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(clock=clock, shift=shift):
                     got, times = await self._sound(repacked(0, 400), repacked(200, 800, clock, 5, shift))
                     self.assertOnce(got, times, 0, 790)
+
+    async def test_a_longer_packet_begun_at_the_same_place_loses_nothing(self):
+        """4 frames to a PES before, 12 after (and 3 and 9): at the join the long one
+        begins where a short one sent began, and holds sound that never went out."""
+        for before, after in ((4, 12), (3, 9), (12, 4), (8, 9)):
+            for end in range(400, 412):
+                with self.subTest(before=before, after=after, end=end):
+                    got, _ = await self._sound(repacked(0, end, per_pes=before), repacked(204, 700, OTHER, 5, per_pes=after))
+                    self.assertLessEqual(set(range(0, 684)), set(got), "sound was lost")
+                    self.assertLessEqual(len(got) - len(set(got)), max(before, after))
 
     async def test_a_cut_during_the_replay_then_another(self):
         got, times = await self._sound(repacked(0, 400), repacked(200, 330, OTHER, 5, 2), repacked(230, 800, 0, 9, 5))

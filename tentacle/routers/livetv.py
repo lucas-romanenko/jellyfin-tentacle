@@ -284,8 +284,8 @@ _SPLICE_FRAMES_MAX = 16384              # frames remembered for it (~3.5 min of 
 # each, begun elsewhere): the time and first bytes of its PES then match none
 # that was sent. Such a PES is dropped when all its ES bytes went out in one go
 # before, and it isn't later than the sound sent last. This much of each
-# sound track sent is kept for it (2 min at 128 kb/s, 40 s at 384).
-_SPLICE_SOUND_BYTES = 2 * 1024 * 1024
+# sound track sent is kept for it (4 min at 128 kb/s, 50 s at 640).
+_SPLICE_SOUND_BYTES = 4 * 1024 * 1024
 _SPLICE_SOUND_BACK = 5 * 90000          # a step back of more than this is another clock, not a PES at a join
 _TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
@@ -596,9 +596,10 @@ class _ReplaySplicer:
         held, self._hold, self._proving = bytes(self._hold), None, False
         # The frame each PID had open when the last connection broke may be
         # torn: its copy here is dropped only if its ES bytes are the ones that went out.
+        # (Sound is judged so all the way: _mapped, _settle.)
         self._map = {"off": self._off, "keep": {}, "cc": {}, "rest": b"",
                      "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
-                              for pid, k in self._last_frame.items()},
+                              for pid, k in self._last_frame.items() if pid not in self._sound},
                      "held": {}, "held_at": {}, "count": 0,
                      # Sound PES held to their end -> may be dropped (not later
                      # than what was sent); PIDs whose sound has gone on.
@@ -659,18 +660,21 @@ class _ReplaySplicer:
                 if pid in done:
                     keep[pid] = True
                 seen[pid] = key[1]
-                if opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
-                    held[pid] = []      # the frame that may be torn: held to its end
-                    m["held_at"][pid] = m["count"]
-                elif keep[pid] and pid not in done and pid in self._sound and _is_sound(p, i):
+                if pid not in done and pid in self._sound and _is_sound(p, i):
+                    # Sound is judged by all its bytes: a PES begun where one
+                    # sent began can hold more of it.
+                    keep[pid] = True
                     sent, last = self._sound[pid]
                     earlier = not _ts_after(key[1], last)
                     if earlier or (pid not in m["goes_on"] and sent.rfind(_es_bytes(p)[:16]) >= 0):
-                        held[pid] = []  # sound maybe sent, packed otherwise (_settle)
+                        held[pid] = []  # maybe sent, packed otherwise (_settle)
                         m["held_at"][pid] = m["count"]
                         m["sound"][pid] = earlier
                     else:
                         m["goes_on"].add(pid)
+                elif opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
+                    held[pid] = []      # the frame that may be torn: held to its end
+                    m["held_at"][pid] = m["count"]
             elif p[1] & 0x40:
                 keep[pid] = True
             if not keep.get(pid, True):
@@ -722,8 +726,6 @@ class _ReplaySplicer:
             self._frames[key] = (True, self._frames.get(key, (False, None))[1])   # it went out whole after all
             self._skipped(188 * len(pkts))
             return
-        if pid in self._sound:
-            self._overlap(pid, held_es)
         for p in pkts:
             self._emit(p, pid, out)
 
