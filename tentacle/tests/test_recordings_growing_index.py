@@ -56,6 +56,11 @@ else if (mode == "once" || mode == "live")
     Console.WriteLine("#CODECS " + idx.Video + " " + string.Join(",", idx.Audio));
     Console.Write(idx.Playlist("rec.ts", mode == "once"));
 }
+else if (mode == "copyrule")
+{
+    int? first = args[2] == "-" ? null : int.Parse(args[2]);
+    Console.Write(GrowingCopyRule.MayUseList(args[1], first, long.Parse(args[3]), long.Parse(args[4])) ? "yes" : "no");
+}
 else if (mode == "range")
 {
     var (a, b) = GrowingIndex.ByteRange(args[1], long.Parse(args[2]));
@@ -107,7 +112,8 @@ class GrowingRecording(unittest.TestCase):
             f"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType>"
             f"<TargetFramework>net{major}.0</TargetFramework><Nullable>enable</Nullable>"
             f"<ImplicitUsings>enable</ImplicitUsings></PropertyGroup>"
-            f"<ItemGroup><Compile Include=\"{(PLUGIN / 'Services/GrowingIndex.cs').resolve()}\" /></ItemGroup></Project>")
+            f"<ItemGroup><Compile Include=\"{(PLUGIN / 'Services/GrowingIndex.cs').resolve()}\" />"
+            f"<Compile Include=\"{(PLUGIN / 'Services/GrowingCopyRule.cs').resolve()}\" /></ItemGroup></Project>")
         (d / "Program.cs").write_text(HARNESS)
         (d / "tmp").mkdir()
         cls.env = {**os.environ, "TMPDIR": str(d / "tmp"), "DOTNET_NOLOGO": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
@@ -139,6 +145,10 @@ class GrowingRecording(unittest.TestCase):
         mid = cls._packet_after(b, 1.0)
         cls.midgop = d / "midgop.ts"
         cls.midgop.write_bytes(a + b[mid:])
+        _ffmpeg(*src[:8], "-t", "30", *src[8:], "-output_ts_offset", "5000", "-mpegts_start_pid", "0x300",
+                str(d / "e.ts"))
+        cls.samepmt = d / "samepmt.ts"      # the same PMT PID and version 0, other stream PIDs
+        cls.samepmt.write_bytes(a + (d / "e.ts").read_bytes())
         _ffmpeg(*src[:8], "-t", "30", *src[8:], "-output_ts_offset", "5000", "-mpegts_pmt_start_pid", "0x1200",
                 "-mpegts_start_pid", "0x300", str(d / "c.ts"))
         cls.otherpids = d / "otherpids.ts"
@@ -233,6 +243,29 @@ class GrowingRecording(unittest.TestCase):
         self.assertEqual(1, sum(1 for s in segs if s[3]))
         self.assertAlmostEqual(90.0, sum(s[2] for s in segs), delta=1.5)
 
+    def test_a_re_dial_with_the_same_pmt_version_but_other_pids_keeps_growing(self):
+        segs = _segments(self.run_h("once", self.samepmt))
+        self.assertAlmostEqual(90.0, sum(s[2] for s in segs), delta=1.5)
+
+    def test_the_caught_up_mark_only_when_asked(self):
+        self.assertNotIn("#EXT-X-TENTACLE-CAUGHT-UP", self.run_h("live", self.plain))
+
+    def test_the_list_only_where_jellyfin_would_copy(self):
+        base = "/videos/x/live.m3u8?DeviceId=d&VideoCodec=h264&AudioCodec=aac&AudioStreamIndex=1&SegmentContainer=ts"
+        cases = [
+            ((base, "1", 0, 0), "yes"),
+            ((base + "&TranscodeReasons=ContainerNotSupported", "1", 0, 0), "yes"),
+            ((base + "&TranscodeReasons=ContainerNotSupported,ContainerBitrateExceedsLimit", "1", 0, 0), "no"),
+            ((base + "&TranscodeReasons=VideoProfileNotSupported", "1", 0, 0), "no"),
+            ((base + "&SubtitleMethod=Encode&SubtitleStreamIndex=3", "1", 0, 0), "no"),
+            ((base.replace("AudioStreamIndex=1", "AudioStreamIndex=2"), "1", 0, 0), "no"),   # the second language
+            ((base, "-", 0, 0), "yes"),
+            ((base, "1", 9_000_000, 3_000_000), "no"),        # a 3 Mbit/s cap, a 9 Mbit/s file
+            ((base, "1", 2_000_000, 3_000_000), "yes"),
+        ]
+        for (url, first, rate, cap), want in cases:
+            self.assertEqual(want, self.run_h("copyrule", url, first, rate, cap), url)
+
     def test_a_clock_step_is_a_discontinuity_and_the_lengths_stay_right(self):
         segs = _segments(self.run_h("once", self.joined))
         steps = [i for i, s in enumerate(segs) if s[3]]
@@ -315,13 +348,14 @@ class Wiring(unittest.TestCase):
 
     def test_only_what_a_browser_plays_as_it_is(self):
         # H.264 + AAC LC; anything else keeps Jellyfin's remux (it re-encodes what it must)
-        self.assertIn('=> video == "h264" && audio.Count > 0 && audio.All(a => a == "aac-lc");',
-                      PLUGIN_SRC["Services/GrowingRecordingWebFilter.cs"])
+        src = PLUGIN_SRC["Services/GrowingRecordingWebFilter.cs"]
+        self.assertIn('=> video == "h264" && audio.Count > 0 && audio.All(a => a == "aac-lc");', src)
+        self.assertIn("if (!GrowingCopyRule.MayUseList(source.TranscodingUrl, firstAudio, fileBitrate, maxBitrate))", src)
 
     def test_only_while_jellyfin_records_it(self):
         self.assertIn("|| !_lists.IsActive(item.Path))", PLUGIN_SRC["Services/GrowingRecordingWebFilter.cs"])
         src = PLUGIN_SRC["Api/GrowingRecordingController.cs"]
-        self.assertIn("idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx))", src)
+        self.assertIn("idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx))", src)
         # a list is never opened again for a recording that ended: the file at the path may be the retimed copy
         self.assertIn("var idx = _lists.Get(item.Path, active);", src)
         self.assertIn("if (!active)\n            {\n                return null;", PLUGIN_SRC["Services/GrowingRecordings.cs"])
@@ -331,7 +365,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(2, src.count("[Authorize]"))
         self.assertIn("CallerIdentity.ResolveAsync(_authContext, HttpContext, default)", src)
         self.assertIn("!RecordingFiles.IsRecording(video, _recordingsManager)", src)
-        self.assertIn("if (user is null || !video.IsVisible(user))", src)
+        self.assertIn("!video.IsVisibleStandalone(user) || !user.HasPermission(PermissionKind.EnableLiveTvAccess)", src)
 
     def test_the_segments_carry_the_token_as_hls_js_sends_no_header(self):
         self.assertIn('"growing.ts" + (string.IsNullOrEmpty(token) ? string.Empty : "?ApiKey="',

@@ -38,7 +38,7 @@ def _line(prefix):
 
 FUNCS = "".join(_function(f) for f in ("position", "clock", "recordingChoices", "normId", "growingSeekTarget",
                                        "growingResumeReady", "growingStopTicks", "growingReport",
-                                       "growingExpectedMs", "growingCaughtUp", "growingListOf"))
+                                       "growingExpectedMs", "growingCaughtUp", "growingListOf", "growingListWhole"))
 PRELUDE = _line("  var EDGE_MS =") + _line("  var GR =")
 
 
@@ -53,8 +53,18 @@ class OnTheList(unittest.TestCase):
     def test_on_the_list_the_wait_ends_at_the_first_load(self):
         body = _function("catchUp")
         self.assertIn("if (!(w > 0 && playingList()) &&", body)
-        self.assertIn("if (GR.id && growingListOf(url, GR.id)) GR.list = true;", _function("watchLists"))
+        body = _function("watchLists")
+        self.assertIn("if (id && growingListOf(url, id)) {", body)
+        self.assertIn("if (GR.id === id && growingListWhole(text)) GR.list = true;", body)
         self.assertIn("watchLists();", SRC[SRC.index("var Growing = {"):])
+
+    def test_only_a_list_that_holds_everything_ends_the_wait(self):
+        # the plugin started mid-recording and is still reading: its first lists are short
+        if not HAVE_NODE:
+            self.skipTest("needs node")
+        got = run("return [growingListWhole('#EXTM3U\\n#EXTINF:6.000,\\nx\\n#EXT-X-TENTACLE-CAUGHT-UP\\n'),"
+                  "growingListWhole('#EXTM3U\\n#EXTINF:6.000,\\nx\\n'), growingListWhole(null)];")
+        self.assertEqual([True, False, False], got)
 
     def test_only_this_recordings_list_counts(self):
         if not HAVE_NODE:

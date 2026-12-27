@@ -1,3 +1,5 @@
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Tentacle.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -77,7 +79,7 @@ public class GrowingRecordingController : ControllerBase
             Response.Headers.CacheControl = "no-cache, no-store";
             return new ContentResult
             {
-                Content = idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx)),
+                Content = idx.Playlist(uri, !active && GrowingRecordings.AllRead(idx), GrowingRecordings.AllRead(idx)),
                 ContentType = "application/vnd.apple.mpegurl",
                 StatusCode = StatusCodes.Status200OK,
             };
@@ -85,6 +87,10 @@ public class GrowingRecordingController : ControllerBase
         catch (ObjectDisposedException)
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (OperationCanceledException)
+        {
+            return new EmptyResult(); // the player gave up during the cold wait
         }
     }
 
@@ -165,7 +171,8 @@ public class GrowingRecordingController : ControllerBase
         if (!userId.Equals(default))
         {
             var user = _userManager.GetUserById(userId);
-            if (user is null || !video.IsVisible(user))
+            // as Jellyfin's own item routes: library access, parental limits and tags, and Live TV access
+            if (user is null || !video.IsVisibleStandalone(user) || !user.HasPermission(PermissionKind.EnableLiveTvAccess))
             {
                 return (null, null, NotFound());
             }

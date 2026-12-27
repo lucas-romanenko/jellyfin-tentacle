@@ -699,10 +699,13 @@
   }
 
   // Each tick until the bar holds the whole recorded part: how it grows.
-  // Whether the player plays that list: its first load already holds the whole recorded part.
+  // Whether the player plays that list and it holds the whole recorded part (the plugin says so
+  // with #EXT-X-TENTACLE-CAUGHT-UP: it hadn't when it started mid-recording and is still reading).
   // Jellyfin Web's player isn't reachable from here (window.playbackManager is a play-only
-  // shim), so the list's request is noticed as the player (hls.js, XMLHttpRequest) makes it.
+  // shim), so the list is read as the player (hls.js, XMLHttpRequest) loads it.
   function playingList() { return GR.list; }
+
+  function growingListWhole(text) { return /^#EXT-X-TENTACLE-CAUGHT-UP$/m.test(String(text || '')); }
 
   // Whether a request is the plugin's byte-range list of recording `id` (#929).
   function growingListOf(url, id) {
@@ -716,7 +719,14 @@
     X.__tgList = true;
     var open = X.open;
     X.open = function (method, url) {
-      if (GR.id && growingListOf(url, GR.id)) GR.list = true;
+      var id = GR.id;
+      if (id && growingListOf(url, id)) {
+        this.addEventListener('load', function () {
+          var text = '';
+          try { text = this.responseText; } catch (e) { }
+          if (GR.id === id && growingListWhole(text)) GR.list = true;
+        });
+      }
       return open.apply(this, arguments);
     };
   }

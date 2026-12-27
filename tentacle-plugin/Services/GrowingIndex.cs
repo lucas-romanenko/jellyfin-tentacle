@@ -47,7 +47,7 @@ public sealed class GrowingIndex : IDisposable
     private int _videoPid = -1;
     private bool _hevc;
     private string? _video;
-    private int _pmtVersion = -1;
+    private long _pmtCrc = -1;                    // the PMT read last (its CRC): a re-dial may bring another
     private int _target = 10;                     // #EXT-X-TARGETDURATION: only ever grows (an EVENT list keeps it)
 
     // the open segment
@@ -154,9 +154,10 @@ public sealed class GrowingIndex : IDisposable
     /// <summary>
     /// The HLS playlist; each segment's URI is <paramref name="uri"/>. <paramref name="ended"/>:
     /// the recording is over (and was pumped to its end), so the open segment is listed to the
-    /// end of the file and the list ends with <c>#EXT-X-ENDLIST</c>.
+    /// end of the file and the list ends with <c>#EXT-X-ENDLIST</c>. <paramref name="caughtUp"/>: everything
+    /// written so far was read, said with <c>#EXT-X-TENTACLE-CAUGHT-UP</c> (players skip unknown tags).
     /// </summary>
-    public string Playlist(string uri, bool ended)
+    public string Playlist(string uri, bool ended, bool caughtUp = false)
     {
         lock (_lock)
         {
@@ -181,6 +182,12 @@ public sealed class GrowingIndex : IDisposable
                 sb.Append("#EXTINF:").Append(s.Duration.ToString("0.000", CultureInfo.InvariantCulture)).Append(",\n")
                   .Append("#EXT-X-BYTERANGE:").Append(s.Length).Append('@').Append(s.Offset).Append('\n')
                   .Append(uri).Append('\n');
+            }
+
+            if (caughtUp)
+            {
+                // players ignore a tag they don't know; Tentacle's web page reads it (the whole recorded part is listed)
+                sb.Append("#EXT-X-TENTACLE-CAUGHT-UP\n");
             }
 
             if (ended)
@@ -381,7 +388,7 @@ public sealed class GrowingIndex : IDisposable
                 if (pmt != _pmtPid)
                 {
                     _pmtPid = pmt;
-                    _pmtVersion = -1;
+                    _pmtCrc = -1;
                 }
 
                 return;
@@ -397,19 +404,21 @@ public sealed class GrowingIndex : IDisposable
             return;
         }
 
-        var version = (_buf[t + 5] >> 1) & 0x1F;
-        if (version == _pmtVersion)
-        {
-            return;
-        }
-
         var len = ((_buf[t + 1] & 0x0F) << 8) | _buf[t + 2];
-        if (t + 3 + len > end)
+        if (len < 13 || t + 3 + len > end)
         {
             return; // a PMT over more than one packet: not read (never seen in a recording)
         }
 
-        _pmtVersion = version;
+        // the same table as last time (by its CRC; muxers restart at version 0 after a re-dial)
+        var c = t + 3 + len - 4;
+        var crc = ((long)_buf[c] << 24) | ((long)_buf[c + 1] << 16) | ((long)_buf[c + 2] << 8) | _buf[c + 3];
+        if (crc == _pmtCrc)
+        {
+            return;
+        }
+
+        _pmtCrc = crc;
         _audioPids.Clear();
         _audio.Clear();
         _videoPid = -1;

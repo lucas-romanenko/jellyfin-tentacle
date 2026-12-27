@@ -90,6 +90,7 @@ public sealed class GrowingRecordings : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await Task.Yield(); // off Jellyfin's start-up path
         while (!stoppingToken.IsCancellationRequested)
         {
             try
