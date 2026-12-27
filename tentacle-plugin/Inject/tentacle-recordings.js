@@ -547,7 +547,11 @@
   // playlist that ffmpeg remuxes from 0:00 of the growing file and keeps
   // appending to. Jellyfin Web plays it once asked without a media source id
   // (it never names one); a second reader of the file, no new provider
-  // connection. What differs from a finished recording:
+  // connection. Since #929 the plugin hands Jellyfin Web its own list of
+  // the file's bytes instead when a browser plays the file as it is (H.264 +
+  // AAC LC; GrowingRecordingWebFilter): the whole recorded part is in its
+  // first list, so the waits below end at once (playingList); the rest still holds.
+  // What differs from a finished recording:
   // - Start at 1 ms: hls.js takes no start for "play at the live edge".
   // - The first playlist holds only what the remux did in its first second
   //   (2:25 of a 35 min recording on 30 Oct), the next one all of it: the bar
@@ -570,7 +574,7 @@
   //   any other (watched).
   var EDGE_MS = 10000, RESUME_WAIT_MS = 45000, START_TICKS = 10000, NOT_STARTED_MS = 60000, LIVE = -1;
   var GR = { id: null, item: null, resume: 0, since: 0, ended: false, video: null, written: 0, grewAt: 0, asked: 0,
-    whole: false, live: false, muted: null, seen: 0, seenAt: 0, grew: -1, over: -1 };
+    whole: false, live: false, muted: null, seen: 0, seenAt: 0, grew: -1, over: -1, list: false };
 
   function normId(id) { return String(id || '').replace(/-/g, '').toLowerCase(); }
 
@@ -661,7 +665,7 @@
   function stopGrowing() {
     waiting(false);
     GR.id = null; GR.item = null; GR.resume = 0; GR.ended = false; GR.written = 0; GR.asked = 0;
-    GR.whole = false; GR.live = false; GR.seen = 0; GR.seenAt = 0; GR.grew = -1; GR.over = -1;
+    GR.whole = false; GR.live = false; GR.list = false; GR.seen = 0; GR.seenAt = 0; GR.grew = -1; GR.over = -1;
     if (GR.video) { GR.video.removeEventListener('seeking', onSeeking); GR.video.removeEventListener('ended', onEnded); }
     GR.video = null;
     var b = document.querySelector('.tr-live-btn');
@@ -695,13 +699,46 @@
   }
 
   // Each tick until the bar holds the whole recorded part: how it grows.
+  // Whether the player plays that list and it holds the whole recorded part (the plugin says so
+  // with #EXT-X-TENTACLE-CAUGHT-UP: it hadn't when it started mid-recording and is still reading).
+  // Jellyfin Web's player isn't reachable from here (window.playbackManager is a play-only
+  // shim), so the list is read as the player (hls.js, XMLHttpRequest) loads it.
+  function playingList() { return GR.list; }
+
+  function growingListWhole(text) { return /^#EXT-X-TENTACLE-CAUGHT-UP$/m.test(String(text || '')); }
+
+  // Whether a request is the plugin's byte-range list of recording `id` (#929).
+  function growingListOf(url, id) {
+    var m = String(url || '').match(/\/Tentacle\/Recordings\/([0-9a-f-]+)\/growing\.m3u8/i);
+    return !!m && !!id && normId(m[1]) === id;
+  }
+
+  function watchLists() {
+    var X = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+    if (!X || X.__tgList) return;
+    X.__tgList = true;
+    var open = X.open;
+    X.open = function (method, url) {
+      var id = GR.id;
+      if (id && growingListOf(url, id)) {
+        this.addEventListener('load', function () {
+          var text = '';
+          try { text = this.responseText; } catch (e) { }
+          if (GR.id === id && growingListWhole(text)) GR.list = true;
+        });
+      }
+      return open.apply(this, arguments);
+    };
+  }
+
   function catchUp(v) {
     var w = writtenMs(v), now = Date.now();
     if (w !== GR.seen) {
       if (GR.seen > 0) { GR.grew = w - GR.seen; GR.over = now - GR.seenAt; }
       GR.seen = w; GR.seenAt = now;
     }
-    if (!growingCaughtUp(w, growingExpectedMs(GR.item && GR.item.StartDate, now), GR.grew, GR.over, now - GR.since)) return;
+    if (!(w > 0 && playingList()) &&
+        !growingCaughtUp(w, growingExpectedMs(GR.item && GR.item.StartDate, now), GR.grew, GR.over, now - GR.since)) return;
     GR.whole = true;
     if (GR.live) goLive(v);
     waiting(false);
@@ -790,6 +827,7 @@
       var pm = window.playbackManager;
       if (!pm || typeof pm.play !== 'function') { location.hash = '#/details?id=' + encodeURIComponent(item.Id); return; }
       patchReports();
+      watchLists();
       stopGrowing();
       GR.id = normId(item.Id); GR.item = item; GR.since = Date.now();
       GR.live = resumeTicks === LIVE; GR.resume = GR.live ? 0 : resumeTicks || 0;

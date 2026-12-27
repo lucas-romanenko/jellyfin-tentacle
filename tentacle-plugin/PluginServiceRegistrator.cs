@@ -87,6 +87,13 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<OneLiveStreamPerDeviceFilter>();
         serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<OneLiveStreamPerDeviceFilter>());
 
+        // A recording in progress as a byte-range list of its own file (#929):
+        // followed as it grows, and Jellyfin Web plays it instead of the 10x remux
+        serviceCollection.AddSingleton<GrowingRecordings>();
+        serviceCollection.AddSingleton<IHostedService>(sp => sp.GetRequiredService<GrowingRecordings>());
+        serviceCollection.AddSingleton<GrowingRecordingWebFilter>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<GrowingRecordingWebFilter>());
+
         // A browser gets a live channel's AAC Main audio re-encoded from the
         // start (it cannot decode it; Jellyfin Web's retries flash for ~10 s)
         serviceCollection.AddSingleton<LiveAacMainAudioFilter>();

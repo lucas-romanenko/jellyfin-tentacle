@@ -38,12 +38,43 @@ def _line(prefix):
 
 FUNCS = "".join(_function(f) for f in ("position", "clock", "recordingChoices", "normId", "growingSeekTarget",
                                        "growingResumeReady", "growingStopTicks", "growingReport",
-                                       "growingExpectedMs", "growingCaughtUp"))
+                                       "growingExpectedMs", "growingCaughtUp", "growingListOf", "growingListWhole"))
 PRELUDE = _line("  var EDGE_MS =") + _line("  var GR =")
 
 
 def run(body):
     return node(PRELUDE + FUNCS + "console.log(JSON.stringify((function () {" + body + "})()));")
+
+
+class OnTheList(unittest.TestCase):
+    """#929: on the plugin's byte-range list the first load holds the whole recorded part, so
+    the bar and Watch live don't wait for a catch-up that isn't there."""
+
+    def test_on_the_list_the_wait_ends_at_the_first_load(self):
+        body = _function("catchUp")
+        self.assertIn("if (!(w > 0 && playingList()) &&", body)
+        body = _function("watchLists")
+        self.assertIn("if (id && growingListOf(url, id)) {", body)
+        self.assertIn("if (GR.id === id && growingListWhole(text)) GR.list = true;", body)
+        self.assertIn("watchLists();", SRC[SRC.index("var Growing = {"):])
+
+    def test_only_a_list_that_holds_everything_ends_the_wait(self):
+        # the plugin started mid-recording and is still reading: its first lists are short
+        if not HAVE_NODE:
+            self.skipTest("needs node")
+        got = run("return [growingListWhole('#EXTM3U\\n#EXTINF:6.000,\\nx\\n#EXT-X-TENTACLE-CAUGHT-UP\\n'),"
+                  "growingListWhole('#EXTM3U\\n#EXTINF:6.000,\\nx\\n'), growingListWhole(null)];")
+        self.assertEqual([True, False, False], got)
+
+    def test_only_this_recordings_list_counts(self):
+        if not HAVE_NODE:
+            self.skipTest("needs node")
+        got = run("var id = 'fd8c4214960b048411ad46fca5ffe929'; return ["
+                  "growingListOf('/Tentacle/Recordings/fd8c4214960b048411ad46fca5ffe929/growing.m3u8?ApiKey=x', id),"
+                  "growingListOf('/Tentacle/Recordings/FD8C4214-960B-0484-11AD-46FCA5FFE929/growing.m3u8', id),"
+                  "growingListOf('/Tentacle/Recordings/aaaa4214960b048411ad46fca5ffe929/growing.m3u8', id),"
+                  "growingListOf('/videos/fd8c4214960b048411ad46fca5ffe929/live.m3u8', id)];")
+        self.assertEqual([True, True, False, False], got)
 
 
 class Wiring(unittest.TestCase):

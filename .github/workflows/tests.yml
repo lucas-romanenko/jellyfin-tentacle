@@ -24,6 +24,10 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: tentacle/requirements.txt
+      - name: Install ffmpeg
+        # tests that make recordings and read them (the plugin's byte-range list of a
+        # recording in progress, #929; the after-recording check) skip without it
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Install dependencies
         # The real requirements, not a hand-picked subset: the suite now starts
         # the app to test its routing, so anything main.py imports has to be
