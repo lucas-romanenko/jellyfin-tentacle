@@ -195,6 +195,11 @@ same tags hide non-kids channels from kids on one lineup.
   it; a position in a progress report marks it watched at 0:00 (no runtime).
   Clients start at 1 ms, wait for the catch-up, then seek (TV app and
   tentacle-recordings.js, 30-31 Oct 2026).
+  Its remux is `-readrate 10 ... -copyts`: 10x at most, and it stops at
+  the first clock reset in the file ("Not yet implemented in FFmpeg",
+  #929). Jellyfin Web now plays Tentacle's byte-range list instead when
+  the file is H.264 + AAC LC (plugin.md "A recording in progress, by byte
+  range").
 - Saving a tuner or listing provider cancels a running RefreshGuide and
   queues a new one. XMLTV programmes have no etag: every refresh re-saves
   every programme.

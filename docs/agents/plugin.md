@@ -127,6 +127,28 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   recorded, Shows (one card per title, opening its recordings in place),
   Movies, Sports, Other, Needs attention; a tick on a watched card, a bar
   on a started one. Read-only: teams and rules are set in Tentacle.
+- **A recording in progress, by byte range** (#929; `Services/GrowingIndex.cs`,
+  `Services/GrowingRecordings.cs`, `Api/GrowingRecordingController.cs`,
+  `Services/GrowingRecordingWebFilter.cs`): Jellyfin's own way is a remux
+  from 0:00 at 10x that also stops at a provider clock reset
+  (jellyfin-notes.md). The plugin lists the growing .ts as an HLS EVENT
+  playlist of its own bytes: a segment starts at the last PAT before a
+  keyframe (random-access flag, or H.264 IDR/SPS, HEVC IRAP/VPS/SPS NALs:
+  some providers never set the flag), ~6 s apart; a video clock step (not
+  -1 s..+5 s) starts one with `#EXT-X-DISCONTINUITY`; lost TS sync (a cut
+  packet) is found again. GrowingRecordings (a BackgroundService) follows
+  every recording Jellyfin is writing every 4 s (.ts in the recording
+  folders written in the last 3 min that GetActiveRecordingInfo knows), so
+  the list is ready when someone presses play; a list unused for 10 min
+  whose recording ended is closed. The file stays open while listed: the
+  retimed copy that replaces it later never shifts ranges already handed
+  out. GrowingRecordingWebFilter (PlaybackInfo, LiveStreams/Open; Jellyfin
+  Web only) puts the list in the infinite source's TranscodingUrl when the
+  file is H.264 + AAC LC only (what hls.js and every browser play as is);
+  anything else keeps Jellyfin's remux. tentacle-recordings.js needs no
+  change: its catch-up waits are over on the first list. The TV app can ask
+  for the same list (not yet). Tests: test_recordings_growing_index.py
+  compiles GrowingIndex.cs and runs it on ffmpeg-made recordings.
 - **RecordingRetime** (`Services/RecordingRetime.cs`, `Api/RecordingRetimeController.cs`, #869):
   Tentacle's `recording_check` asks per finished recording. Only `.ts` files
   in `IRecordingsManager.GetRecordingFolders()`, never one with

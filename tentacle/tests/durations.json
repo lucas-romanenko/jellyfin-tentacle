@@ -313,6 +313,7 @@
 "test_rating_restore_property": 21.59,
 "test_recently_added_cleanup_scope": 0.24,
 "test_recently_added_days_decimal": 2.19,
+"test_recordings_growing_index": 25.0,
 "test_refresh_tags_keeps_foreign_tags": 0.67,
 "test_refresh_tags_nfo_metadata": 0.54,
 "test_relabelled_title_not_pruned": 7.38,

@@ -96,6 +96,8 @@ Gotchas:
 | POST | `/Tentacle/Segments/Refresh` | admin | SegmentsController.Refresh (`?itemIds=`: Tentacle found or changed their intro/credits or a recording's ad breaks; Jellyfin runs its segment providers for them, overwriting) |  |
 | GET | `/Tentacle/TimerCancelled/{timerId}` | admin | TimerCancelled (Tentacle confirms a cancel the plugin passed on) |  |
 | POST | `/Tentacle/Recordings/{itemId}/Retime` | admin | RecordingRetimeController.Retime (Tentacle's after-recording clock check, #869; `?dryRun=true` copies and checks only; `?start=` the programme's start, UTC; 409 while it records) |  |
+| GET | `/Tentacle/Recordings/{itemId}/growing.m3u8` | user (may see it) | GrowingRecordingController.Playlist (#929: a recording in progress as an HLS EVENT list of ~6 s `#EXT-X-BYTERANGE` segments of its own .ts, `#EXT-X-DISCONTINUITY` at a clock step, `#EXT-X-ENDLIST` once Jellyfin stops recording; segment URIs carry the caller's `ApiKey`; Jellyfin Web is sent here by GrowingRecordingWebFilter) |  |
+| GET | `/Tentacle/Recordings/{itemId}/growing.ts` | user (may see it) | GrowingRecordingController.Segment (the recording's bytes by `Range`, 206 `bytes a-b/<size so far>`; from the file as the list opened it) |  |
 | POST | `/Tentacle/Recordings/{itemId}/Premiere` | admin | RecordingRetimeController.Premiere (`?date=` UTC; only when PremiereDate is empty) |  |
 | GET | `/Tentacle/Playlists/Ownerless` | admin | GetOwnerlessPlaylists |  |
 | POST | `/Tentacle/Playlists/PruneDead` | admin | PruneDeadPlaylistEntries |  |

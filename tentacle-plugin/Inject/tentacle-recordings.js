@@ -547,7 +547,11 @@
   // playlist that ffmpeg remuxes from 0:00 of the growing file and keeps
   // appending to. Jellyfin Web plays it once asked without a media source id
   // (it never names one); a second reader of the file, no new provider
-  // connection. What differs from a finished recording:
+  // connection. Since #929 the plugin hands Jellyfin Web its own list of
+  // the file's bytes instead when a browser plays the file as it is (H.264 +
+  // AAC LC; GrowingRecordingWebFilter): the whole recorded part is in its
+  // first list, so the waits below end at once; the rest still holds.
+  // What differs from a finished recording:
   // - Start at 1 ms: hls.js takes no start for "play at the live edge".
   // - The first playlist holds only what the remux did in its first second
   //   (2:25 of a 35 min recording on 30 Oct), the next one all of it: the bar
