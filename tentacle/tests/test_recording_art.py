@@ -1263,6 +1263,34 @@ class WhileRecording(Base):
         self.assertEqual(("matchup", "NHL: Montreal Canadiens vs Chicago Blackhawks"),
                          (self.row("r1").source, self.row("r1").detail))
 
+    def book(self, start, opponent, state):
+        from models.database import RecordingBooking, RecordingRule
+        rule = self.db.query(RecordingRule).first()
+        if rule is None:
+            rule = RecordingRule(name="Montreal Canadiens", kind="team", league="nhl", team="mtl", mode="record")
+            self.db.add(rule)
+            self.db.commit()
+        self.db.add(RecordingBooking(rule_id=rule.id, pool_key="n13", channel_name="TSN 2", start=start,
+                                     stop=start + timedelta(hours=3), title="Live: NHL Hockey", state=state,
+                                     why=f"same time as “Canadiens vs. {opponent}”", pre_padding_seconds=900,
+                                     post_padding_seconds=5400))
+        self.db.commit()
+
+    def test_the_first_card_names_both_teams_while_its_booking_still_says_booked(self):
+        # the bookings are checked every few minutes: the first picture comes before
+        self.book(NOW + timedelta(minutes=14), "Blackhawks", "booked")
+        self.jf.start("r1", "Live: NHL Hockey", NOW - timedelta(minutes=1), NOW + timedelta(hours=5))
+        self.live()
+        self.assertEqual("NHL: Montreal Canadiens vs Chicago Blackhawks", self.row("r1").detail)
+
+    def test_the_next_game_of_the_same_title_is_not_a_finished_ones(self):
+        self.book(NOW + timedelta(minutes=20), "Blackhawks", "booked")
+        self.assertIsNone(J._booking_of(self.db, "Live: NHL Hockey", NOW))
+        # two at once, the first in its padding: each its own
+        self.book(NOW - timedelta(hours=3), "Bruins", "recording")
+        for began, team in ((NOW - timedelta(hours=3, minutes=15), "Bruins"), (NOW + timedelta(minutes=5), "Blackhawks")):
+            self.assertIn(team, J._booking_of(self.db, "Live: NHL Hockey", began, live=True).why)
+
     def test_the_frame_is_taken_again_every_fifteen_minutes(self):
         self.jf.start("r1", "Jeopardy!", NOW, NOW + timedelta(hours=1))
         grab = mock.Mock(return_value=self.GOOD)
