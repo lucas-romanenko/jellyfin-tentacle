@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/lucas-romanenko/jellyfin-tentacle/main/tentacle-plugin/logo.png",
     "versions": [
       {
+        "version": "2.302.1.0",
+        "changelog": "Release v2.302.1",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/lucas-romanenko/jellyfin-tentacle/releases/download/plugin-v2.302.1/tentacle-plugin-v2.302.1.zip",
+        "checksum": "ea18292ea33c29cf273d0ce1ed35d868",
+        "timestamp": "2026-12-27T05:06:43Z"
+      },
+      {
         "version": "2.302.0.0",
         "changelog": "Release v2.302.0",
         "targetAbi": "10.11.0.0",
