@@ -335,6 +335,40 @@ class Review(_Base):
         self.assertEqual([7], http.movie["tags"])
         self.assertTrue(better_copy.state(self.db, 1)["radarr_ok"])
 
+    def test_asking_again_after_told_still_puts_the_flag_back_on_cancel(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin)
+        better_copy.tell_not_found(self.db, datetime.utcnow() + timedelta(days=20))
+        self.assertEqual("told", better_copy.state(self.db, 1)["state"])
+        self.ask(self.admin)   # asked a second time
+        self.assertFalse(better_copy.state(self.db, 1)["prefer_before"])
+        with mock.patch("services.better_copy.requests", FakeRadarrHttp(movie=None)):
+            self.assertEqual(1, better_copy.forget_dropped(self.db))
+        self.db.expire_all()
+        self.assertFalse(self.db.query(Movie).one().prefer_download)
+
+    def test_radarr_not_listing_the_film_yet_is_tried_again(self):
+        from services import better_copy
+        self.stream_film()
+        self.ask(self.admin, http=FakeRadarrHttp(movie=None))
+        self.assertFalse(better_copy.state(self.db, 1)["radarr_ok"])
+        http = FakeRadarrHttp(movie={"id": 50, "tmdbId": 1, "tags": [], "hasFile": False})
+        with mock.patch("services.better_copy.requests", http):
+            better_copy.run(self.db)
+        self.assertEqual([7], http.movie["tags"])
+        self.assertTrue(better_copy.state(self.db, 1)["radarr_ok"])
+
+    def test_default_on_a_waiting_request_keeps_the_profile_picked_before(self):
+        self.stream_film()
+        self.db.add(MediaRequest(user_id=self.kid.id, kind="movie", tmdb_id=1, title="Heat",
+                                 payload=json.dumps({"tmdb_ids": [1], "quality_profile_override": 4}),
+                                 status="pending"))
+        self.db.commit()
+        self.ask(self.kid, profile=None)
+        payload = json.loads(self.db.query(MediaRequest).one().payload)
+        self.assertEqual((True, 4), (payload["better_copy"], payload["quality_profile_override"]))
+
 
 class NothingFound(_Base):
     def test_the_asker_is_told_once_after_14_days(self):

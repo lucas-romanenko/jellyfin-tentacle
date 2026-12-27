@@ -1160,7 +1160,10 @@ def add_to_radarr(body: AddMissingBody, db: Session = Depends(get_db),
                 MediaRequest.tmdb_id == body.tmdb_ids[0], MediaRequest.status == "pending").first()
             if waiting is not None:
                 payload = json.loads(waiting.payload or "{}")
-                payload.update(better_copy=True, quality_profile_override=body.quality_profile_override)
+                payload["better_copy"] = True
+                if body.quality_profile_override is not None:
+                    # "Default" keeps the profile they picked before (review).
+                    payload["quality_profile_override"] = body.quality_profile_override
                 waiting.payload = json.dumps(payload)
                 db.commit()
                 return _favourite_too(db, user, "movie", body, approvals._held_response(db, 1))
