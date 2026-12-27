@@ -406,16 +406,17 @@ def _reopen_never_written(db) -> None:
     provider copy out for good. Nothing was deleted then (there was no
     .strm), so those duplicates go back to pending: decided again by stream
     first, or waiting on the page while the rule is off. Not in download
-    first, which would only resolve them again the same way."""
+    first, which would only resolve them again the same way.
+
+    That old reason also covered a finished #332 Keep Downloaded (a provider
+    row whose .strm a cut-short resolve had deleted). Keep Downloaded turns
+    the row into a download, so nothing left tells the two apart: such a film
+    comes back once too, then waits as "downloaded before the provider
+    offered it". Since the release review the rule gives #332 its own reason
+    (STREAM_ALREADY_GONE), so a film resolved now is never re-opened."""
     rows = db.query(Duplicate).filter(Duplicate.media_type == "movie", Duplicate.resolved_by == "rule",
                                       Duplicate.resolution == "keep_radarr",
                                       Duplicate.resolved_why == "duplicates rule: no stream copy on disk").all()
-    # Only films downloaded before the provider offered them (decide()'s own
-    # test): a provider row with that reason was a finished #332 Keep
-    # Downloaded, which must stay resolved.
-    provider = {m.tmdb_id for m in db.query(Movie.tmdb_id).filter(
-        Movie.tmdb_id.in_([d.tmdb_id for d in rows]), Movie.source.like("provider_%"))} if rows else set()
-    rows = [d for d in rows if d.tmdb_id not in provider]
     for d in rows:
         d.resolution, d.resolved_at, d.resolved_by, d.resolved_why = "pending", None, None, None
     if rows:

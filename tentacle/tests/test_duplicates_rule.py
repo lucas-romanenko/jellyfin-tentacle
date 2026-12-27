@@ -358,6 +358,24 @@ class StreamFirst(_Base):
         self.run_rule()
         self.assertEqual("keep_radarr", self.dup(1).resolution)
 
+    def test_an_older_versions_finished_keep_downloaded_comes_back_once_and_deletes_nothing(self):
+        """Release review: a #332 film an older version finished under the
+        old shared reason is already a download row, like a #911 film, so it
+        is re-opened too. It then waits for a person: no loop, nothing gone."""
+        strm, mkv = self.downloaded_first(1, "Heat")
+        heat = self.dup(1)
+        heat.resolution, heat.resolved_by = "keep_radarr", "rule"
+        heat.resolved_why = "duplicates rule: no stream copy on disk"
+        self.db.commit()
+        self.played = {"heat.mkv"}
+        for _ in range(2):
+            d = self.decision(self.run_rule(), 1)
+            self.assertEqual("skip", d["action"], d)
+            self.assertEqual("pending", self.dup(1).resolution)
+        self.assertTrue(mkv.exists())
+        self.assertEqual([], Arr.calls)
+        self.assertEqual(0, self.db.query(DeletionLog).count())
+
     def test_prefer_download_keeps_the_download(self):
         from routers import duplicates
         strm, mkv = self.film(1, "Heat")
