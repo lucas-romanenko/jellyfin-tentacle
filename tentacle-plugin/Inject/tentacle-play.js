@@ -97,25 +97,35 @@
       if (item.IsFolder) return Promise.resolve(null);
       return Promise.resolve([item.Id, ticks(item)]);
     }
-    // A show: the episode in progress, else next up, else the first one.
+    // A show: the episode in progress when nothing was finished after it, else
+    // next up, else that episode after all, else the first one.
     var fields = '&Fields=UserData&EnableImages=false';
-    return get('Users/' + uid + '/Items?ParentId=' + item.Id + '&Recursive=true&IncludeItemTypes=Episode'
-      + '&Filters=IsResumable&SortBy=DatePlayed&SortOrder=Descending&Limit=1' + fields)
-      .then(function (r) {
-        var ep = r && r.Items && r.Items[0];
-        if (ep) return [ep.Id, ticks(ep)];
-        return get('Shows/NextUp?SeriesId=' + item.Id + '&UserId=' + uid + '&Limit=1&EnableRewatching=false' + fields)
-          .then(function (n) {
-            var next = n && n.Items && n.Items[0];
-            if (next) return [next.Id, ticks(next)];
-            return get('Shows/' + item.Id + '/Episodes?UserId=' + uid + fields).then(function (all) {
-              var eps = (all && all.Items) || [];
-              var first = eps.filter(function (e) { return (e.ParentIndexNumber || 0) > 0 && e.LocationType !== 'Virtual'; })[0]
-                || eps.filter(function (e) { return e.LocationType !== 'Virtual'; })[0];
-              return first ? [first.Id, ticks(first)] : null;
-            });
+    function last(filter) {   // the show's episode played last among these
+      return get('Users/' + uid + '/Items?ParentId=' + item.Id + '&Recursive=true&IncludeItemTypes=Episode'
+        + '&Filters=' + filter + '&SortBy=DatePlayed&SortOrder=Descending&Limit=1' + fields)
+        .then(function (r) { return (r && r.Items && r.Items[0]) || null; });
+    }
+    function playedAt(ep) { return (ep && ep.UserData && Date.parse(ep.UserData.LastPlayedDate)) || 0; }
+    return last('IsResumable').then(function (half) {
+      if (!half) return null;
+      // Left at two minutes weeks ago, the next season watched since: not that one
+      return last('IsPlayed').catch(function () { return null; })
+        .then(function (finished) { return { ep: half, newest: playedAt(half) >= playedAt(finished) }; });
+    }).then(function (half) {
+      if (half && half.newest) return [half.ep.Id, ticks(half.ep)];
+      return get('Shows/NextUp?SeriesId=' + item.Id + '&UserId=' + uid + '&Limit=1&EnableRewatching=false' + fields)
+        .then(function (n) {
+          var next = n && n.Items && n.Items[0];
+          if (next) return [next.Id, ticks(next)];
+          if (half) return [half.ep.Id, ticks(half.ep)];
+          return get('Shows/' + item.Id + '/Episodes?UserId=' + uid + fields).then(function (all) {
+            var eps = (all && all.Items) || [];
+            var first = eps.filter(function (e) { return (e.ParentIndexNumber || 0) > 0 && e.LocationType !== 'Virtual'; })[0]
+              || eps.filter(function (e) { return e.LocationType !== 'Virtual'; })[0];
+            return first ? [first.Id, ticks(first)] : null;
           });
-      });
+        });
+    });
   }
 
   // Tells tentacle-details.js, which keeps its page closed meanwhile.

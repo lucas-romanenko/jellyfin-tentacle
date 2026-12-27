@@ -294,6 +294,37 @@ T.choose(show).then(function (r) {
         self.assertEqual(["m", 42], out["movie"])
         self.assertEqual(["m", 0], out["watched"])
 
+    def test_a_show_goes_on_where_the_person_really_is(self):
+        """Half-watched counts only when no episode was finished after it: S1E2
+        left at two minutes while season 2 was watched since isn't "in progress"."""
+        out = self.run_js("""
+function ep(id, pos, at) { return { Id: id, UserData: { PlaybackPositionTicks: pos, LastPlayedDate: at } }; }
+var OLD = '2026-01-02T20:00:00.0000000Z', NEW = '2026-01-10T20:00:00.1234567Z';
+var half, finished, next;
+window.ApiClient = { getCurrentUserId: function () { return 'u'; }, getUrl: function (p) { return p; },
+  getJSON: function (p) {
+    function one(e) { return Promise.resolve({ Items: e ? [e] : [] }); }
+    if (p.indexOf('IsResumable') > 0) return one(half);
+    if (p.indexOf('IsPlayed') > 0) return finished === 'fails' ? Promise.reject(new Error('503')) : one(finished);
+    if (p.indexOf('Shows/NextUp') === 0) return one(next);
+    return one(ep('s1e1', 0));
+  } };
+var results = {}, cases = [
+  ['old half, newer finished', ep('s1e2', 5, OLD), ep('s2e8', 0, NEW), ep('s2e9', 0)],
+  ['half after the finished one', ep('s2e9', 7, NEW), ep('s2e8', 0, OLD), ep('s2e9', 7)],
+  ['nothing finished', ep('s4e2', 9, NEW), null, ep('s1e1', 3)],
+  ['old half, nothing next', ep('s1e2', 5, OLD), ep('s2e10', 0, NEW), null],
+  ['finished ones unknown', ep('s1e2', 5, OLD), 'fails', ep('s2e9', 0)]];
+cases.reduce(function (before, c) {
+  return before.then(function () { half = c[1]; finished = c[2]; next = c[3];
+    return T.choose({ Id: 'show', Type: 'Series', IsFolder: true }).then(function (r) { results[c[0]] = r; }); });
+}, Promise.resolve()).then(function () { console.log(JSON.stringify(results)); });""")
+        self.assertEqual(["s2e9", 0], out["old half, newer finished"])
+        self.assertEqual(["s2e9", 7], out["half after the finished one"])
+        self.assertEqual(["s4e2", 9], out["nothing finished"])
+        self.assertEqual(["s1e2", 5], out["old half, nothing next"])
+        self.assertEqual(["s1e2", 5], out["finished ones unknown"])
+
 
 class DashboardButtons(unittest.TestCase):
     """The links go into the markup as plain, escaped hrefs."""
