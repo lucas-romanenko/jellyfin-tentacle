@@ -1291,6 +1291,46 @@ class WhileRecording(Base):
         for began, team in ((NOW - timedelta(hours=3, minutes=15), "Bruins"), (NOW + timedelta(minutes=5), "Blackhawks")):
             self.assertIn(team, J._booking_of(self.db, "Live: NHL Hockey", began, live=True).why)
 
+    def test_a_finished_one_is_its_own_booking_not_the_next_of_the_same_title(self):
+        # a tournament day: each game's padding runs into the next one. Jellyfin
+        # dates a finished recording to when it was closed, seconds around the end
+        games = [("Bruins", 0), ("Blackhawks", 150), ("Rangers", 300)]
+        for team, at in games:
+            self.book(NOW + timedelta(minutes=at), team, "ended")
+        for team, at in games:
+            closed = NOW + timedelta(minutes=at) + timedelta(hours=4, minutes=30)
+            for late in (-3, 0, 2, 200):
+                with self.subTest(team=team, late=late):
+                    self.assertIn(team, J._booking_of(self.db, "Live: NHL Hockey", closed + timedelta(seconds=late)).why)
+            with self.subTest(team=team, dated="its beginning"):
+                self.assertIn(team, J._booking_of(self.db, "Live: NHL Hockey",
+                                                  NOW + timedelta(minutes=at - 15, seconds=2)).why)
+
+    def test_shows_back_to_back_without_padding_the_one_that_was_closed(self):
+        from models.database import RecordingBooking, RecordingRule
+        rule = RecordingRule(name="News", kind="keywords", mode="record")
+        self.db.add(rule)
+        self.db.commit()
+        for hour in range(3):
+            self.db.add(RecordingBooking(rule_id=rule.id, pool_key="n13", channel_name="CP24", title="News", state="ended", why=f"h{hour}",
+                                         start=NOW + timedelta(hours=hour), stop=NOW + timedelta(hours=hour + 1)))
+        self.db.commit()
+        for hour in range(3):
+            for late in (-2, 1):
+                self.assertEqual(f"h{hour}", J._booking_of(self.db, "News", NOW + timedelta(hours=hour + 1, seconds=late)).why)
+
+    def test_a_renamed_recording_keeps_its_booking_by_its_files_name(self):
+        self.book(NOW, "Blackhawks", "ended")
+        closed, name = NOW + timedelta(hours=4, minutes=30), "Hockey night (2026-12-26)"
+        for path in ("/recordings/Live  NHL Hockey/Live  NHL Hockey 2026_12_26_19_00_00.ts",
+                     "/recordings/Live  NHL Hockey/Live  NHL Hockey 2026_12_26_19_00_00 - 1.ts",
+                     "D:\\rec\\Live_ NHL Hockey 2026_12_26_19_00_00.ts"):
+            with self.subTest(path=path):
+                ctx = J.context(self.db, {"Name": name, "Path": path, "DateCreated": closed.isoformat() + "Z"})
+                self.assertEqual((NOW, "TSN 2"), (ctx["start"], ctx["channel"]))
+        for path in (None, "/recordings/Other show 2026_12_26_19_00_00.ts", "/recordings/NHL Hockey.ts"):
+            self.assertIsNone(J._booking_of(self.db, name, closed, path=path))
+
     def test_the_frame_is_taken_again_every_fifteen_minutes(self):
         self.jf.start("r1", "Jeopardy!", NOW, NOW + timedelta(hours=1))
         grab = mock.Mock(return_value=self.GOOD)

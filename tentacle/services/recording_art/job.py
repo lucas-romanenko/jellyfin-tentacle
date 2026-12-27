@@ -79,6 +79,7 @@ import base64
 import hashlib
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timedelta
 from typing import Optional
@@ -114,6 +115,10 @@ FRAME_RETRY = timedelta(minutes=5)      # a title card while it records: a frame
 KEPT_SOURCES = ("matchup", "league", "tmdb", "guide")   # pictures made while recording that stay when it ends
 FOLLOW_CHECKS = 30                      # live passes a finished recording's new item is looked for
 VIEWER_AGE = timedelta(hours=1)
+# Jellyfin resets a finished recording's DateCreated to its last write: the end
+# of its padded window, give or take seconds. A second past it is still that booking's.
+CLOSED_LATE = timedelta(minutes=5)
+_FILE_NAME = re.compile(r"(.+?) \d{4}(?:_\d\d){5}(?: - \d+)?\.\w+$")    # Jellyfin's name of a recording's file
 TEAMS_RECHECK = timedelta(hours=6)      # a one-team matchup card: its schedule asked again this much later
 RETRY_AFTER = timedelta(hours=1)
 ICON_BYTES = 8 * 1024 * 1024
@@ -295,26 +300,47 @@ def _item(jf, item_id: str) -> Optional[dict]:
 
 # ── What a recording is ─────────────────────────────────────────────────────
 
-def _booking_of(db: Session, name: str, created: datetime, live: bool = False) -> Optional[RecordingBooking]:
-    """The rule's booking this recording came from: the same title, and
-    Jellyfin started the file inside its padded window. `live`: it records
-    now, so its booking may still say booked (the bookings are checked
-    every few minutes, the first picture is made within one). Not for a
-    finished one: the next game of the same title is booked too."""
-    want = M.fold(M.strip_prefix(name))
+def _file_title(path: Optional[str]) -> str:
+    """The title in the name Jellyfin gave the file ("NHL Hockey
+    2026_12_26_19_00_00 - 1.ts"), or "": it stays when the item is renamed."""
+    m = _FILE_NAME.match(re.split(r"[\\/]", path or "")[-1])
+    return m.group(1).replace("_", " ") if m else ""
+
+
+def _booking_of(db: Session, name: str, created: datetime, live: bool = False,
+                path: Optional[str] = None) -> Optional[RecordingBooking]:
+    """The rule's booking this recording came from: the same title (the
+    item's, or the one in its file's name: `path`), and `created` inside its
+    padded window. `live`: it records now and `created` is when it began; its
+    booking may still say booked (the bookings are checked every few minutes,
+    the first picture is made within one). Not for a finished one: the next
+    game of the same title is booked too. A finished one's `created` is
+    mostly when it was closed (Jellyfin resets it as the recording stops):
+    the end of its window, give or take seconds, where the next one of the
+    same title may record already. So the window that ends there, else the
+    one that begins or ends nearest."""
+    want = {M.fold(M.strip_prefix(name))} | ({M.fold(_file_title(path))} if _file_title(path) else set())
     states = ("ended", "recording", "booked") if live else ("ended", "recording")
     rows = db.query(RecordingBooking).filter(RecordingBooking.state.in_(states),
                                              RecordingBooking.start >= created - timedelta(days=1),
                                              RecordingBooking.start <= created + timedelta(days=1)).all()
     best = None
     for b in rows:
-        if M.fold(M.strip_prefix(b.title)) != want:
+        if want.isdisjoint((M.fold(M.strip_prefix(b.title)), M.fold(b.title))):   # "Live: X" is "Live  X" in a file name
             continue
-        lo = b.start - timedelta(seconds=b.pre_padding_seconds or 0) - timedelta(minutes=15)
+        lo = b.start - timedelta(seconds=b.pre_padding_seconds or 0)
         hi = b.stop + timedelta(seconds=b.post_padding_seconds or 0)
-        if lo <= created <= hi and (best is None or abs(b.start - created) < abs(best.start - created)):
-            best = b
-    return best
+        if not lo - timedelta(minutes=15) <= created <= hi + (timedelta() if live else CLOSED_LATE):
+            continue
+        if live:
+            far = (0, abs(b.start - created))
+        elif abs(hi - created) <= CLOSED_LATE:
+            far = (0, abs(hi - created))
+        else:
+            far = (1, min(abs(lo - created), abs(hi - created)))
+        if best is None or far < best[0]:
+            best = (far, b)
+    return best[1] if best else None
 
 
 def _programme_of(db: Session, name: str, created: datetime) -> Optional[EPGProgram]:
@@ -344,7 +370,7 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
            "size": int(sources[0].get("Size") or 0), "container": (item.get("Container") or sources[0].get("Container")
                                                                    or "").lower(),
            "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None}
-    b = _booking_of(db, name, created, live=live)
+    b = _booking_of(db, name, created, live=live, path=item.get("Path"))
     if b is not None:
         rule = db.get(RecordingRule, b.rule_id) if b.rule_id else None
         ctx.update(start=b.start, stop=b.stop, channel=b.channel_name or ctx["channel"],

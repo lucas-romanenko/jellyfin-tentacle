@@ -44,9 +44,6 @@ from services.recording_art import job as J
 logger = logging.getLogger(__name__)
 
 PASS_MINUTES = 15
-# Jellyfin resets a finished recording's DateCreated to its last write: the end
-# of its padded window, give or take seconds. A second past it is still that booking's.
-CLOSED_LATE = timedelta(minutes=5)
 SETTLE = timedelta(minutes=10)      # begun less than this ago: still recording as far as anyone can tell
 ZONES = timedelta(hours=14)         # the furthest a server's clock is from UTC
 BEGAN_WITH = timedelta(minutes=2)
@@ -218,7 +215,7 @@ def read(db: Session, jf, now: datetime) -> list:
     recs = []
     for iid, it, size, created in items:
         name = it.get("Name") or ""
-        b = J._booking_of(db, name, created) or J._booking_of(db, name, created - CLOSED_LATE)
+        b = J._booking_of(db, name, created, path=it.get("Path"))
         rec = Rec(iid, it.get("Name") or "Recording", created, size,
                   rule_id=b.rule_id if b is not None else known.get(iid))
         name = J.M.fold(J.M.strip_prefix(it.get("Name")))
