@@ -489,6 +489,8 @@ class Base(unittest.TestCase):
         J._teams_checked.clear()
         J._logo_misses.clear()
         J._refusals.clear()
+        J._stale.clear()
+        J._failing.clear()
         lookup = mock.patch.object(J, "schedule_of", None)     # no schedules unless a test gives some
         lookup.start()
         self.addCleanup(lookup.stop)
@@ -2430,3 +2432,77 @@ class BackdropAndLogo(Base):
                 self.run_pass(tmdb=down)
         self.assertEqual([], self.jf.extra_writes)
         self.assertEqual(("set", "en"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+
+    def test_a_replace_that_didnt_land_keeps_the_old_logo_as_tentacles(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        with mock.patch.object(J, "_art_language", return_value="en"):
+            self.tmdb_pass()
+        old = self.row("r1").logo_tag
+
+        def upload(iid, kind, data, content_type="image/jpeg"):
+            if kind == "Logo":
+                raise J.requests.ConnectionError("never sent")
+            self.jf.put(iid, kind, "tentacle", data)
+        with mock.patch.object(J, "_art_language", return_value="de"):
+            with mock.patch.object(self.jf, "upload", side_effect=upload):
+                self.tmdb_pass()
+            self.assertEqual("pending", self.row("r1").logo_state)
+            self.tmdb_pass()          # settled (the old one is still Tentacle's) and picked again
+        self.assertEqual(("set", "de"), (self.row("r1").logo_state, self.row("r1").logo_lang))
+        self.assertNotEqual(old, self.row("r1").logo_tag)
+        self.assertEqual("tentacle", self.jf.images[("r1", "Logo")][2])
+
+    def test_one_title_in_the_old_language_doesnt_stop_the_others(self):
+        self.jf.add("r1", "Jeopardy!", NOW - timedelta(hours=3))
+        self.jf.add("r2", "Wheel", NOW - timedelta(hours=2))      # the newest
+        t = mock.Mock()
+        t.search_series.side_effect = lambda title, year=None, strict=False: \
+            dict(self.FOUND, art_lang="en" if title == "Wheel" else "de")
+        t.search_movie.side_effect = t.search_series.side_effect
+        with mock.patch.object(J, "_art_language", return_value="de"), \
+                mock.patch.object(J.requests, "get", side_effect=self.tmdb_get()):
+            self.run_pass(tmdb=t)
+            self.run_pass(tmdb=t)
+        self.assertEqual("set", self.row("r1").logo_state)
+        self.assertNotEqual("set", self.row("r2").logo_state)
+
+    def test_items_that_keep_failing_stop_blocking_the_older_ones(self):
+        for i in range(4):
+            self.jf.add(f"r{i}", "Canadiens at Blackhawks", NOW - timedelta(hours=4 + i))
+        self.run_pass(limit=100)
+        from models.database import RecordingArtwork
+        for row in self.db.query(RecordingArtwork).all():
+            self.jf.remove(row.item_id, "Backdrop")
+            row.backdrop_tag = row.backdrop_state = row.backdrop_from = None
+        self.db.commit()
+        real = self.jf.image
+
+        def image(iid, kind="Primary"):
+            if kind == "Thumb" and iid in ("r0", "r1"):     # the two newest
+                raise J.requests.HTTPError("404")
+            return real(iid, kind)
+        with mock.patch.object(self.jf, "image", side_effect=image):
+            for _ in range(5):
+                self.run_pass()
+        self.assertEqual("set", self.row("r3").backdrop_state)
+
+    def test_a_folder_never_gets_a_games_older_frame(self):
+        from models.database import EPGProgram
+        start = NOW - timedelta(days=1)
+        self.jf.add("f1", "Ferencváros - Újpest", NOW - timedelta(days=3), folder=True)
+        self.jf.add("r1", "Ferencváros - Újpest", start, minutes=120, parent="f1")
+        self.db.add(EPGProgram(channel_id="m4.x", title="Ferencváros - Újpest", start=start,
+                               stop=start + timedelta(hours=2), category="Sports"))
+        self.db.commit()
+        with mock.patch.object(J, "no_frame", return_value=False):      # a frame, before the guide said game
+            self.run_pass(grabber=lambda chunk: self.GOOD)
+        self.assertEqual("frame", self.row("r1").source)
+        for iid in ("r1", "f1"):
+            self.jf.backdrops.pop(iid, None)
+            row = self.row(iid)
+            row.backdrop_tag = row.backdrop_state = row.backdrop_from = None
+        self.db.commit()
+        with mock.patch.object(J, "upgrade_games", return_value=0):
+            self.run_pass()
+        self.assertIsNone(self.backdrop("r1"))
+        self.assertIsNone(self.backdrop("f1"))

@@ -1168,7 +1168,11 @@ def wants_backdrop(row: RecordingArtwork, rows: dict) -> bool:
         if row.source == "league":
             return True
         child = rows.get((row.made_from or "").split(":")[1]) if (row.made_from or "").startswith("child:") else None
-        return not (child is not None and child.state == "set" and child.source == "title")
+        if child is None or child.state != "set":
+            return True     # the newest's own picture (a person's): as it is
+        if child.source == "frame":
+            return child.backdrop_state == "set"    # not a game's older frame (#1148): the child's own check
+        return child.source in BACKDROP_SOURCES
     return row.source in BACKDROP_SOURCES
 
 
@@ -1212,7 +1216,11 @@ def _settle_backdrop(jf, row: RecordingArtwork, tags: list) -> None:
 
 
 def _settle_logo(jf, row: RecordingArtwork, tag: Optional[str]) -> None:
-    tag, state = _settle(jf, row.item_id, "Logo", row.logo_tag, tag)
+    sent, _bar, old = (row.logo_tag or "").partition("|")    # "size:N|<old tag>": sent over Tentacle's own
+    if old and tag == old:
+        row.logo_tag, row.logo_state, row.logo_lang = old, "set", None    # didn't land: the old one, picked again
+        return
+    tag, state = _settle(jf, row.item_id, "Logo", sent, tag)
     if state == "pending":
         return
     row.logo_tag, row.logo_state = tag, state
@@ -1364,6 +1372,8 @@ def _other_language(had: Optional[str], lang: Optional[str]) -> bool:
 
 
 _logo_misses: dict = {}     # item id → TMDB logo downloads that weren't a picture (3: given up)
+_stale: dict = {}           # item id → TMDB answers still in the old language (3: given up in this one)
+_failing: dict = {}         # item id → passes its background or logo failed with an error (3: skipped)
 
 
 def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: Optional[str] = None,
@@ -1425,11 +1435,21 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
     subject = subject_of(context(db, item))
     errors: list = []
     found = _tmdb_match(subject, tmdb, errors)
-    if errors or (found and lang and found.get("art_lang") != lang):
-        # TMDB down, or its answer from before the language changed (its
-        # details couldn't be read now): the next pass
-        pass_state["tmdb_down"] = True
+    if errors:
+        pass_state["tmdb_down"] = True    # TMDB down: the next pass
         return 1
+    if found and lang and found.get("art_lang") != lang:
+        # its answer from before the language changed (its details couldn't
+        # be read now): this one later, given up in this language after 3
+        _stale[iid] = _stale.get(iid, 0) + 1
+        if _stale[iid] >= 3:
+            _stale.pop(iid, None)
+            if replace:
+                row.logo_lang = lang
+            else:
+                row.logo_state, row.logo_lang = "none", lang
+        return 1
+    _stale.pop(iid, None)
     if not found or not found.get("logo_path"):
         # no match any more, or no logo in this language: asked again in
         # another; one Tentacle set before stays (better than none)
@@ -1464,7 +1484,8 @@ def _sync_logo(db: Session, jf, item: dict, row: RecordingArtwork, tmdb, lang: O
         return 1
     # a Logo sent replaces the one there (one per item): Tentacle's own, or none
     picked = found.get("art_lang") or lang
-    row.logo_state, row.logo_lang, row.logo_tag = "pending", picked, _sent(png)
+    row.logo_state, row.logo_lang = "pending", picked
+    row.logo_tag = _sent(png) + (f"|{row.logo_tag}" if replace else "")
     _save(db)
     try:
         jf.upload(iid, "Logo", png, content_type="image/png")
@@ -1497,10 +1518,12 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
     pass_state: dict = {}
     errors = 0
     todo = [(row, items[iid]) for iid, row in rows.items()
-            if iid in items and row.state == "set" and row.while_recording != 1 and row.thumb_tag]
+            if iid in items and row.state == "set" and row.while_recording != 1 and row.thumb_tag
+            and _failing.get(iid, 0) < 3]     # failing again and again: no longer in the way (until a restart)
     todo.sort(key=lambda ri: ri[1].get("DateCreated") or "", reverse=True)
-    for key in [k for k in _logo_misses if k not in items]:
-        _logo_misses.pop(key, None)     # items gone
+    for d in (_logo_misses, _stale, _failing):
+        for key in [k for k in d if k not in items]:
+            d.pop(key, None)     # items gone
     for key in [k for k in _refusals if k[0] not in items]:
         _refusals.pop(key, None)
     for row, item in todo:
@@ -1512,6 +1535,7 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
         except Exception as e:
             n += 1     # counts against the budget; a second error ends this pass's part
             errors += 1
+            _failing[row.item_id] = _failing.get(row.item_id, 0) + 1
             logger.warning(f"[Recording art] background for “{item.get('Name')}”: {e}")
         db.commit()
         if errors >= 2:
@@ -1524,6 +1548,7 @@ def sync_details_art(db: Session, jf, items: dict, rows: dict, tmdb=None, limit:
         except Exception as e:
             n += 1
             errors += 1
+            _failing[row.item_id] = _failing.get(row.item_id, 0) + 1
             logger.warning(f"[Recording art] logo for “{item.get('Name')}”: {e}")
         db.commit()
         done["backdrops"] += 1 if row.backdrop_tag and row.backdrop_tag != had[0] else 0
