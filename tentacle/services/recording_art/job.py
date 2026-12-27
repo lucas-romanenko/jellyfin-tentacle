@@ -81,7 +81,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
@@ -118,7 +118,9 @@ VIEWER_AGE = timedelta(hours=1)
 # Jellyfin resets a finished recording's DateCreated to its last write: the end
 # of its padded window, give or take seconds. A second past it is still that booking's.
 CLOSED_LATE = timedelta(minutes=5)
-_FILE_NAME = re.compile(r"(.+?) \d{4}(?:_\d\d){5}(?: - \d+)?\.\w+$")    # Jellyfin's name of a recording's file
+_FILE_NAME = re.compile(r"(.+?) (\d{4}(?:_\d\d){5})(?: - \d+)?\.\w+$")  # Jellyfin's name of a recording's file
+PRE_PADDING = timedelta(minutes=45)     # a file begins at most this long before its programme
+SAME_START = timedelta(minutes=2)
 TEAMS_RECHECK = timedelta(hours=6)      # a one-team matchup card: its schedule asked again this much later
 RETRY_AFTER = timedelta(hours=1)
 ICON_BYTES = 8 * 1024 * 1024
@@ -307,8 +309,35 @@ def _file_title(path: Optional[str]) -> str:
     return m.group(1).replace("_", " ") if m else ""
 
 
+def _file_start(path: Optional[str], created: Optional[datetime]) -> tuple:
+    """(when the programme starts, `created`), naive UTC. The start is in the
+    name Jellyfin gave the file: the timer's, in the server's local time.
+    DateCreated can't say it: Jellyfin resets it as the recording stops.
+    None without such a name, or when `created` (from the file's begin to a
+    day later) doesn't fit it, as with a Jellyfin in another time zone.
+    Jellyfin can hand out the DateCreated of a recording it just began as
+    local time marked UTC: when only that reading fits, `created` is put right."""
+    m = _FILE_NAME.match(re.split(r"[\\/]", path or "")[-1])
+    if not m or created is None:
+        return None, created
+    try:
+        start = _local_to_utc(datetime.strptime(m.group(2), "%Y_%m_%d_%H_%M_%S"))
+        if start - PRE_PADDING <= created <= start + timedelta(days=1):
+            return start, created
+        meant = _local_to_utc(created)
+        if abs(meant - start) <= PRE_PADDING:
+            return start, meant
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None, created
+
+
+def _local_to_utc(when: datetime) -> datetime:
+    return when.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def _booking_of(db: Session, name: str, created: datetime, live: bool = False,
-                path: Optional[str] = None) -> Optional[RecordingBooking]:
+                path: Optional[str] = None, start: Optional[datetime] = None) -> Optional[RecordingBooking]:
     """The rule's booking this recording came from: the same title (the
     item's, or the one in its file's name: `path`), and `created` inside its
     padded window. `live`: it records now and `created` is when it began; its
@@ -318,7 +347,8 @@ def _booking_of(db: Session, name: str, created: datetime, live: bool = False,
     mostly when it was closed (Jellyfin resets it as the recording stops):
     the end of its window, give or take seconds, where the next one of the
     same title may record already. So the window that ends there, else the
-    one that begins or ends nearest."""
+    one that begins or ends nearest. `start` (_file_start()): of those whose
+    window has `created`, the one that starts then."""
     want = {M.fold(M.strip_prefix(name))} | ({M.fold(_file_title(path))} if _file_title(path) else set())
     states = ("ended", "recording", "booked") if live else ("ended", "recording")
     rows = db.query(RecordingBooking).filter(RecordingBooking.state.in_(states),
@@ -332,6 +362,8 @@ def _booking_of(db: Session, name: str, created: datetime, live: bool = False,
         hi = b.stop + timedelta(seconds=b.post_padding_seconds or 0)
         if not lo - timedelta(minutes=15) <= created <= hi + (timedelta() if live else CLOSED_LATE):
             continue
+        if start is not None and abs(b.start - start) <= SAME_START:
+            return b
         if live:
             far = (0, abs(b.start - created))
         elif abs(hi - created) <= CLOSED_LATE:
@@ -345,7 +377,8 @@ def _booking_of(db: Session, name: str, created: datetime, live: bool = False,
 
 def _programme_of(db: Session, name: str, created: datetime) -> Optional[EPGProgram]:
     """The guide's programme: the same title, starting within the usual
-    pre-padding after Jellyfin started the file."""
+    pre-padding after Jellyfin started the file (`created`: that, or the
+    programme's start from the file's name)."""
     want = M.fold(M.strip_prefix(name))
     rows = db.query(EPGProgram).filter(EPGProgram.start >= created - timedelta(minutes=2),
                                        EPGProgram.start <= created + timedelta(minutes=45)).all()
@@ -361,6 +394,7 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
     name = item.get("Name") or ""
     created = created or _parse(item.get("DateCreated"))
     known = created is not None
+    start, created = _file_start(item.get("Path"), created)
     created = created or datetime.utcnow()
     ticks = item.get("RunTimeTicks") or 0
     sources = item.get("MediaSources") or [{}]
@@ -370,7 +404,7 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
            "size": int(sources[0].get("Size") or 0), "container": (item.get("Container") or sources[0].get("Container")
                                                                    or "").lower(),
            "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None}
-    b = _booking_of(db, name, created, live=live, path=item.get("Path"))
+    b = _booking_of(db, name, created, live=live, path=item.get("Path"), start=start)
     if b is not None:
         rule = db.get(RecordingRule, b.rule_id) if b.rule_id else None
         ctx.update(start=b.start, stop=b.stop, channel=b.channel_name or ctx["channel"],
@@ -383,7 +417,9 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
         p = db.query(EPGProgram).filter(EPGProgram.start == b.start).all()
         p = next((x for x in p if M.fold(M.strip_prefix(x.title)) == M.fold(M.strip_prefix(b.title))), None)
     if p is None:
-        p = _programme_of(db, name, created)
+        p = _programme_of(db, name, start or created)
+    if b is None and start is not None:
+        ctx["start"] = start
     if p is not None:
         ctx.update(start=ctx["start"] or p.start, stop=ctx["stop"] or p.stop, category=p.category or "",
                    icon_url=p.icon_url, sub_title=ctx["sub_title"] or p.sub_title or "",

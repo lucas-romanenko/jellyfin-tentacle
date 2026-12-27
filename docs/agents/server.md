@@ -2182,6 +2182,11 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   never written to). A recording waits until `DateCreated + RunTimeTicks +
   10 min`, and while a timer of the same name records (or its booking is
   `recording`).
+- When it started (`context()`): the booking, else the file name's stamp
+  (`_file_start`: the timer's start, Jellyfin's local time), else the guide,
+  else DateCreated, which Jellyfin resets as the recording stops. The stamp
+  counts only when DateCreated fits it (another time zone: ignored) and
+  picks between bookings of one title.
 - Sources in order (`make_picture`): game → matchup card, league event →
   league card (`cards.py`); show/film → TMDB backdrop through
   `TMDBService` at `tmdb_match_threshold`, `strict=True` (TMDB down = next

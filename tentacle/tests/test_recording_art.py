@@ -12,6 +12,7 @@ import io
 import random
 import shutil
 import subprocess
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -1047,6 +1048,91 @@ class BothTeams(Base):
         calls = self.schedule("mtl", NOW - timedelta(hours=4), "tor", True)
         self.run_pass(now=NOW + timedelta(minutes=10))
         self.assertEqual([], calls)
+
+
+class FileNameStart(Base):
+    """When a recording's programme started, for its card and its team's
+    schedule: from the name Jellyfin gave the file (the server's local time).
+    DateCreated is mostly when it was closed."""
+
+    def zone(self, name):
+        env = mock.patch.dict("os.environ", {"TZ": name})
+        env.start()
+        time.tzset()
+
+        def back():
+            env.stop()
+            time.tzset()
+        self.addCleanup(back)
+
+    def item(self, name, stamp, created, folder="/recordings/Game"):
+        return {"Id": "r1", "Name": name, "Path": f"{folder}/{name.replace(':', ' ')} {stamp}.ts",
+                "DateCreated": created.strftime("%Y-%m-%dT%H:%M:%S.0000000Z"), "RunTimeTicks": 3 * 3600 * 10_000_000}
+
+    def book(self, start, channel, pad=5400):
+        from models.database import RecordingBooking, RecordingRule
+        rule = self.db.query(RecordingRule).first()
+        if rule is None:
+            rule = RecordingRule(name="Juniors", kind="keywords", mode="record")
+            self.db.add(rule)
+            self.db.commit()
+        self.db.add(RecordingBooking(rule_id=rule.id, pool_key=channel, channel_name=channel, start=start,
+                                     stop=start + timedelta(hours=2, minutes=30), title="World Junior Championship",
+                                     state="ended", why="", pre_padding_seconds=900, post_padding_seconds=pad))
+        self.db.commit()
+
+    def test_a_recording_tentacle_did_not_book_says_when_it_started(self):
+        self.zone("America/Toronto")
+        # a 19:00 game (00:00 UTC), closed at 23:30
+        for stamp in ("2026_11_14_19_00_00", "2026_11_14_19_00_00 - 1"):
+            ctx = J.context(self.db, self.item("LKL: Rytas - Neptūnas", stamp, datetime(2026, 11, 15, 4, 30)))
+            self.assertEqual(datetime(2026, 11, 15, 0, 0), ctx["start"])
+        # in summer time as well
+        ctx = J.context(self.db, self.item("LKL: Rytas - Neptūnas", "2026_10_24_12_00_00", datetime(2026, 10, 24, 18, 45)))
+        self.assertEqual(datetime(2026, 10, 24, 16, 0), ctx["start"])
+
+    def test_a_date_that_does_not_fit_the_name_wins(self):
+        self.zone("America/Toronto")
+        for created in (datetime(2026, 11, 13, 4, 0), datetime(2026, 11, 20, 4, 0)):
+            ctx = J.context(self.db, self.item("LKL: Rytas - Neptūnas", "2026_11_14_19_00_00", created))
+            self.assertEqual((None, created), (ctx["start"], ctx["created"]))
+        for stamp in ("", "2026_13_45_19_00_00"):
+            ctx = J.context(self.db, self.item("LKL: Rytas - Neptūnas", stamp, datetime(2026, 11, 15, 4, 30)))
+            self.assertIsNone(ctx["start"])
+
+    def test_games_back_to_back_the_booking_that_starts_when_the_name_says(self):
+        self.zone("America/Toronto")
+        starts = [datetime(2026, 12, 26, 20, 30), datetime(2026, 12, 26, 23, 0), datetime(2026, 12, 27, 1, 30),
+                  datetime(2026, 12, 27, 5, 0)]
+        for n, start in enumerate(starts):
+            self.book(start, f"TSN {n}")
+        for n, stamp in enumerate(("2026_12_26_15_30_00", "2026_12_26_18_00_00", "2026_12_26_20_30_00",
+                                   "2026_12_27_00_00_00")):
+            began = starts[n] - timedelta(minutes=15)
+            for what, created in (("closed", starts[n] + timedelta(hours=4)), ("began", began),
+                                  ("local time marked UTC", began - timedelta(hours=5))):
+                with self.subTest(stamp=stamp, dated=what):
+                    ctx = J.context(self.db, self.item("World Junior Championship", stamp, created))
+                    self.assertEqual((starts[n], f"TSN {n}"), (ctx["start"], ctx["channel"]))
+
+    def test_jellyfin_in_another_time_zone_never_gets_the_earlier_game(self):
+        # Tentacle on UTC, Jellyfin in Toronto: the name reads 5 h early, just when another game began
+        self.zone("UTC")
+        self.book(datetime(2026, 12, 26, 18, 0), "TSN 5")
+        self.book(datetime(2026, 12, 26, 23, 0), "TSN 4")
+        ctx = J.context(self.db, self.item("World Junior Championship", "2026_12_26_18_00_00", datetime(2026, 12, 27, 3, 0)))
+        self.assertEqual((datetime(2026, 12, 26, 23, 0), "TSN 4"), (ctx["start"], ctx["channel"]))
+
+    def test_a_long_window_still_finds_the_other_team(self):
+        # closed 4.5 h after the puck drops: further than a schedule's game may be off
+        from services.recording_rules import schedule as S
+        self.zone("America/Toronto")
+        game = datetime(2026, 11, 15, 0, 0)
+        s = S.Schedule("nhl", "tor", [S.Game(game, "van", "van", True)], True)
+        J.schedule_of = lambda lg, t: s if (lg, t) == ("nhl", "tor") else None
+        item = self.item("Live: NHL Hockey", "2026_11_14_19_00_00", game + timedelta(hours=4, minutes=30))
+        item["Overview"] = "From Scotiabank Arena in Toronto."
+        self.assertEqual("NHL: Vancouver Canucks @ Toronto Maple Leafs", J.subject_of(J.context(self.db, item)).describe())
 
 
 class Posters(Base):
