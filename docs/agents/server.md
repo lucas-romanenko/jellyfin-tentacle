@@ -1649,6 +1649,13 @@ User docs: `docs/features/live-tv.md`.
   only the frame starts let a provider's verbatim loop hide the unique
   packets in front of it). A verbatim loop can at worst be joined one loop
   period off, which repeats or skips only bytes already sent.
+  A replay joined on its frames instead (#949, another edge group's mux of
+  the same encode) can carry the same sound in other PES packets (8 AAC
+  frames each, begun 2 frames apart: Sportsnet Ontario, 2026-12-27), which
+  match none sent. `_settle` drops such a PES when it isn't later than the
+  sound sent last and all its ES bytes went out in one go (`_sound`: the
+  last 2 MB per track; `_overlap` keeps them seamless over a join). The PES
+  that straddles the join goes out whole: a few frames of sound twice.
 - A viewer's stream starts on a keyframe with sound (`services/ts_start.py`,
   `AvStart` in `_subscriber_body`). Some encoders mux the audio seconds
   ahead of the video (TSN 2, 2026-10-24: ~9 s): a client joining gets that

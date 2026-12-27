@@ -280,6 +280,13 @@ _SPLICE_INDEX_MAX = 16384               # frame starts remembered (minutes of a 
 _SPLICE_PROOF_FRAMES = 8
 _SPLICE_PROOF_PACKETS = 4 * 2048        # the proof must come within this
 _SPLICE_FRAMES_MAX = 16384              # frames remembered for it (~3.5 min of video + audio; replays reach ~20 s)
+# A group can also pack the same sound into other PES packets (8 AAC frames
+# each, begun elsewhere): the time and first bytes of its PES then match none
+# that was sent. Such a PES is dropped when all its ES bytes went out in one go
+# before, and it isn't later than the sound sent last. This much of each
+# sound track sent is kept for it (2 min at 128 kb/s, 40 s at 384).
+_SPLICE_SOUND_BYTES = 2 * 1024 * 1024
+_SPLICE_SOUND_BACK = 5 * 90000          # a step back of more than this is another clock, not a PES at a join
 _TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
 
@@ -317,6 +324,11 @@ def _frame_info(pkt):
     es = bytes(pkt[i + 9 + pkt[i + 8]:188])
     return (((pkt[1] & 0x1F) << 8 | pkt[2]), _ts_read(pkt, at),
             hash(es) if len(es) >= 16 else None, i)
+
+
+def _is_sound(pkt, i: int) -> bool:
+    """The PES header at `i` is an audio stream's (MPEG/AAC, or AC-3/DTS as private data)."""
+    return 0xC0 <= pkt[i + 3] <= 0xDF or pkt[i + 3] == 0xBD
 
 
 def _ts_after(a: int, b: int) -> bool:
@@ -372,6 +384,7 @@ class _ReplaySplicer:
         self._last_frame: dict = {}     # PID -> its frame sent last in this unbroken output
         self._frame_pids: set = set()   # PIDs that carry frames (their counters are continued)
         self._es: dict = {}             # PID -> [hash, length] of the ES bytes sent of its last frame (to tell a torn one)
+        self._sound: dict = {}          # sound PID -> [its last ES bytes sent, the time of its PES sent last]
         self._map = None                # a joined connection's clock offset and per-PID state
         self._proving = self._tried = False
 
@@ -392,7 +405,7 @@ class _ReplaySplicer:
             if info:
                 self._index[key] = base + i
                 self._order.append((base + i, key))
-                pid, t, h, _ = info
+                pid, t, h, at = info
                 self._frame_pids.add(pid)
                 prev = last.get(pid)
                 if prev in frames:
@@ -400,6 +413,12 @@ class _ReplaySplicer:
                 last[pid] = (pid, t)
                 first = _es_bytes(key)
                 es[pid] = [hashlib.blake2b(first, digest_size=16), len(first)]
+                if _is_sound(key, at):
+                    track = self._sound.setdefault(pid, [bytearray(), t])
+                    # (the PES at a join begins a little before the last one sent)
+                    if _ts_after(t, track[1]) or (track[1] - t) % _TS_WRAP > _SPLICE_SOUND_BACK:
+                        track[1] = t
+                    track[0] += first
                 frames[(pid, t)] = (False, h)
                 pk = (pid, h) if h is not None else None
                 if pk is not None:
@@ -419,6 +438,11 @@ class _ReplaySplicer:
                 more = _es_bytes(key)
                 es[pid][0].update(more)
                 es[pid][1] += len(more)
+                if pid in self._sound:
+                    self._sound[pid][0] += more
+        for buf, _ in self._sound.values():
+            if len(buf) > _SPLICE_SOUND_BYTES * 5 // 4:
+                del buf[:len(buf) - _SPLICE_SOUND_BYTES]
         while len(self._frame_order) > _SPLICE_FRAMES_MAX:
             fk, pk = self._frame_order.popleft()
             frames.pop(fk, None)
@@ -515,7 +539,7 @@ class _ReplaySplicer:
             # A frame still held to its end: sent, it may be one repeat.
             out = bytearray()
             for pid in list(self._map["held"]):
-                self._settle(pid, out, ended=True)
+                self._settle(pid, out, ended=True, cut=True)
             self._map = None
             return bytes(out)
         if self._hold is None:
@@ -576,6 +600,9 @@ class _ReplaySplicer:
                      "open": {pid: (k, (self._es[pid][0].digest(), self._es[pid][1]) if pid in self._es else None)
                               for pid, k in self._last_frame.items()},
                      "held": {}, "held_at": {}, "count": 0,
+                     # Sound PES held to their end -> may be dropped (not later
+                     # than what was sent); PIDs whose sound has gone on.
+                     "sound": {}, "goes_on": set(),
                      # PIDs whose clock stepped back on this connection (a loop):
                      # nothing more is dropped on them.
                      "done": set(), "seen": {}}
@@ -635,6 +662,15 @@ class _ReplaySplicer:
                 if opened.get(pid, (None,))[0] == key and h is not None and h == sent_h:
                     held[pid] = []      # the frame that may be torn: held to its end
                     m["held_at"][pid] = m["count"]
+                elif keep[pid] and pid not in done and pid in self._sound and _is_sound(p, i):
+                    sent, last = self._sound[pid]
+                    earlier = not _ts_after(key[1], last)
+                    if earlier or (pid not in m["goes_on"] and sent.rfind(_es_bytes(p)[:16]) >= 0):
+                        held[pid] = []  # sound maybe sent, packed otherwise (_settle)
+                        m["held_at"][pid] = m["count"]
+                        m["sound"][pid] = earlier
+                    else:
+                        m["goes_on"].add(pid)
             elif p[1] & 0x40:
                 keep[pid] = True
             if not keep.get(pid, True):
@@ -660,21 +696,45 @@ class _ReplaySplicer:
                     self._settle(other, out, ended=True)    # its PID went quiet: out as it is
         return bytes(out)
 
-    def _settle(self, pid: int, out: bytearray, ended: bool = False) -> None:
+    def _settle(self, pid: int, out: bytearray, ended: bool = False, cut: bool = False) -> None:
         """The frame that may have been torn is complete here: dropped if its
         ES bytes are the ones that went out of it (it was sent whole), else
         sent again whole (a repeat of one frame, never a loss)."""
         pkts = self._map["held"].pop(pid)
         self._map["held_at"].pop(pid, None)
-        key, sent_es = self._map["open"].pop(pid)
         held_es = b"".join(_es_bytes(p) for p in pkts)
+        if pid in self._map["sound"]:
+            # Not a frame sent, but maybe sound that went out in other PES
+            # packets: dropped if all its bytes did, one after the other (not
+            # when more of it may come: `ended`, unless the connection was cut).
+            if (self._map["sound"].pop(pid) and (cut or not ended) and len(held_es) >= 16
+                    and held_es in self._sound[pid][0]):
+                self._skipped(188 * len(pkts))
+                return
+            self._map["goes_on"].add(pid)
+            self._overlap(pid, held_es)
+            for p in pkts:
+                self._emit(p, pid, out)
+            return
+        key, sent_es = self._map["open"].pop(pid)
         if (not ended and sent_es is not None and len(held_es) == sent_es[1]
                 and hashlib.blake2b(held_es, digest_size=16).digest() == sent_es[0]):
             self._frames[key] = (True, self._frames.get(key, (False, None))[1])   # it went out whole after all
             self._skipped(188 * len(pkts))
             return
+        if pid in self._sound:
+            self._overlap(pid, held_es)
         for p in pkts:
             self._emit(p, pid, out)
+
+    def _overlap(self, pid: int, es: bytes) -> None:
+        """A sound PES about to go out begins with what was sent last: the
+        kept bytes end before it, so they stay the sound without a repeat
+        (the next replay is looked up in them)."""
+        buf = self._sound[pid][0]
+        at = buf.rfind(es[:16]) if len(es) >= 16 else -1
+        if at >= 0 and es.startswith(bytes(buf[at:])):
+            del buf[at:]
 
     def _skipped(self, n: int) -> None:
         """Bytes of a replay joined on its frames dropped: counted as they go,

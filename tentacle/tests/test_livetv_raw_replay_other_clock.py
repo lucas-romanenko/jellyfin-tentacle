@@ -288,6 +288,151 @@ class OtherClock(unittest.IsolatedAsyncioTestCase):
                 self.assertOnOneClock(got, f"seed {seed}")
 
 
+PIECE = 120              # ES bytes of one sound frame ("AAC frame") below
+PER_PES = 8
+
+
+def _piece(u: int) -> bytes:
+    """Sound frame u: like an AAC frame, no two alike."""
+    return b"\xff\xf1" + u.to_bytes(4, "big") + random.Random(u).randbytes(PIECE - 6)
+
+
+def repacked(begin: int, end: int, clock: int = 0, cc: int = 0, shift: int = 0):
+    """Units begin..end-1 of a channel as one edge group muxes them: a video
+    frame (one packet) and a sound frame each. The sound goes out PER_PES
+    frames to a PES packet, begun at the units that are `shift` mod PER_PES:
+    groups pack the same sound at other places."""
+    out, v, a = [], cc, cc
+    pend = []
+    def flush():
+        nonlocal a
+        if not pend:
+            return
+        es = b"".join(_piece(u) for u in pend)
+        es = b"\x00\x00\x01\xc0\x00\x00\x80\x80\x05" + _ts(2, (pend[0] * FRAME + 1500 + clock) % WRAP) + es
+        first = True
+        while es:
+            part, es = es[:184], es[184:]
+            head = bytes([0x47, (0x40 if first else 0) | AUDIO >> 8, AUDIO & 0xFF])
+            if len(part) == 184:
+                out.append(head + bytes([0x10 | (a & 0x0F)]) + part)
+            else:
+                af = 183 - len(part)
+                out.append(head + bytes([0x30 | (a & 0x0F), af]) + (b"\x00" + b"\xff" * (af - 1) if af else b"") + part)
+            a, first = a + 1, False
+        pend.clear()
+    for u in range(begin, end):
+        dts = (u * FRAME + clock) % WRAP
+        head = bytes([0x47, 0x40 | (VIDEO >> 8), VIDEO & 0xFF, 0x10 | (v & 0x0F)])
+        pes = b"\x00\x00\x01\xe0\x00\x00\x80\xc0\x0a" + _ts(3, (dts + FRAME) % WRAP) + _ts(1, dts)
+        body = head + pes + b"VIDEO" + u.to_bytes(4, "big")
+        out.append(body + bytes((u * 7 + j) & 0xFF for j in range(188 - len(body))))
+        v += 1
+        if u % PER_PES == shift:
+            flush()
+        if pend or u % PER_PES == shift:
+            pend.append(u)
+    flush()
+    return out
+
+
+def sound_of(body: bytes) -> list:
+    """The sound frames that came out, whole ones, in order; and the times of its PES."""
+    es, times = bytearray(), []
+    for i in range(0, len(body) - 187, 188):
+        p = body[i:i + 188]
+        if ((p[1] & 0x1F) << 8 | p[2]) != AUDIO:
+            continue
+        j = 4 + (1 + p[4] if p[3] & 0x20 else 0)
+        if p[1] & 0x40:
+            times.append(((p[j + 9] >> 1) & 7) << 30 | p[j + 10] << 22 | (p[j + 11] >> 1) << 15 | p[j + 12] << 7 | p[j + 13] >> 1)
+            j += 9 + p[j + 8]
+        es += p[j:]
+    got, i = [], 0
+    while (i := es.find(b"\xff\xf1", i)) >= 0:
+        u = int.from_bytes(es[i + 2:i + 6], "big")
+        if u < 100000 and bytes(es[i:i + PIECE]) == _piece(u):
+            got.append(u)
+            i += PIECE
+        else:
+            i += 1
+    return got, times
+
+
+class SoundPackedOtherwise(unittest.IsolatedAsyncioTestCase):
+    """Another edge group sends the same sound cut into PES packets elsewhere
+    (8 AAC frames each on a live install, begun 2 frames apart): no PES of
+    its replay equals one sent, and up to 20 s of sound went out again at
+    each join while the picture went on."""
+
+    async def _sound(self, *conns):
+        play = [connection(0, len(c), then_drop=k < len(conns) - 1, make=c.__getitem__) for k, c in enumerate(conns)]
+        body, *_ = await _play(scripted(play))
+        self.assertEqual(0, len(body) % 188)
+        return sound_of(body)
+
+    def assertOnce(self, got, times, first, last, joins=1):
+        """All of it, in order; at most the PES at each join twice (it holds new sound too)."""
+        self.assertLessEqual(set(range(first, last)), set(got), "sound was lost")
+        again = len(got) - len(set(got))
+        self.assertLessEqual(again, PER_PES * joins, "sound went out again")
+        back = [(a - b) / 90000 for a, b in zip(times, times[1:]) if (b - a) % WRAP > WRAP // 2]
+        self.assertTrue(all(x < PER_PES * FRAME / 90000 for x in back), f"its time went back by {back} s")
+
+    async def test_the_replays_sound_goes_out_once(self):
+        for clock in (0, OTHER, -OTHER):
+            for shift in range(PER_PES):
+                with self.subTest(clock=clock, shift=shift):
+                    got, times = await self._sound(repacked(0, 400), repacked(200, 800, clock, 5, shift))
+                    self.assertOnce(got, times, 0, 790)
+
+    async def test_a_cut_during_the_replay_then_another(self):
+        got, times = await self._sound(repacked(0, 400), repacked(200, 330, OTHER, 5, 2), repacked(230, 800, 0, 9, 5))
+        self.assertOnce(got, times, 0, 790, joins=2)
+
+    async def test_sound_that_never_went_out_goes_out_now(self):
+        """0-199 sent, a gap, 260-399 sent; the replay reaches back to 160."""
+        got, _ = await self._sound(repacked(0, 200), repacked(260, 400), repacked(160, 800, OTHER, 3, 2))
+        self.assertLessEqual(set(range(0, 790)), set(got), "sound was lost")
+
+    async def test_the_same_sound_again_later_goes_out(self):
+        """A jingle: the bytes of units 300-340 again, at later times."""
+        after = repacked(200, 800, OTHER, 5, 2)
+        jingle = repacked(300, 340, OTHER + 500 * FRAME, 7, 2)
+        got, _ = await self._sound(repacked(0, 400), after + jingle)
+        self.assertGreaterEqual(sum(1 for u in got if 304 <= u < 336), 2 * 32 - PER_PES, "new sound was dropped")
+
+    def test_a_sound_packet_let_go_before_its_end_goes_out_whole(self):
+        """Held while it is judged, its track goes quiet: what is held goes
+        out then, and the rest after it, never a rest without its beginning."""
+        import routers.livetv as livetv
+        s = livetv._ReplaySplicer(1, {"replays_joined": 0, "replay_bytes_skipped": 0})
+        s.sent(b"".join(repacked(0, 400)))
+        replay, new = repacked(200, 400, OTHER, 5, 2), repacked(400, 400 + livetv._SPLICE_PROOF_PACKETS + 50, OTHER, 0)
+        starts = [i for i, p in enumerate(replay) if (p[1] & 0x1F) << 8 | p[2] == AUDIO and p[1] & 0x40]
+        at = starts[-3] + 1                       # after the first packet of a PES sent before
+        rest = [p for p in replay[at:starts[-2]] if (p[1] & 0x1F) << 8 | p[2] == AUDIO]
+        quiet = [p for p in new if (p[1] & 0x1F) << 8 | p[2] == VIDEO]
+        s.begin(0.0, 1.0)
+        out = s.feed(b"".join(replay[:at] + quiet + rest), 0.1)
+        got, times = sound_of(out)
+        self.assertEqual(1, len(times))
+        self.assertEqual(PER_PES, len(got), "a torn sound packet went out")
+
+    async def test_random_cuts_lose_nothing_and_repeat_little(self):
+        for seed in range(25):
+            rnd = random.Random(seed)
+            conns, live = [repacked(0, 300)], 300
+            for _ in range(rnd.randint(1, 5)):
+                back, on = rnd.randint(40, 200), rnd.randint(20, 150)
+                conns.append(repacked(live - back, live + on, rnd.choice((0, OTHER, -OTHER)), rnd.randint(0, 15),
+                                      rnd.randint(0, PER_PES - 1)))
+                live += on
+            got, times = await self._sound(*conns)
+            with self.subTest(seed=seed):
+                self.assertOnce(got, times, 0, live - PER_PES, joins=len(conns) - 1)
+
+
 class LoopAfterJoin(unittest.TestCase):
     """After a join on frames, dropping ends where the replay ends: at the last
     frame sent before the break, or when the connection's clock steps back (a
