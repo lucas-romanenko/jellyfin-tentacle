@@ -227,7 +227,9 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   DeviceId is only the path, so one disk = same free + used and free within
   1 GB of `ProgramDataFolder`'s; one disk for everything, or no endpoint
   before 10.11, says nothing). `AdminAlert` rows: told once when new, once
-  when over. A check that fails itself leaves its alerts alone.
+  when over. A check that fails itself leaves its alerts alone. Jellyfin down:
+  a read timeout is as a rule a busy Jellyfin (nightly trickplay), so it counts
+  from the second check in a row; a refused connection counts at once.
   `family_messages()` gives one plain line per area for everyone (no app
   names, addresses or codes): `/api/family/status`, the dashboard banner,
   the plugin's Live TV page and the TV app; `ADMIN_AREAS` (storage,
