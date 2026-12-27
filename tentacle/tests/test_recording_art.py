@@ -1765,6 +1765,19 @@ class ScoreSafe(unittest.TestCase):
         self.assertTrue(self.safe("Ferencváros - Újpest", category="", genres=["Sports"]))
         self.assertTrue(self.safe("Ferencváros - Újpest", category="Soccer"))
 
+    def test_an_episode_is_no_game_because_its_show_is_written_in_capitals(self):
+        for title in ("NCIS: Los Angeles - Pilot", "NCIS: Los Angeles - Hail Mary", "NOVA: Volcano - The Big One",
+                      "CSI: Vegas - Pilot", "FBI: Most Wanted - Reveal", "WWII: Battle at Midway",
+                      "PBS NewsHour: Night at the Museum", "SWAT: Us vs. Them", "AVP: Alien vs. Predator",
+                      "A Perfect Match: Us vs. Them", "Beast Games: Home - Away",
+                      "The Hunger Games: Mockingjay - Part 1", "UFC: The Story - Part 2"):
+            with self.subTest(title=title):
+                self.assertFalse(self.safe(title, category="", genres=[]))
+        for title in ("BNXT League: Oostende - Leuven", "KHL: SKA - CSKA", "2026 LKL: Rytas - Lietkabelis",
+                      "PWHL: Ottawa Charge at Montreal Victoire", "Hungarian Cup Final: Ferencváros v Újpest"):
+            with self.subTest(title=title):
+                self.assertTrue(self.safe(title, category="", genres=[]))
+
     def test_a_guide_without_categories(self):
         # Then the title has to say it: a competition or a sport, then two sides
         for title in ("LKL: Rytas Vilnius - Lietkabelis Panevėžys", "LKL čempionatas. Rytas – Lietkabelis",
