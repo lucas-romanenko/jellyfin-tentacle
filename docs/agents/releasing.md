@@ -74,5 +74,8 @@ A running install says what it is: `GET /api/version` shows `version`
 (`vX.Y.Z`, from the tag), `commit` (= `git rev-list -n1 vX.Y.Z`) and
 `code.matches: true`. When a release needs a newer plugin than the last
 one, raise `MIN_PLUGIN_VERSION` in `tentacle/services/versions.py` (Settings
-→ About warns installs whose plugin is older). Installs that
+→ About warns installs whose plugin is older). A test refuses a minimum the
+manifest doesn't offer yet, so the order is: tag `plugin-vX.Y.Z`, wait for the
+bot's manifest commit, merge the raise in a PR, then tag `vX.Y.Z` on that
+merge (its plugin code is the plugin tag's). Installs that
 follow `latest` get new code only from a release.

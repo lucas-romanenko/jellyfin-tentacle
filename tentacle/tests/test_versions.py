@@ -180,10 +180,10 @@ class Latest(Case):
 
 class Plugin(Case):
     def test_minimum_plugin_version(self):
-        self.assertTrue(V.plugin_too_old("2.285.0.0"))
-        self.assertFalse(V.plugin_too_old("2.286.0.0"))
-        self.assertFalse(V.plugin_too_old("2.286.0.1511"))   # a private build of main
-        self.assertFalse(V.plugin_too_old("2.300.0"))
+        self.assertTrue(V.plugin_too_old("2.301.0.0"))
+        self.assertFalse(V.plugin_too_old("2.302.0.0"))
+        self.assertFalse(V.plugin_too_old("2.302.0.1511"))   # a private build of main
+        self.assertFalse(V.plugin_too_old("2.310.0"))
         self.assertFalse(V.plugin_too_old(None))             # not installed is said otherwise
         self.assertTrue(V.plugin_too_old("2.99.0.0"))        # numbers, not text
 
@@ -222,7 +222,7 @@ class ApiVersion(Case):
 class FakeJellyfin:
     def __init__(self, plugins=None, repositories=None, devices=None, down=False):
         self.plugins = plugins if plugins is not None else [
-            {"Name": "Tentacle", "Version": "2.286.0.0", "Id": V.PLUGIN_ID, "Status": "Active"}]
+            {"Name": "Tentacle", "Version": "2.302.0.0", "Id": V.PLUGIN_ID, "Status": "Active"}]
         self.repositories = repositories if repositories is not None else [
             {"Name": "Tentacle", "Url": V.CATALOG_URL, "Enabled": True}]
         self.devices = devices or []
@@ -279,7 +279,7 @@ class About(Case):
         self.assertTrue(d["server"]["update"])
         self.assertEqual("https://example.invalid/v1.24.0", d["server"]["latest"]["page"])
         self.assertEqual("10.11.8", d["jellyfin"]["version"])
-        self.assertEqual({"version": "2.286.0.0", "too_old": False, "catalog": True, "restart_for": None},
+        self.assertEqual({"version": "2.302.0.0", "too_old": False, "catalog": True, "restart_for": None},
                          {k: d["plugin"][k] for k in ("version", "too_old", "catalog", "restart_for")})
         self.assertEqual([("Ann", "1.24.0", False), ("Lucas", "1.25.2", True)],
                          [(t["name"], t["version"], t["up_to_date"]) for t in d["tv_apps"]])
