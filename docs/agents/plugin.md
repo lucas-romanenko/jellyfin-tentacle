@@ -121,7 +121,7 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   guide, with the TV app's names and order (#1149): Scheduled =
   `TentacleDiscover/Recordings/upcoming` (+ rules as chips; Jellyfin's
   `LiveTv/Timers` alone when Tentacle can't answer), preview matches folded;
-  Recorded = `LiveTv/Recordings` in the TV app's rows (`groupRecordings`, the
+  Recorded = `LiveTv/Recordings`, read to its end a page at a time, in the TV app's rows (`groupRecordings`, the
   same rules as the TV's `RecordingsLayout.kt`, both checked against
   `tests/fixtures/recordings_layout_cases.json`): Recording now, Recently
   recorded, Shows (one card per title, opening its recordings in place),

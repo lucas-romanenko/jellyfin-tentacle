@@ -31,6 +31,7 @@
   'use strict';
 
   var POLL_MS = 30000;
+  var PAGE = 300;                 // recordings per request (read to the end)
   var R = { active: false, tab: 0, container: null, poll: null, socket: null, seq: 0, items: {}, show: null, last: null,
     key: '', y: {}, fromRows: false };
 
@@ -201,12 +202,12 @@
         if (!r[0] && !r[2]) return '<div class="tr-none">The schedule couldn’t be read from Jellyfin.</div>';
         return renderSchedule(r[0], r[1], r[2]);
       })
-      : apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete,Genres', EnableUserData: true, EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, Limit: 300 })
-        .then(function (r) {
+      : allRecordings(uid)
+        .then(function (items) {
           R.items = {};
-          ((r && r.Items) || []).forEach(function (i) { R.items[i.Id] = i; });
-          R.last = r;
-          return renderRecordings(r);
+          items.forEach(function (i) { R.items[i.Id] = i; });
+          R.last = { Items: items };
+          return renderRecordings(R.last);
         }, function () { return '<div class="tr-none">Recordings couldn’t be read from Jellyfin.</div>'; });
     p.then(function (html) {
       if (seq !== R.seq || !R.active || R.tab !== tab) return;
@@ -219,6 +220,23 @@
       if (at) refocus(body, at);
       body.scrollTop = y;
     });
+  }
+
+  // Every recording, newest first, PAGE a time as the TV app reads them. The end is Jellyfin's own
+  // total, or a page with nothing new in it. A recording that begins between two pages moves the
+  // rest down one, so one can come twice: kept once. When a later page fails, what came is shown.
+  function allRecordings(uid) {
+    var all = [], seen = {}, start = 0;
+    function next() {
+      return apiGet('LiveTv/Recordings', { UserId: uid, Fields: 'Overview,Path,DateCreated,PremiereDate,CanDelete,Genres', EnableUserData: true,
+        EnableImageTypes: 'Primary,Thumb', ImageTypeLimit: 1, StartIndex: start, Limit: PAGE }).then(function (r) {
+        var page = (r && r.Items) || [], had = all.length, total = r && r.TotalRecordCount;
+        page.forEach(function (i) { if (!seen[i.Id]) { seen[i.Id] = 1; all.push(i); } });
+        start += page.length;
+        return all.length > had && (typeof total === 'number' ? start < total : page.length >= PAGE) ? next() : all;
+      }).catch(function (e) { if (all.length) return all; throw e; });
+    }
+    return next();
   }
 
   // The card, Shows button or folded list with the keyboard on it: [attribute, value, which of them].
