@@ -550,7 +550,7 @@
   // connection. Since #929 the plugin hands Jellyfin Web its own list of
   // the file's bytes instead when a browser plays the file as it is (H.264 +
   // AAC LC; GrowingRecordingWebFilter): the whole recorded part is in its
-  // first list, so the waits below end at once; the rest still holds.
+  // first list, so the waits below end at once (playingList); the rest still holds.
   // What differs from a finished recording:
   // - Start at 1 ms: hls.js takes no start for "play at the live edge".
   // - The first playlist holds only what the remux did in its first second
@@ -699,13 +699,26 @@
   }
 
   // Each tick until the bar holds the whole recorded part: how it grows.
+  // Whether a stream address is the plugin's byte-range list of a recording in progress (#929).
+  function growingIsList(url) { return /\/Tentacle\/Recordings\/[0-9a-f-]+\/growing\.m3u8/i.test(String(url || '')); }
+
+  // Whether the player plays that list: its first load already holds the whole recorded part.
+  function playingList() {
+    try {
+      var pm = window.playbackManager, pl = pm && pm.getCurrentPlayer && pm.getCurrentPlayer();
+      var ms = pl && pm.currentMediaSource(pl);
+      return !!ms && growingIsList(ms.TranscodingUrl);
+    } catch (e) { return false; }
+  }
+
   function catchUp(v) {
     var w = writtenMs(v), now = Date.now();
     if (w !== GR.seen) {
       if (GR.seen > 0) { GR.grew = w - GR.seen; GR.over = now - GR.seenAt; }
       GR.seen = w; GR.seenAt = now;
     }
-    if (!growingCaughtUp(w, growingExpectedMs(GR.item && GR.item.StartDate, now), GR.grew, GR.over, now - GR.since)) return;
+    if (!(w > 0 && playingList()) &&
+        !growingCaughtUp(w, growingExpectedMs(GR.item && GR.item.StartDate, now), GR.grew, GR.over, now - GR.since)) return;
     GR.whole = true;
     if (GR.live) goLive(v);
     waiting(false);

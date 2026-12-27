@@ -38,12 +38,32 @@ def _line(prefix):
 
 FUNCS = "".join(_function(f) for f in ("position", "clock", "recordingChoices", "normId", "growingSeekTarget",
                                        "growingResumeReady", "growingStopTicks", "growingReport",
-                                       "growingExpectedMs", "growingCaughtUp"))
+                                       "growingExpectedMs", "growingCaughtUp", "growingIsList"))
 PRELUDE = _line("  var EDGE_MS =") + _line("  var GR =")
 
 
 def run(body):
     return node(PRELUDE + FUNCS + "console.log(JSON.stringify((function () {" + body + "})()));")
+
+
+class OnTheList(unittest.TestCase):
+    """#929: on the plugin's byte-range list the first load holds the whole recorded part, so
+    the bar and Watch live don't wait for a catch-up that isn't there."""
+
+    def test_the_list_is_told_apart_from_jellyfins_remux(self):
+        if not HAVE_NODE:
+            self.skipTest("needs node")
+        got = run("return ["
+                             "growingIsList('/Tentacle/Recordings/fd8c4214960b048411ad46fca5ffe929/growing.m3u8?ApiKey=x'),"
+                             "growingIsList('http://h/jf/Tentacle/Recordings/fd8c4214-960b-0484-11ad-46fca5ffe929/growing.m3u8'),"
+                             "growingIsList('/videos/fd8c/live.m3u8?PlaySessionId=1'),"
+                             "growingIsList(null)];")
+        self.assertEqual([True, True, False, False], got)
+
+    def test_on_the_list_the_wait_ends_at_the_first_load(self):
+        body = _function("catchUp")
+        self.assertIn("if (!(w > 0 && playingList()) &&", body)
+        self.assertIn("growingIsList(ms.TranscodingUrl)", _function("playingList"))
 
 
 class Wiring(unittest.TestCase):
