@@ -114,6 +114,16 @@ class GroupPictures(unittest.TestCase):
                  ("CA: TSN 1", "http://x/tsn.png"), ("CA: TSN 2", "http://x/tsn.png")]
         self.assertEqual({GROUP.lower()}, CL.group_logos(pairs))
 
+    def test_a_source_word_in_front_of_every_name_is_no_brand(self):
+        pairs = [("PRIME: AMC", GROUP), ("PRIME: CNN HEADLINES", GROUP), ("US: PRIME: SHOWCASE", GROUP)]
+        self.assertEqual({GROUP.lower()}, CL.group_logos(pairs))
+
+    def test_own_name(self):
+        for name, own in (("PRIME: AMC", "AMC"), ("US: PRIME: AMC", "US: AMC"), ("|US| SLING: AMC", "|US| AMC"),
+                          ("CA EN: AMC HD", "CA EN: AMC HD"), ("PRIME VIDEO", "PRIME VIDEO"), ("PRIME: ", "PRIME: "),
+                          ("CNN: PRIME", "CNN: PRIME"), (None, "")):
+            self.assertEqual(own, CL.own_name(name))
+
     def test_two_channels_never_make_a_group(self):
         self.assertEqual(set(), CL.group_logos([("A ONE", GROUP), ("B TWO", GROUP)]))
 
@@ -150,6 +160,15 @@ class Chain(LogoCase):
         self.assertEqual(("guide", "http://guide.example/zen.png"), (zen.auto_logo_source, zen.auto_logo_url))
         # "MTV" is in the library twice: the channel's "CA" prefix picks Canada's.
         self.assertEqual("https://img.example/mtv-ca.png", mtv.auto_logo_url)
+
+    def test_a_name_behind_a_source_word_is_found_in_its_groups_country(self):
+        mtv = self.ch("PRIME: MTV", GROUP)
+        mtv.group_title = "CA| PRIME"
+        glob = self.ch("PRIME: GLOBAL", GROUP)
+        self.ch("PRIME: NOBODY KNOWS THIS", GROUP)
+        self.run_pass()
+        self.assertEqual("https://img.example/mtv-ca.png", mtv.auto_logo_url)
+        self.assertEqual("https://img.example/global.png", glob.auto_logo_url)
 
     def test_nothing_better_keeps_the_group_picture(self):
         a = self.ch("TV: SOMETHING ONE", GROUP)

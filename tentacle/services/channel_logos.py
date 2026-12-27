@@ -70,6 +70,7 @@ import requests
 
 from models.database import LiveChannel, LiveLogo, SessionLocal, tentacle_address
 from services.channel_names import channel_name_key, channel_name_words
+from services.livetv_groups import _SOURCES
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,20 @@ _NOT_A_BRAND = {"ppv", "live", "event", "events", "no", "streaming", "exclusive"
                 "the", "and", "of", "east", "west", "plus", "network", "replay", "vip"}
 
 
+# A source word in front of a name, after the country tag if there is one:
+# "PRIME: AMC", "US: PRIME: AMC". It says where a provider took the channel from, like the
+# country tag, and is no part of the channel's name.
+_SOURCE_TAG_RE = re.compile(
+    r"^(\s*(?:[|\[(]?\s*[A-Za-z]{2}(?:[ /-][A-Za-z]{2})?\s*[|\]):])?)\s*[|\[(]?\s*(?:"
+    + "|".join(sorted(_SOURCES)) + r")\s*[|\]):]\s*(?=\S)", re.IGNORECASE)
+
+
+def own_name(name: Optional[str]) -> str:
+    """The channel's name without the source word a provider puts in front:
+    "PRIME: AMC" -> "AMC", "US: PRIME: AMC" -> "US: AMC"."""
+    return _SOURCE_TAG_RE.sub(lambda m: m.group(1) + (" " if m.group(1) else ""), name or "", count=1)
+
+
 def _data_dir() -> str:
     return os.getenv("DATA_DIR", "/data")
 
@@ -131,9 +146,11 @@ def _base_key(url: str) -> str:
 def group_logos(named_logos) -> set:
     """The logo addresses (lower-case, no query) that are one group's picture,
     from (name, logo url) pairs: GROUP_MIN_NAMES or more different name keys
-    share it, and no word is in GROUP_BRAND_SHARE of those names."""
+    share it, and no word is in GROUP_BRAND_SHARE of those names. A source word in
+    front of the names is no brand: "PRIME: AMC", "PRIME: CNN" share a group's picture."""
     names = defaultdict(dict)
     for name, url in named_logos:
+        name = own_name(name)
         if url:
             names[_base_key(url)].setdefault(channel_name_key(name) or name, name)
     out = set()
@@ -254,17 +271,18 @@ def library_match(lib: dict, guide_id: Optional[str], names: list, countries: li
 
 def channel_countries(ch: LiveChannel, home: list) -> list:
     """Where a channel is from, most sure first: its guide id's country
-    ("tlc.ca"), the provider's name prefix ("CA EN:"), then the household's
-    usual countries."""
+    ("tlc.ca"), the provider's name prefix ("CA EN:"), its group's ("CA| PRIME"),
+    then the household's usual countries."""
     out = []
     gid = _own_gid(ch)
     if "." in gid:
         tail = gid.rsplit(".", 1)[1].upper()
         if len(tail) == 2 and tail.isalpha():
             out.append(tail)
-    m = _PREFIX_CC_RE.match(ch.name or "")
-    if m:
-        out.append(m.group(1).upper())
+    for text in (ch.name, ch.group_title):
+        m = _PREFIX_CC_RE.match(text or "")
+        if m:
+            out.append(m.group(1).upper())
     out += home
     seen = set()
     return [c for c in out if not (c in seen or seen.add(c))]
@@ -534,13 +552,14 @@ def candidates(ch: LiveChannel, groups: set, by_key: dict, icons: dict, lib: dic
     own = ch.logo_url
     if own and _base_key(own) not in groups:
         out.append(("provider", own))
-    for other in by_key.get(channel_name_key(ch.name), []):
+    for other in by_key.get(channel_name_key(own_name(ch.name)), []):
         if other.id != ch.id and other.logo_url and _base_key(other.logo_url) not in groups:
             out.append(("same channel", other.logo_url))
     gid = _own_gid(ch).lower()
     if gid and icons.get(gid) and _base_key(icons[gid]) not in groups:
         out.append(("guide", icons[gid]))
-    found = library_match(lib, _own_gid(ch) or None, [ch.name, ch.guide_name], channel_countries(ch, home))
+    found = library_match(lib, _own_gid(ch) or None, [own_name(ch.name), own_name(ch.guide_name)],
+                          channel_countries(ch, home))
     if found:
         out.append(("library", found))
     if own and _base_key(own) in groups:
@@ -610,7 +629,7 @@ def run_pass(db, fetch: bool = True, budget: int = CHECKS_PER_PASS) -> dict:
     by_key = defaultdict(list)
     for c in sorted(every, key=lambda c: (not c.enabled, c.id)):
         if c.logo_url:
-            by_key[channel_name_key(c.name)].append(c)
+            by_key[channel_name_key(own_name(c.name))].append(c)
     icons = guide_icons()
     groups |= group_logos((c.name, icons.get(_own_gid(c).lower())) for c in every)
     lib = library(fetch=fetch)
