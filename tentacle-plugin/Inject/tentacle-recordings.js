@@ -574,7 +574,7 @@
   //   any other (watched).
   var EDGE_MS = 10000, RESUME_WAIT_MS = 45000, START_TICKS = 10000, NOT_STARTED_MS = 60000, LIVE = -1;
   var GR = { id: null, item: null, resume: 0, since: 0, ended: false, video: null, written: 0, grewAt: 0, asked: 0,
-    whole: false, live: false, muted: null, seen: 0, seenAt: 0, grew: -1, over: -1 };
+    whole: false, live: false, muted: null, seen: 0, seenAt: 0, grew: -1, over: -1, list: false };
 
   function normId(id) { return String(id || '').replace(/-/g, '').toLowerCase(); }
 
@@ -665,7 +665,7 @@
   function stopGrowing() {
     waiting(false);
     GR.id = null; GR.item = null; GR.resume = 0; GR.ended = false; GR.written = 0; GR.asked = 0;
-    GR.whole = false; GR.live = false; GR.seen = 0; GR.seenAt = 0; GR.grew = -1; GR.over = -1;
+    GR.whole = false; GR.live = false; GR.list = false; GR.seen = 0; GR.seenAt = 0; GR.grew = -1; GR.over = -1;
     if (GR.video) { GR.video.removeEventListener('seeking', onSeeking); GR.video.removeEventListener('ended', onEnded); }
     GR.video = null;
     var b = document.querySelector('.tr-live-btn');
@@ -699,16 +699,26 @@
   }
 
   // Each tick until the bar holds the whole recorded part: how it grows.
-  // Whether a stream address is the plugin's byte-range list of a recording in progress (#929).
-  function growingIsList(url) { return /\/Tentacle\/Recordings\/[0-9a-f-]+\/growing\.m3u8/i.test(String(url || '')); }
-
   // Whether the player plays that list: its first load already holds the whole recorded part.
-  function playingList() {
-    try {
-      var pm = window.playbackManager, pl = pm && pm.getCurrentPlayer && pm.getCurrentPlayer();
-      var ms = pl && pm.currentMediaSource(pl);
-      return !!ms && growingIsList(ms.TranscodingUrl);
-    } catch (e) { return false; }
+  // Jellyfin Web's player isn't reachable from here (window.playbackManager is a play-only
+  // shim), so the list's request is noticed as the player (hls.js, XMLHttpRequest) makes it.
+  function playingList() { return GR.list; }
+
+  // Whether a request is the plugin's byte-range list of recording `id` (#929).
+  function growingListOf(url, id) {
+    var m = String(url || '').match(/\/Tentacle\/Recordings\/([0-9a-f-]+)\/growing\.m3u8/i);
+    return !!m && !!id && normId(m[1]) === id;
+  }
+
+  function watchLists() {
+    var X = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+    if (!X || X.__tgList) return;
+    X.__tgList = true;
+    var open = X.open;
+    X.open = function (method, url) {
+      if (GR.id && growingListOf(url, GR.id)) GR.list = true;
+      return open.apply(this, arguments);
+    };
   }
 
   function catchUp(v) {
@@ -807,6 +817,7 @@
       var pm = window.playbackManager;
       if (!pm || typeof pm.play !== 'function') { location.hash = '#/details?id=' + encodeURIComponent(item.Id); return; }
       patchReports();
+      watchLists();
       stopGrowing();
       GR.id = normId(item.Id); GR.item = item; GR.since = Date.now();
       GR.live = resumeTicks === LIVE; GR.resume = GR.live ? 0 : resumeTicks || 0;
