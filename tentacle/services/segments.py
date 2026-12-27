@@ -48,12 +48,13 @@ import os
 import re
 import math
 import struct
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-from models.database import MediaSegment, SegmentJob, SessionLocal, get_setting
+from models.database import MediaSegment, SegmentJob, SessionLocal, get_setting, set_setting
 from services import segment_detect as D
 from services.jellyfin_auth import jf_headers
 
@@ -70,6 +71,10 @@ READ_AHEAD_EVERY_S = 600         # the same person and title opened again within
 READ_AHEAD_MAX_QUEUED = 12       # read-ahead jobs waiting at most (older ones dropped): never a library's backlog
 READ_AHEAD_KEEP = timedelta(hours=3)   # a read-ahead job not started by then is dropped
 BUSY_POLL_S = 60                 # read-ahead waits this long while something plays or records
+UNTOLD = "segments_untold"       # setting: ids Jellyfin still has to be told about (tell_jellyfin)
+UNTOLD_MAX = 2000
+TELL_AT_ONCE = 20                # items per request (Jellyfin works through them before it answers)
+RETELL_MINUTES = 10
 MAX_ATTEMPTS = 3
 NEAREST = 6                      # episodes each one is compared with
 AGREE_S = 3.0                    # two stretches whose edges are this close are the same one
@@ -92,6 +97,7 @@ BLACK_LUMA = 20
 _wake: Optional[asyncio.Event] = None
 _loop: Optional[asyncio.AbstractEventLoop] = None
 _worker_task: Optional[asyncio.Task] = None
+_tell_lock = threading.Lock()    # the ad finder's worker and this one share the list
 
 
 def _dir() -> Path:
@@ -294,8 +300,6 @@ def _read_ahead(db, uid: str, item_id: str) -> int:
 
 def read_ahead_soon(jellyfin_user_id: str, item_id: str) -> None:
     """read_ahead in a thread of its own (a page that shouldn't wait for Jellyfin's answers)."""
-    import threading
-
     def run():
         db = SessionLocal()
         try:
@@ -720,17 +724,62 @@ async def run_job(job_id: int, yielding: bool = False) -> Optional[list]:
         db.close()
 
 
+def _untold(db) -> list:
+    """Items Jellyfin still has to be told about, oldest first."""
+    try:
+        ids = json.loads(get_setting(db, UNTOLD, "") or "[]")
+    except ValueError:
+        return []
+    return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+
+
 def tell_jellyfin(db, item_ids: list) -> None:
-    """The plugin publishes these items' segments to Jellyfin (its provider reads /api/segments)."""
+    """The plugin publishes these items' segments to Jellyfin (its provider reads /api/segments).
+
+    Written down first, and taken off the list only when Jellyfin has
+    answered: one that is restarting, too busy, or has a plugin without this
+    route is told again every RETELL_MINUTES (`retell_job`). Without that
+    these items got no Skip button until Jellyfin's own Media Segment Scan
+    (every 12 h, or never where that task has no schedule)."""
     import requests
     url, key = ((get_setting(db, "jellyfin_url", "") or "").rstrip("/"), get_setting(db, "jellyfin_api_key", "") or "")
-    if not url or not key or not item_ids:
+    if not url or not key:
         return
+    with _tell_lock:
+        waited = _untold(db)
+        todo = list(dict.fromkeys(waited + list(item_ids)))[-UNTOLD_MAX:]
+        if not todo:
+            return
+        if todo != waited:
+            set_setting(db, UNTOLD, json.dumps(todo))
+        left, why = todo, ""
+        while left:
+            try:
+                requests.post(f"{url}/Tentacle/Segments/Refresh", params={"itemIds": ",".join(left[:TELL_AT_ONCE])},
+                              headers=jf_headers(key), timeout=30).raise_for_status()
+            except Exception as e:
+                why = f"HTTP {e.response.status_code}" if getattr(e, "response", None) is not None else type(e).__name__
+                break
+            left = left[TELL_AT_ONCE:]
+        if left != todo:
+            set_setting(db, UNTOLD, json.dumps(left))
+        if left and not waited:
+            logger.info(f"[Skip] Jellyfin not told about new segments ({why}): {len(left)} item(s) wait, "
+                        f"tried again every {RETELL_MINUTES} min")
+        elif waited and not left:
+            logger.info(f"[Skip] Jellyfin told about the segments of {len(todo)} item(s) that waited for it")
+
+
+def retell_job() -> None:
+    """The scheduler's entry: items Jellyfin wasn't told about yet. One setting read when there are none."""
+    db = SessionLocal()
     try:
-        requests.post(f"{url}/Tentacle/Segments/Refresh", params={"itemIds": ",".join(item_ids)},
-                      headers=jf_headers(key), timeout=30)
+        if _untold(db):
+            tell_jellyfin(db, [])
     except Exception as e:
-        logger.info(f"[Skip] Jellyfin not told about new segments: {type(e).__name__}")
+        logger.warning(f"[Skip] telling Jellyfin again failed: {type(e).__name__}: {e}")
+    finally:
+        db.close()
 
 
 def _requeue_cut() -> None:
