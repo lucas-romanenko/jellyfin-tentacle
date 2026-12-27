@@ -103,11 +103,13 @@ Every recording gets a picture in Jellyfin within a minute or two of starting, i
 
 Games and title cards are drawn in both shapes; a show or film gets TMDB's poster too. A picture that only comes wide (the guide's, a frame) is put on a poster with the title above it and the date and channel below.
 
-A folder of several recordings of one title gets the newest recording's picture, or the league's card for games.
+**The details page** looks like a film's: the wide picture is also the recording's background (a game's card, TMDB's picture, the guide's or a frame; a title card isn't, it would only say the title again), and a show or film matched on TMDB gets its title logo, in the artwork language set under Server. Older recordings catch up a few at a time.
+
+A folder of several recordings of one title gets the newest recording's picture, or the league's card for games, and its background.
 
 **Team logos** need no account or key. Tentacle takes them from ESPN's public team pages (NHL, NBA, WNBA, NFL, MLB, MLS, the Premier League, LaLiga, Serie A, Bundesliga, Ligue 1, and national teams' flags for FIFA and IIHF games), EuroLeague's own club list, and TheSportsDB's free tier (the CFL, and any club the others don't list). If a logo.dev key is set for playlist pictures, Tentacle asks logo.dev for a team none of these have. Each logo is fetched once and kept on the server. Logos that would be hard to see on the dark card get a light square behind them. A game whose logos can't be had yet gets the teams' codes, and is drawn again with logos once Tentacle has them (unless someone changed the picture).
 
-Tentacle only adds pictures: recordings, their files and what people have watched stay as they are. It never replaces a picture it didn't set (Jellyfin's own, or one someone chose), and a picture someone changed or removed is never set again. Switch it off under **Sources → Live TV → More → Pictures for recordings**: that removes only the pictures Tentacle added. If Jellyfin's Recordings library saves pictures into the media folders ("Save artwork into media folders"), Tentacle adds none and says so there.
+Tentacle only adds pictures: recordings, their files and what people have watched stay as they are. It never replaces a picture, background or logo it didn't set (Jellyfin's own, or one someone chose), and one someone changed or removed is never set again. Switch it off under **Sources → Live TV → More → Pictures for recordings**: that removes only the pictures Tentacle added. If Jellyfin's Recordings library saves pictures into the media folders ("Save artwork into media folders"), Tentacle adds none and says so there.
 
 ## My Channels
 

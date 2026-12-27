@@ -2261,6 +2261,35 @@ GET/PUT `/api/live/recordings/artwork`; Sources → Live TV → More.
   Title folders (Jellyfin makes a Folder for 2+ files): the newest child's
   picture, or the league card when it is a game; follows the newest while
   still Tentacle's. The key is only ever in the `Authorization: MediaBrowser Token="…"` header.
+- Backdrop and Logo (#905, `sync_details_art`, last step of `run_pass`, about
+  `POSTERS_PER_PASS` writes a pass, newest first, never `while_recording` 1):
+  rows `set` get their Thumb as Backdrop (sources in `BACKDROP_SOURCES`;
+  never a title card; a folder unless its newest is a title card) and, for
+  `tmdb`, TMDB's `logo_path` (the #888 pick) at w500 as a PNG Logo (a
+  language change uploads the new one over Tentacle's own, one Logo per
+  item, only once it is downloaded; none in the new language keeps it). Own
+  columns `backdrop_tag/backdrop_from/backdrop_state`, `logo_tag/logo_state`
+  (set/left/theirs; `pending` = sent but the answer was lost (or a 5xx,
+  408, 429): the tag column holds `size:<bytes sent>` and the next pass (or
+  Off) asks `/Items/{id}/Images`: the file of that type with that Size is
+  Tentacle's (ImageController/ImageSaver 10.11: uploads stored as sent,
+  Size = file length; also how a fresh upload finds its own tag), none =
+  set again, only others = `theirs`; 400/413/415/422
+  saved nothing, 3 of them = `refused`; `removing` = a delete on record before it is sent, so a lost
+  answer is never read as a person's removal; both committed first; logo `none` = TMDB has none, `logo_lang` = the
+  artwork language it was picked in, picked again when that changes, never
+  while the language is only the fallback, `_art_language`). A failed TMDB
+  logo download is tried again (one that isn't a picture or is gone: 3
+  times); TMDB down stops the pass's logos, two Jellyfin errors its part. Off keeps
+  a row whose background/logo a person removed or set (state `off`), so On
+  never sets those again. Jellyfin lists backdrops
+  in `BackdropImageTags`, not `ImageTags`, and POST Images/Backdrop with no
+  index **appends** (ImageSaver: index = count): Tentacle only uploads when
+  the item has no backdrop (a replace deletes its own by index first, and
+  only when it is the one backdrop). Follows the Thumb (`backdrop_from`):
+  a redraw replaces it, a title card instead of a game's frame removes it,
+  and a game's older frame (`no_frame`) never becomes one.
+  Off removes them like the two pictures.
 
 ## After a recording (`services/recording_check.py`, #869)
 
