@@ -408,8 +408,20 @@ def _sporty(category: str, genres: Optional[list]) -> bool:
     return any(w.strip() in _SPORT_GENRES or M.any_of(w, ("sport", "sports")) for w in words)
 
 
-# a competition's short name ("LKL", "BNXT", "ABA", "KHL"), as guides write it before a game
-_LETTERS = re.compile(r"(?<!\w)[A-Z]{3,6}(?!\w)")
+# competitions' short names, as guides write them before a game ("LKL: A - B"). Known ones
+# only: "NCIS: Los Angeles - Pilot" and "NOVA: Volcano - The Big One" look just the same
+_LETTERS = frozenset("""
+    ABA ACB BBL BCL BNXT BSL CBA CEBL ENBL FIBA KMT LBA LKL LNB NBA NBB NBL NKL PBA PLK VTB WNBA
+    AHL CHL ECHL EIHL ICEHL IIHF KHL LHJMQ LNH LPHF MHL NHL OHL PWHL QMJHL SHL USHL VHL WHL
+    AFC CPL DFB EFL EPL FIFA HNL ISL KNVB LNF MLS NWSL PSL SPFL SPL UCL UECL UEFA UEL USL WSL
+    AFL AFLW CFL LCF MLR NCAA NFL NRL NRLW UFL URC XFL
+    ICC IPL KBO LMB MLB NPB ODI WBBL WBC WPL
+    ATP CEV EHF FIVB HBL ITF LPGA NLL PFL PGA PLL UFC VNL WTA""".split())
+_FIRST_WORD = re.compile(r"\W*(?:\d+\W+)*(\w+)")     # after a year or a round's number
+# words of a competition's name that titles of any show have ("A Perfect Match", "Beast Games")
+_EVERYDAY = {"match", "games", "round", "final", "tour", "meet", "junior", "juniors", "college", "exhibition"}
+# a part of a story after the dash, not a second side ("The Hunger Games: Mockingjay - Part 1")
+_A_PART = re.compile(r"\s(?:-|–|—)\s+(?:pilot|finale|part|episode|chapter|volume|vol\.?|book|season)\b", re.I)
 
 
 def _competition_game(head: str) -> bool:
@@ -417,11 +429,13 @@ def _competition_game(head: str) -> bool:
     two sides after a competition's or a sport's name. For a guide that gives
     no category at all; "Mission: Impossible - Fallout" isn't one."""
     m = _PREFIXED.match(head)
-    if not m or not _TWO_SIDES.search(m.group(2)):
+    if not m or not _TWO_SIDES.search(m.group(2)) or _A_PART.search(m.group(2)):
         return False
     named = M.fold(m.group(1))
-    return bool(_LETTERS.search(m.group(1))
-                or M.any_of(named, list(_COMPETITION) + list(M._OTHER_LEAGUES) + list(M._SPORT_WORDS)))
+    first = _FIRST_WORD.match(m.group(1))
+    return bool(first and first.group(1) in _LETTERS
+                or M.any_of(named, [w for w in list(_COMPETITION) + list(M._OTHER_LEAGUES) + list(M._SPORT_WORDS)
+                                    if w not in _EVERYDAY]))
 
 
 def could_show_score(subject: Subject, title: str, sub_title: str = "", category: str = "",
