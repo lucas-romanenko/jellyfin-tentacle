@@ -10,6 +10,7 @@ import json
 import shutil
 import logging
 import threading
+import time
 import requests
 from datetime import datetime
 from pathlib import Path
@@ -2006,6 +2007,43 @@ def _playlist_order_matters(config: dict) -> bool:
     return (sort_options[0].get("SortBy") or "").lower() == "datecreated"
 
 
+# Looks at a cleared playlist before it counts as empty (_clear_playlist)
+CLEAR_WAIT_SECONDS = 1.5
+CLEAR_MAX_LOOKS = 12
+
+
+def _clear_playlist(jf, playlist_id: str, name: str, entry_ids: list) -> bool:
+    """Remove every entry, and see that they stay away. True = it is empty.
+
+    Every removal makes Jellyfin queue a refresh of the playlist, which reads
+    playlist.xml and puts what it finds there IN FRONT of the entries the
+    playlist has by then (PlaylistMetadataService.MergeData). When a list takes
+    several removals, a refresh that read the file before the last ones can
+    finish after them and bring those entries back: they stayed at the top,
+    ahead of the newest title, and the re-add skipped them as already there.
+    So look until it is empty twice in a row."""
+    from services.jellyfin import REMOVE_CHUNK_SIZE
+    ok = jf.remove_from_playlist(playlist_id, entry_ids)
+    if len(entry_ids) <= REMOVE_CHUNK_SIZE:
+        return ok
+    empty = 0
+    for _ in range(CLEAR_MAX_LOOKS):
+        time.sleep(CLEAR_WAIT_SECONDS)
+        left = jf.get_playlist_items(playlist_id)
+        if left is None:            # no answer says nothing about the list
+            empty = 0
+            continue
+        if not left:
+            empty += 1
+            if empty == 2:
+                return True
+            continue
+        empty = 0
+        logger.info(f"[SmartLists] '{name}': {len(left)} entries came back after the clear, removing them again")
+        jf.remove_from_playlist(playlist_id, [e.get("PlaylistItemId", e["Id"]) for e in left])
+    return False
+
+
 def _update_episode_playlist(jf, playlist_id: str, name: str, item_ids: list,
                              current_entries: list, stats: dict,
                              order_matters: bool = True, series_ids: set = None) -> None:
@@ -2126,7 +2164,7 @@ def _update_episode_playlist(jf, playlist_id: str, name: str, item_ids: list,
 
     # Order changed — clear and re-add the series in the desired order.
     all_entry_ids = [e.get("PlaylistItemId", e["Id"]) for e in current_entries]
-    if all_entry_ids and not jf.remove_from_playlist(playlist_id, all_entry_ids):
+    if all_entry_ids and not _clear_playlist(jf, playlist_id, name, all_entry_ids):
         # remove_from_playlist() carries on past a failed chunk, so most entries
         # are already gone by now. Re-add rather than leave the row near-empty
         # until the next full refresh.
@@ -2403,7 +2441,7 @@ def _process_single_playlist_locked(jf, folder: Path, config: dict, user_id: str
                 # playlist is briefly empty and the next sync repopulates it.
                 if current_entries:
                     all_entry_ids = [entry.get("PlaylistItemId", entry["Id"]) for entry in current_entries]
-                    if not jf.remove_from_playlist(playlist_id, all_entry_ids):
+                    if not _clear_playlist(jf, playlist_id, name, all_entry_ids):
                         # Chunks that succeeded are already gone — re-add rather
                         # than leave the playlist near-empty until the next sync.
                         logger.error(f"[SmartLists] '{name}': rebuild clear partly failed — re-adding anyway")
