@@ -26,9 +26,9 @@ CATALOG_URL = f"https://raw.githubusercontent.com/{REPO}/main/tentacle-plugin/ma
 PLUGIN_ID = "b7e3f1a92c4d48569a1b8def23456789"
 
 # The oldest Jellyfin plugin this server works with: the plugin released with
-# it (plugin-v2.286.0 with v1.23.0: YouTube channels carry their channel's tag
-# from creation). Raise it when the server starts relying on a newer plugin.
-MIN_PLUGIN_VERSION = "2.286.0"
+# it (plugin-v2.302.0 with v1.44.0: Save offline downloads send the caller's
+# Jellyfin token). Raise it when the server starts relying on a newer plugin.
+MIN_PLUGIN_VERSION = "2.302.0"
 
 # What a TV app version brings that needs a newer server or plugin than an
 # install may run (from the TV app's release notes). The About panel names
