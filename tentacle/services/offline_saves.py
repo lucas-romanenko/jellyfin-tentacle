@@ -234,6 +234,7 @@ def forget(db: Session, user: TentacleUser, item_id: str, phone: bool, caps: fro
     row = _row(db, user, iid, phone, caps)
     if row is None:
         return False
+    copy_key, name = row.copy_key, row.name
     # Every matching row (a twin from before the request lock would keep the
     # server's copy wanted for days).
     db.query(OfflineSave).filter(OfflineSave.user_id == user.id, OfflineSave.jellyfin_item_id == iid,
@@ -241,11 +242,11 @@ def forget(db: Session, user: TentacleUser, item_id: str, phone: bool, caps: fro
                                  ).delete(synchronize_session=False)
     db.commit()
     _forget_wanted()
-    still = db.query(OfflineSave).filter(OfflineSave.copy_key == row.copy_key).count()
-    job = C._jobs.get(row.copy_key)
+    still = db.query(OfflineSave).filter(OfflineSave.copy_key == copy_key).count()
+    job = C._jobs.get(copy_key)
     if not still and job is not None and not job.done and not job.readers:
         # Removed before the server finished: stop making it
-        logger.info(f"[Offline] {user.display_name} removed {row.name} before it was ready: stopped")
+        logger.info(f"[Offline] {user.display_name} removed {name} before it was ready: stopped")
         C.stop(job)
     return True
 
