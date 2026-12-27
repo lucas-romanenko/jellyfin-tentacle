@@ -301,7 +301,9 @@ async function loadLibStats() {
       const sidebarSync = document.getElementById('sidebar-last-sync');
       if (sidebarSync) sidebarSync.textContent = dashTimeAgo(ts) || '—';
     }
-  } catch (e) { /* stats are non-critical */ }
+  } catch (e) {   // the numbers can wait, but Health can't say Jellyfin answers
+    if (typeof forgetHealthAlert === 'function') forgetHealthAlert('jellyfin');
+  }
 }
 
 // ── Library Downloads Section ──

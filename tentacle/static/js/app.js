@@ -78,7 +78,7 @@ async function loadArrProblems() {
   const el = document.getElementById('arr-problems-banner');
   if (!el) return;
   let problems = [];
-  try { problems = (await api('/api/health/arr-problems')).problems || []; } catch (e) { return; }
+  try { problems = (await api('/api/health/arr-problems')).problems || []; } catch (e) { forgetHealthAlert('arr'); return; }
   const sig = problems.map(p => p.app + p.message).join('|');
   if (typeof setHealthAlert === 'function') setHealthAlert('arr', problems.length, problems.some(p => p.level === 'error'));
   if (!problems.length || sig === _arrProblemsHidden) { el.style.display = 'none'; return; }
@@ -110,13 +110,13 @@ async function loadProviderProblems(data) {
   const el = document.getElementById('provider-problems-banner');
   if (!el) return;
   let providers = [];
-  try { providers = (data || await api('/api/health/providers')).providers || []; } catch (e) { return; }
+  try { providers = (data || await api('/api/health/providers')).providers || []; } catch (e) { forgetHealthAlert('providers'); return; }
   const failing = providers.filter(p => p.state === 'failing');
   // A Live TV guide that keeps failing to download, or has run out (#709)
   const guides = providers.filter(p => p.guide_problem);
   // Channels that don't come through while the others play
   const channels = providers.filter(p => p.state !== 'failing' && (p.channels_down || []).length);
-  if (typeof setHealthAlert === 'function') setHealthAlert('providers', failing.length + guides.length, true);
+  if (typeof setHealthAlert === 'function') setHealthAlert('providers', failing.length + guides.length, true, channels.length > 0);
   const sig = failing.map(p => [p.id, p.step, p.kind, p.code, p.since, p.case, (p.address_offer || {}).to || ''].join(':'))
     .concat(guides.map(p => `${p.id}:guide`))
     .concat(channels.map(p => `${p.id}:ch:${p.channels_down.join(',')}`)).join('|');
@@ -219,8 +219,16 @@ async function checkProvidersNow() {
 // answering, a folder that isn't mounted); things that only want a decision
 // (duplicates, new categories, possibly wrong movies) count in grey.
 const _healthAlerts = {};
-function setHealthAlert(key, count, problem) {
-  _healthAlerts[key] = { count: count || 0, problem: !!problem && (count || 0) > 0 };
+// `listed`: the page shows something about it that the menu's number doesn't count
+function setHealthAlert(key, count, problem, listed) {
+  _healthAlerts[key] = { count: count || 0, problem: !!problem && (count || 0) > 0, listed: !!listed };
+  renderHealthBadge();
+}
+// It couldn't be asked: an earlier "all well" no longer holds for the all-clear.
+// Something already counted or listed stays until an answer says it's over.
+function forgetHealthAlert(key) {
+  const a = _healthAlerts[key];
+  if (a && !a.count && !a.listed) delete _healthAlerts[key];
   renderHealthBadge();
 }
 function renderHealthBadge() {
@@ -240,7 +248,7 @@ function renderHealthBadge() {
   // It says Radarr, Sonarr, Jellyfin and the providers answer: only once all
   // of them were asked, and never above a list of warnings or decisions.
   const asked = ['arr', 'providers', 'jellyfin'].every(k => k in _healthAlerts);
-  if (clear) clear.style.display = asked && !total ? '' : 'none';
+  if (clear) clear.style.display = asked && !total && !items.some(a => a.listed) ? '' : 'none';
 }
 // The counts behind it, fetched once at sign-in (and again on the Health page).
 function loadHealthAlerts() {
