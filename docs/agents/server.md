@@ -1088,6 +1088,29 @@ with `untracked_auto_add` (off by default), which adds the 95 %+ sure ones.
   mask), chromaprint fingerprint. While `provider_activity.something_busy()`
   the feeder stops and closes the response, then resumes with a Range from
   the same byte. The log line `[Ads] read …` has the CPU seconds.
+- **Memory.** On the file's clock (`-copyts`) aresample fills a leap ahead in
+  the stream's clock with silence in one allocation (a recording whose PCR
+  leapt 5287 s ahead and back, again and again, grew ffmpeg to 8.6 GB and took
+  the media container down). The feeder checks every PCR before sending
+  (`_Leaps`; bytes after the last one wait for the next, packets found again
+  after a lost byte): a step ahead over `LEAP_S` (300 s; a 600 s gap with 5.1 sound took
+  1.2 GB) stops the file-clock
+  read before ffmpeg gets it, and it is read on the evened-out clock; shorter gaps (a signal drop) keep the
+  file's clock so break times match the players'. A watchdog thread kills
+  ffmpeg once its RSS passes `MEM_CEILING_MB` (1024; normal reads 90-130 MB):
+  a file-clock read is then tried once on the even clock, and a read stopped
+  for memory again fails with the reason and `attempts = MAX_ATTEMPTS`, never
+  retried (to read it again after a fix, set its `ad_break_jobs` row to
+  `state = 'queued'`, `attempts = 0` in tentacle.db). Backstop: the kernel
+  refuses ffmpeg more than `DATA_LIMIT_MB` (3072) of data memory
+  (`RLIMIT_DATA`, set with `prlimit` on its pid); ffmpeg's "Cannot allocate
+  memory" (or bad_alloc) and a SIGKILL Tentacle didn't send (the OOM killer) also get the
+  even-clock try, but then keep the normal retries (`MemoryCeiling.final` is
+  only the watchdog's; not `ru_maxrss`: it includes the server's own size at
+  fork). Leaps are measured from the highest PCR so far per pid (more than
+  `BACK_S`, 6 h, behind = a leap over half the wrap); damaged packets
+  (transport error bit) are skipped; 4 MB without a new PCR is sent unchecked,
+  and if no PCR was ever seen (not TS) so is the rest of the file.
 - **Detect** (the research's method 5, `Library/Code/Tentacle/Ad breaks
   research.md` outside the repo): audio repeated in another recording or a
   kept ad piece (not at the same place in both: show opens; not the programme

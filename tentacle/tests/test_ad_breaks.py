@@ -8,6 +8,8 @@ import os
 import random
 import shutil
 import subprocess
+import sys
+import time
 import unittest
 from array import array
 from datetime import datetime, timedelta
@@ -414,9 +416,271 @@ class Scan(unittest.TestCase):
         self.assertAlmostEqual(got["duration"], 90, delta=1)
         self.assertEqual(got["clock"], "even")
 
+    def _leap_clip(self, leap_s=2400, video=True):
+        """20 s, then 20 s whose clock is leap_s ahead, then the first 20 s again."""
+        d = Path(temp_dir(self))
+        pic = ["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:d=20"] if video else []
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", *pic, "-f", "lavfi", "-i", "sine=f=440:d=20",
+                        *(["-c:v", "mpeg2video", "-g", "12"] if video else []), "-c:a", "mp2", "-shortest",
+                        str(d / "a.ts")], check=True)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(d / "a.ts"), "-c", "copy",
+                        "-output_ts_offset", str(leap_s), str(d / "b.ts")], check=True)
+        a = (d / "a.ts").read_bytes()
+        return a + (d / "b.ts").read_bytes() + a
+
+    def test_a_clock_leap_is_caught_before_ffmpeg_fills_it(self):
+        # On the file's clock ffmpeg fills a leap with silence in one go
+        # (5287 s of it took 2 GB on a real recording): the feeder sees the
+        # leap in the stream's clock and stops before ffmpeg gets it. Jellyfin's
+        # length counts the leap, so the frame count never looks too long.
+        data = self._leap_clip()
+        sent = [0]
+
+        def open_at(off):
+            r = _Response(data, off)
+            blocks = r.iter_content
+
+            def counted(n, at=off):
+                for b in blocks(n):
+                    at += len(b)
+                    sent[0] = max(sent[0], at)
+                    yield b
+            r.iter_content = counted
+            return r
+
+        with mock.patch.dict(os.environ, {"DATA_DIR": temp_dir(self)}):
+            with self.assertRaises(A.ClockJumps):
+                A.scan(open_at, 2460, lambda: False)
+            self.assertLess(sent[0], len(data) // 2)                 # stopped at the leap, not at the end
+            got = A.scan(open_at, 2460, lambda: False, file_clock=False)
+        self.assertEqual(got["clock"], "even")
+        self.assertAlmostEqual(got["duration"], 60, delta=1.5)
+
+    def test_a_small_step_ahead_stays_on_the_files_clock(self):
+        # A signal drop shorter than LEAP_S: the players' clock, which counts it.
+        got = self._scan(self._leap_clip(leap_s=60), duration=120)
+        self.assertEqual(got["clock"], "file")
+
+    def test_a_leap_after_a_lost_byte_is_still_caught(self):
+        data = self._leap_clip()
+        data = data[:5000] + data[5001:]                             # one byte lost: packets out of step
+        with self.assertRaises(A.ClockJumps):
+            self._scan(data, duration=2460)
+
+    def test_a_recording_with_no_picture_and_a_leap_is_read_evened_out(self):
+        db = _db()
+        job = A.AdBreakJob(jellyfin_item_id=_id(8), name="Radio 8", state="queued", attempts=0,
+                           recorded_at=datetime(2026, 12, 1))
+        db.add(job)
+        db.commit()
+        data = self._leap_clip(video=False)
+        item = {"Id": _id(8), "RunTimeTicks": int(2460 * 1e7)}
+        with mock.patch.dict(os.environ, {"DATA_DIR": temp_dir(self)}), \
+                mock.patch("services.recording_art.job._item", return_value=item), \
+                mock.patch.object(A, "_open", lambda jf, iid, off: _Response(data, off)):
+            A.read_one(db, job, object(), busy=lambda: False)
+            self.assertEqual(job.state, "done", job.error)
+            self.assertEqual(A.load_features(_id(8))["clock"], "even")
+
     def test_the_key_never_on_a_command_line(self):
         cmd = " ".join(A.ffmpeg_cmd("/tmp/x", True))
         self.assertIn("pipe:0", cmd)
         self.assertNotIn("api_key", cmd)
         self.assertNotIn("http", cmd)
         self.assertEqual(A.ffmpeg_cmd("/tmp/x", True)[:3], ["nice", "-n", "19"])
+
+
+def _pkt(pcr_s=None, fill=0, pid=0x100):
+    """One 188-byte TS packet: with a program clock at pcr_s seconds, or plain payload `fill`."""
+    head = bytes([0x47, pid >> 8, pid & 0xFF])
+    if pcr_s is None:
+        return head + bytes([0x10]) + bytes([fill]) * 184
+    t = int(pcr_s * 90000)
+    pcr = bytes([(t >> 25) & 0xFF, (t >> 17) & 0xFF, (t >> 9) & 0xFF, (t >> 1) & 0xFF, ((t & 1) << 7) | 0x7E, 0])
+    return head + bytes([0x30, 7, 0x10]) + pcr + bytes([0xFF]) * 176
+
+
+class Leaps(unittest.TestCase):
+    """Every clock mark is checked, and nothing past a leap is ever sent."""
+
+    def test_a_leap_ahead_and_back_inside_one_block_is_caught(self):
+        block = b"".join([_pkt(10.0), _pkt(fill=1), _pkt(5297.0), _pkt(fill=2), _pkt(10.1)])
+        with self.assertRaises(A.ClockJumps):
+            A._Leaps().take(block, 0)
+
+    def test_data_after_the_last_clock_mark_waits_for_the_next(self):
+        leaps = A._Leaps()
+        first = b"".join([_pkt(10.0), _pkt(fill=1), _pkt(10.04), _pkt(fill=9)])   # 9: already leapt
+        sent = leaps.take(first, 0)
+        self.assertNotIn(bytes([9]) * 184, sent)
+        with self.assertRaises(A.ClockJumps):
+            leaps.take(_pkt(5297.0) + _pkt(fill=9), len(first))
+
+    def test_a_normal_stream_is_all_sent_in_order(self):
+        leaps = A._Leaps()
+        data = b"".join(_pkt(i * 0.04) if i % 3 == 0 else _pkt(fill=i % 200 + 1) for i in range(3000))
+        out, at = [], 0
+        for k in range(0, len(data), 7000):                          # blocks not on packet borders
+            out.append(leaps.take(data[k:k + 7000], k))
+        out.append(leaps.rest())
+        self.assertEqual(b"".join(out), data)
+
+    def test_a_lost_byte_and_a_new_clock_stream(self):
+        data = _pkt(10.0) + _pkt(fill=1)[1:] + _pkt(10.04) + _pkt(10.08) + _pkt(10.12)
+        self.assertEqual([round(t / 90000, 2) for _, _, t in A._pcrs(data, 0)][-3:], [10.04, 10.08, 10.12])
+        leaps = A._Leaps()
+        leaps.take(_pkt(10.0) + _pkt(10.04), 0)
+        leaps.take(_pkt(9000.0, pid=0x200) + _pkt(9000.04, pid=0x200), 376)     # another stream's clock: no leap
+        with self.assertRaises(A.ClockJumps):
+            leaps.take(_pkt(10.08) + _pkt(4000.0), 752)
+
+    def test_junk_before_a_leap_doesnt_hide_it(self):
+        data = _pkt(10.0) + _pkt(10.04) + bytes(1000) + _pkt(5297.0) + _pkt(5297.04) + _pkt(5297.08)
+        with self.assertRaises(A.ClockJumps):
+            A._Leaps().take(data, 0)
+
+    def test_a_stretch_sent_twice_then_onwards_is_no_leap(self):
+        marks = [0, 200, 400, 600, 260, 265, 600.04, 600.08]       # 265 → 600: 335 s from the last, 0 from the top
+        A._Leaps().take(b"".join(_pkt(t) for t in marks), 0)
+
+    def test_a_damaged_packets_clock_is_ignored(self):
+        bad = bytearray(_pkt(9000.0))
+        bad[1] |= 0x80                                               # transport error indicator
+        A._Leaps().take(_pkt(10.0) + bytes(bad) + _pkt(10.04) + _pkt(10.08), 0)
+
+    def test_the_clock_stopping_doesnt_hold_the_rest_of_the_file(self):
+        leaps = A._Leaps()
+        sent = len(leaps.take(_pkt(10.0), 0))
+        for k in range(40):
+            sent += len(leaps.take(_pkt(fill=1) * 1394, 188 + k * 1394 * 188))
+        self.assertLessEqual(len(leaps.held), A.HOLD_MAX)
+        self.assertGreater(sent, 30 * 1394 * 188)
+
+    def test_a_jump_of_over_half_the_wrap_is_a_leap(self):
+        with self.assertRaises(A.ClockJumps):
+            A._Leaps().take(_pkt(10.0) + _pkt(10.0 + 14 * 3600) + _pkt(10.04 + 14 * 3600), 0)
+
+    def test_after_a_stretch_without_clock_leaps_are_caught_again(self):
+        leaps = A._Leaps()
+        leaps.take(_pkt(10.0) + _pkt(10.04), 0)
+        leaps.take(_pkt(fill=1) * 30000, 376)                        # 5.6 MB of packets with no clock
+        self.assertFalse(leaps.blind)
+        with self.assertRaises(A.ClockJumps):
+            leaps.take(_pkt(15.0) + _pkt(5300.0) + _pkt(5300.04), 376 + 30000 * 188)
+
+    def test_a_packet_cut_short_gives_no_clock(self):
+        data = _pkt(10.0) + _pkt(10.04) + _pkt(9000.0)[:100] + _pkt(10.08) + _pkt(10.12) + _pkt(10.16)
+        A._Leaps().take(data, 0)
+
+    def test_not_ts_is_sent_as_is_once_no_clock_turns_up(self):
+        leaps = A._Leaps()
+        for k in range(20):
+            leaps.take(bytes(256 * 1024), k * 256 * 1024)
+        self.assertTrue(leaps.blind)
+        block = _pkt(10.0) + _pkt(9000.0) + _pkt(10.04)             # a leap now goes by unseen, unparsed
+        self.assertEqual(leaps.take(block, 0), block)
+
+    def test_not_ts_is_sent_after_a_while(self):
+        leaps = A._Leaps()
+        got = b"".join(leaps.take(bytes(256 * 1024), k * 256 * 1024) for k in range(20)) + leaps.rest()
+        self.assertEqual(len(got), 20 * 256 * 1024)
+
+
+GROWS = ("import sys, time\n"
+         "sys.stdin.close()\n"
+         "keep = []\n"
+         "while True:\n"
+         "    keep.append(bytearray(8 << 20))\n"
+         "    time.sleep(0.02)\n")
+
+
+GROWS_ENOMEM = ("import sys\n"
+                "sys.stdin.close()\n"
+                "keep = []\n"
+                "try:\n"
+                "    while True:\n"
+                "        keep.append(bytearray(8 << 20))\n"
+                "except MemoryError:\n"
+                "    keep.clear()\n"
+                "    sys.stderr.write('Error: Cannot allocate memory\\n')\n"
+                "    sys.exit(1)\n")
+
+
+class MemoryCeiling(unittest.TestCase):
+    """A read whose ffmpeg keeps growing is stopped at the ceiling, the job
+    fails with a plain reason and isn't read into the same failure again."""
+
+    def setUp(self):
+        if not os.path.exists("/proc/self/status"):
+            self.skipTest("needs /proc")
+        env = mock.patch.dict(os.environ, {"DATA_DIR": temp_dir(self)})
+        env.start()
+        self.addCleanup(env.stop)
+        for p in (mock.patch.object(A, "MEM_CEILING_MB", 150),
+                  mock.patch.object(A, "ffmpeg_cmd", lambda tmp, video, file_clock=True:
+                                    [sys.executable, "-c", GROWS])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _data(self):
+        return bytes(188) * 2000
+
+    def test_a_growing_ffmpeg_is_stopped_at_the_ceiling(self):
+        data = self._data()
+        t0 = time.monotonic()
+        with self.assertRaises(A.MemoryCeiling) as e:
+            A.scan(lambda off: _Response(data, off), 60, lambda: False, file_clock=False)
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertIn("150 MB", str(e.exception))
+
+    def test_the_kernel_limit_stops_it_when_the_watchdog_doesnt(self):
+        data = self._data()
+        with mock.patch.object(A, "MEM_CEILING_MB", 1000), mock.patch.object(A, "DATA_LIMIT_MB", 200), \
+                mock.patch.object(A, "ffmpeg_cmd", lambda tmp, video, file_clock=True: [sys.executable, "-c", GROWS_ENOMEM]):
+            with self.assertRaises(A.MemoryCeiling) as e:
+                A.scan(lambda off: _Response(data, off), 60, lambda: False, file_clock=False)
+        self.assertIn("200 MB", str(e.exception))
+
+    def test_killed_by_the_kernel_counts_as_memory(self):
+        data = self._data()
+        die = "import os, signal, sys\nsys.stdin.close()\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        with mock.patch.object(A, "ffmpeg_cmd", lambda tmp, video, file_clock=True: [sys.executable, "-c", die]):
+            with self.assertRaises(A.MemoryCeiling) as e:
+                A.scan(lambda off: _Response(data, off), 60, lambda: False, file_clock=False)
+        self.assertIn("out of memory", str(e.exception))
+        self.assertFalse(e.exception.final)                         # maybe someone else's doing: normal retries
+
+    def test_killed_by_the_kernel_the_job_keeps_its_retries(self):
+        db = _db()
+        job = A.AdBreakJob(jellyfin_item_id=_id(8), name="Game 8", state="queued", attempts=0,
+                           recorded_at=datetime(2026, 12, 1))
+        db.add(job)
+        db.commit()
+        data = self._data()
+        die = "import os, signal, sys\nsys.stdin.close()\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        item = {"Id": _id(8), "RunTimeTicks": int(60 * 1e7)}
+        with mock.patch("services.recording_art.job._item", return_value=item), \
+                mock.patch.object(A, "_open", lambda jf, iid, off: _Response(data, off)), \
+                mock.patch.object(A, "ffmpeg_cmd", lambda tmp, video, file_clock=True: [sys.executable, "-c", die]):
+            A.read_one(db, job, object(), busy=lambda: False)
+        self.assertEqual(job.state, "failed")
+        self.assertIn("out of memory", job.error)
+        self.assertLess(job.attempts, A.MAX_ATTEMPTS)
+
+    def test_the_job_fails_with_the_reason_and_is_not_read_again(self):
+        db = _db()
+        job = A.AdBreakJob(jellyfin_item_id=_id(9), name="Game 9", state="queued", attempts=0,
+                           recorded_at=datetime(2026, 12, 1))
+        db.add(job)
+        db.commit()
+        data = self._data()
+        item = {"Id": _id(9), "RunTimeTicks": int(60 * 1e7)}
+        with mock.patch("services.recording_art.job._item", return_value=item), \
+                mock.patch.object(A, "_open", lambda jf, iid, off: _Response(data, off)):
+            self.assertEqual(A.read_one(db, job, object(), busy=lambda: False), [])
+        self.assertEqual(job.state, "failed")
+        self.assertIn("memory", job.error)
+        self.assertEqual(job.attempts, A.MAX_ATTEMPTS)
+        job.finished_at = datetime.utcnow() - timedelta(days=30)
+        db.commit()
+        self.assertIsNone(A.next_job(db))
