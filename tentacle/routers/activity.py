@@ -792,7 +792,7 @@ def _build_downloads(db: Session) -> list:
     return downloads
 
 
-_DOWNLOAD_STATUS_ORDER = {"stuck": 0, "import_blocked": 1, "downloading": 2, "importing": 3, "queued": 4, "warning": 5}
+_DOWNLOAD_STATUS_ORDER = {"stuck": 0, "import_blocked": 1, "downloading": 2, "importing": 3, "queued": 4, "paused": 5, "warning": 6}
 
 
 def _sort_downloads(downloads: list) -> None:

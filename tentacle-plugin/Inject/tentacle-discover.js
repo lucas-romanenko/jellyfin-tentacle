@@ -507,7 +507,7 @@
         var badge, addBtn;
         if (dlInfo) {
           var pct = (dlInfo.progress || 0).toFixed(1);
-          var statusText = dlInfo.status === 'importing' ? 'Importing' : dlInfo.status === 'queued' ? 'Queued' : dlInfo.status === 'stuck' ? 'Stuck' : dlInfo.status === 'import_blocked' ? 'Import blocked' : 'Downloading ' + pct + '%';
+          var statusText = dlInfo.status === 'importing' ? 'Importing' : dlInfo.status === 'queued' ? 'Queued' : dlInfo.status === 'paused' ? 'Paused' : dlInfo.status === 'stuck' ? 'Stuck' : dlInfo.status === 'import_blocked' ? 'Import blocked' : 'Downloading ' + pct + '%';
           badge = '<div class="md-card-badge md-badge-downloading">' + statusText + '</div>';
           addBtn = '';
         } else if (item.in_library) {
@@ -767,7 +767,7 @@
     var modalDlInfo = getDownloadInfo(item.tmdb_id);
     if (modalDlInfo) {
       var dlPct = (modalDlInfo.progress || 0).toFixed(1);
-      var dlStatus = modalDlInfo.status === 'importing' ? 'Importing...' : modalDlInfo.status === 'queued' ? 'Queued' : modalDlInfo.status === 'stuck' ? 'Stuck' : modalDlInfo.status === 'import_blocked' ? 'Import blocked' : 'Downloading ' + dlPct + '%';
+      var dlStatus = modalDlInfo.status === 'importing' ? 'Importing...' : modalDlInfo.status === 'queued' ? 'Queued' : modalDlInfo.status === 'paused' ? 'Paused' : modalDlInfo.status === 'stuck' ? 'Stuck' : modalDlInfo.status === 'import_blocked' ? 'Import blocked' : 'Downloading ' + dlPct + '%';
       var dlEta = modalDlInfo.eta ? ' \u00b7 ETA ' + modalDlInfo.eta : '';
       var dlSize = modalDlInfo.size_remaining ? ' \u00b7 ' + modalDlInfo.size_remaining + ' left' : '';
       downloadSection =
@@ -2077,12 +2077,13 @@
         downloads.map(function (dl) {
           var poster = actPoster(dl.poster_path, 'md-act-poster-ph');
           var statusClass = dl.status === 'importing' ? 'importing' :
-            dl.status === 'queued' ? 'queued' :
+            dl.status === 'queued' || dl.status === 'paused' ? 'queued' :
             dl.status === 'warning' ? 'warning' :
             dl.status === 'stuck' ? 'stuck' :
             dl.status === 'import_blocked' ? 'blocked' : 'downloading';
           var statusLabel = dl.status === 'importing' ? 'Importing' :
             dl.status === 'queued' ? 'Queued' :
+            dl.status === 'paused' ? 'Paused' :
             dl.status === 'warning' ? 'Warning' :
             dl.status === 'stuck' ? 'Stuck' :
             dl.status === 'import_blocked' ? 'Import blocked' : 'Downloading';

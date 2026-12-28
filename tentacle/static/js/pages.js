@@ -464,7 +464,7 @@ function renderLibDownloads(data) {
     const status = rawStatus === 'import_blocked' ? 'import blocked' : rawStatus;
     const statusClass = rawStatus === 'stuck' ? 'stuck' :
       rawStatus === 'import_blocked' ? 'blocked' :
-      rawStatus.includes('import') ? 'importing' : rawStatus.includes('queue') ? 'queued' : 'downloading';
+      rawStatus.includes('import') ? 'importing' : rawStatus.includes('queue') || rawStatus === 'paused' ? 'queued' : 'downloading';
     const eta = d.eta ? ` · ${escapeAttr(d.eta)}` : '';
     const qual = d.quality ? ` · ${escapeAttr(d.quality)}` : '';
     const reqBy = d.requested_by ? `<span class="dl-requested-by">${escapeAttr(d.requested_by)}</span>` : '';
@@ -5766,6 +5766,7 @@ function renderActivity(data) {
       const statusClass = 'dl-' + (dl.status || 'downloading');
       const statusLabel = dl.status === 'importing' ? 'Importing' :
         dl.status === 'queued' ? 'Queued' :
+        dl.status === 'paused' ? 'Paused' :
         dl.status === 'warning' ? 'Warning' :
         dl.status === 'stuck' ? 'Stuck' :
         dl.status === 'import_blocked' ? 'Import blocked' : 'Downloading';
@@ -6177,6 +6178,7 @@ function renderDiscoverGrid(items) {
     if (dlInfo) {
       const pct = (dlInfo.progress || 0).toFixed(0);
       const st = dlInfo.status === 'importing' ? 'Importing' : dlInfo.status === 'queued' ? 'Queued' :
+        dlInfo.status === 'paused' ? 'Paused' :
         dlInfo.status === 'stuck' ? 'Stuck' : dlInfo.status === 'import_blocked' ? 'Import blocked' : `Downloading ${pct}%`;
       badge = `<span class="badge ${dlInfo.status === 'stuck' ? 'badge-red' : 'badge-accent'}" style="font-size:9px;padding:1px 5px">${st}</span>`;
     } else if (item.in_library) {
@@ -6241,6 +6243,7 @@ async function showDiscoverDetail(tmdbId, mediaType, title, year, posterPath, in
     if (dlInfo) {
       const pct = (dlInfo.progress || 0).toFixed(0);
       const st = dlInfo.status === 'importing' ? 'Importing…' : dlInfo.status === 'queued' ? 'Queued' :
+        dlInfo.status === 'paused' ? 'Paused' :
         dlInfo.status === 'stuck' ? 'Stuck' : dlInfo.status === 'import_blocked' ? 'Import blocked' : `Downloading ${pct}%`;
       const eta = dlInfo.eta ? ` · ETA ${escapeAttr(dlInfo.eta)}` : '';
       // A copy that plays already (a VOD one, a show's earlier episodes) still plays.
@@ -7354,6 +7357,7 @@ const _DL_STATUS_META = {
   downloading:    { label: 'Downloading', cls: 'badge-accent' },
   importing:      { label: 'Importing', cls: 'badge-green' },
   queued:         { label: 'Queued', cls: 'badge-accent' },
+  paused:         { label: 'Paused', cls: 'badge-gray' },
 };
 
 async function loadHealthDownloads() {
