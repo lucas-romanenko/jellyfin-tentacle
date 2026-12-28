@@ -125,7 +125,10 @@ def get_stall_state(db) -> dict:
 
 def classify_queue_item(item: dict, stall_state: dict) -> dict:
     """Returns {"status", "reason", "stalled_minutes"}. Status is one of:
-    downloading | importing | import_blocked | queued | warning | stuck."""
+    downloading | importing | import_blocked | queued | paused | warning | stuck.
+    "paused" is the download client being paused (a schedule, or Pause pressed):
+    never stuck, never auto-fixed, but said so, or it reads as "Queued 0%" for
+    hours with no hint (#1237)."""
     size = item.get("size") or 0
     sizeleft = item.get("sizeleft") or 0
     status = item.get("status") or ""
@@ -168,6 +171,8 @@ def classify_queue_item(item: dict, stall_state: dict) -> dict:
 
     if tracked_status == "warning":
         return {"status": "warning", "reason": reason, "stalled_minutes": round(stalled_minutes, 1)}
+    if status == "paused":
+        return {"status": "paused", "reason": reason or "Paused in the download client", "stalled_minutes": 0.0}
     progress_zero = size > 0 and (size - sizeleft) <= 0
     if status in WAITING_STATUSES or (dl_state == "downloading" and (progress_zero or size == 0)):
         return {"status": "queued", "reason": None, "stalled_minutes": round(stalled_minutes, 1)}
