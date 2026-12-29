@@ -29,3 +29,10 @@ Known gaps worth fixing (each is a feature: it waits for the maintainer's go).
   episode file of the provider's shows. An episode index (or the series on
   the relay's owner key) would cover episodes too; the duplicates rule
   already skips a show while an episode exists only as a stream (#800).
+- Two Jellyfin films with one TMDB id (a stray loose file Jellyfin matched
+  to the wrong film, or an old copy beside Radarr's): Keep Downloaded now
+  keeps only Radarr's file (#1239), but `get_tmdb_lookup_checked` still maps
+  `{tmdb_id: item}` with the last listed item winning, and Discover's detail
+  call trusts that map over the stored `jellyfin_item_id`, so Play from
+  Discover can open the other file. Prefer the stored id while Jellyfin still
+  lists it with that TMDB id, or the item whose file name is `radarr_path`'s.

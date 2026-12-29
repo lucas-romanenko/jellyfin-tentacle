@@ -325,6 +325,11 @@ def _path(item: dict) -> str:
     return (item.get("Path") or "").replace("\\", "/")
 
 
+def _file_name(path: Optional[str]) -> str:
+    """A path's file name, case-folded, whatever its mount or separators."""
+    return re.split(r"[\\/]", path or "")[-1].casefold()
+
+
 def _vod_path(dup, record) -> Optional[str]:
     path = getattr(record, "strm_path", None) if record is not None else None
     return path or next((s.get("path") for s in dup.sources or []
@@ -350,6 +355,14 @@ def _copy_pairs(jf, dup, record, keep: str) -> tuple:
         items = _items_for_tmdb(jf, "Movie", dup.tmdb_id)
         vod = [i["Id"] for i in items if is_vod(_path(i))]
         dl = [i["Id"] for i in items if i["Id"] not in vod and is_downloaded_file(_path(i))]
+        # Several downloaded items with this TMDB id (an old loose file, or one
+        # Jellyfin matched to the wrong film): the kept copy is Radarr's file
+        # only, or Resume can open another film (#1239). None of them Radarr's:
+        # its copy isn't in Jellyfin yet, handled below like no kept item.
+        name = _file_name(getattr(record, "radarr_path", None))
+        if keep == "download" and len(dl) > 1 and name:
+            paths = {i["Id"]: _path(i) for i in items}
+            dl = [i for i in dl if _file_name(paths[i]) == name]
         removed, kept = (vod, dl) if keep == "download" else (dl, vod)
         if kept:
             return [(i, kept) for i in removed], [], []
