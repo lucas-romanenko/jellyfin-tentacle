@@ -2025,58 +2025,6 @@ var Details = {
         }
     },
 
-    renderTmdbEpisodeRating: function(rating) {
-        var container = this.container.querySelector('#moonfin-details-mdblist');
-        if (!container) return;
-        if (typeof Tmdb === 'undefined') return;
-
-        var html = Tmdb.buildRatingHtml(rating);
-        if (html) {
-            container.insertAdjacentHTML('beforeend', html);
-            container.style.display = '';
-        }
-    },
-
-    fetchTmdbRatingsForEpisodeList: function(item, episodes) {
-        var self = this;
-        if (!item.SeriesId || typeof Tmdb === 'undefined') return;
-
-        Tmdb.resolveSeriesTmdbId(item.SeriesId).then(function(tmdbId) {
-            if (!tmdbId) return;
-            var season = item.ParentIndexNumber;
-            if (season == null) return;
-
-            Tmdb.fetchSeasonRatings(tmdbId, season).then(function(tmdbEpisodes) {
-                if (!tmdbEpisodes || tmdbEpisodes.length === 0) return;
-                if (!self.currentItem || self.currentItem.Id !== item.Id) return;
-
-                var ratingMap = {};
-                for (var i = 0; i < tmdbEpisodes.length; i++) {
-                    if (tmdbEpisodes[i].episodeNumber != null) {
-                        ratingMap[tmdbEpisodes[i].episodeNumber] = tmdbEpisodes[i];
-                    }
-                }
-
-                var epCards = self.container.querySelectorAll('.moonfin-episode-card');
-                for (var j = 0; j < epCards.length; j++) {
-                    var epId = epCards[j].getAttribute('data-item-id');
-                    for (var k = 0; k < episodes.length; k++) {
-                        if (episodes[k].Id === epId && episodes[k].IndexNumber != null) {
-                            var tmdbRating = ratingMap[episodes[k].IndexNumber];
-                            if (tmdbRating) {
-                                var infoEl = epCards[j].querySelector('.moonfin-episode-info');
-                                if (infoEl) {
-                                    infoEl.insertAdjacentHTML('beforeend', Tmdb.buildCompactRatingHtml(tmdbRating));
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-        });
-    },
-
     handleAction: function(action, item) {
         switch (action) {
             case 'play':
@@ -3666,46 +3614,6 @@ var Details = {
         this.setupSeasonPanelListeners(panel, item, episodes);
 
     },
-
-    fetchTmdbRatingsForSeasonView: function(item, episodes) {
-        var self = this;
-        if (typeof Tmdb === 'undefined') return;
-        Tmdb.resolveSeriesTmdbId(item.SeriesId).then(function(tmdbId) {
-            if (!tmdbId) return;
-            var season = item.IndexNumber;
-            if (season == null) return;
-
-            Tmdb.fetchSeasonRatings(tmdbId, season).then(function(tmdbEpisodes) {
-                if (!tmdbEpisodes || tmdbEpisodes.length === 0) return;
-                if (!self.currentItem || self.currentItem.Id !== item.Id) return;
-
-                var ratingMap = {};
-                for (var i = 0; i < tmdbEpisodes.length; i++) {
-                    if (tmdbEpisodes[i].episodeNumber != null) {
-                        ratingMap[tmdbEpisodes[i].episodeNumber] = tmdbEpisodes[i];
-                    }
-                }
-
-                var epCards = self.container.querySelectorAll('.moonfin-season-ep');
-                for (var j = 0; j < epCards.length; j++) {
-                    var epId = epCards[j].getAttribute('data-item-id');
-                    for (var k = 0; k < episodes.length; k++) {
-                        if (episodes[k].Id === epId && episodes[k].IndexNumber != null) {
-                            var tmdbRating = ratingMap[episodes[k].IndexNumber];
-                            if (tmdbRating) {
-                                var metaEl = epCards[j].querySelector('.moonfin-season-ep-meta');
-                                if (metaEl) {
-                                    metaEl.insertAdjacentHTML('afterbegin', Tmdb.buildCompactRatingHtml(tmdbRating));
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-        });
-    },
-
 
     setupSeasonPanelListeners: function(panel, item, episodes) {
         var self = this;

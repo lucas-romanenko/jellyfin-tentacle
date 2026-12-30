@@ -560,7 +560,7 @@
   // setting for anyone to find.
 
   var SORTS = {
-    lineup: 'Channel number', az: 'A to Z', newest: 'Newest first', rating: 'Best rated',
+    lineup: 'Channel number', az: 'A to Z', newest: 'Newest first', rating: 'Best IMDb rating',
     shortest: 'Shortest first', random: 'Surprise me',
   };
 

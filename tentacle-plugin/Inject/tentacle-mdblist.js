@@ -14,6 +14,10 @@ var TentacleScores = {
     },
     text: function(item, sep) {
         return this.parts(item).map(function(p) { return p.label + ' ' + p.value; }).join(sep || ' \u00b7 ');
+    },
+    // The same for a Tentacle answer (Discover, search): imdb_rating, rt_score
+    tentacleText: function(d, sep) {
+        return this.text({ Type: 'Movie', CommunityRating: d && d.imdb_rating, CriticRating: d && d.rt_score }, sep);
     }
 };
 

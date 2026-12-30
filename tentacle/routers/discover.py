@@ -481,6 +481,7 @@ def get_discover(
         })
 
     _watch_links(db, request, sections, user)
+    _attach_scores(db, [it for sec in sections for it in sec.get("items") or []])
     if tmdb_down:
         return {"sections": sections, "warning": TMDB_UNREACHABLE}
     return {"sections": sections}
@@ -1168,7 +1169,19 @@ def search_discover(
 
     out = {"items": items}
     _watch_links(db, request, [out])
+    _attach_scores(db, items)
     return out
+
+
+def _attach_scores(db, items: list) -> None:
+    """IMDb and Rotten Tomatoes scores Tentacle already has on Discover and
+    search cards (movies and shows only; none = the card shows none)."""
+    from services.ratings import attach_scores
+    try:
+        attach_scores(db, [it for it in items if isinstance(it, dict)
+                           and it.get("media_type") in ("movie", "series")])
+    except Exception as e:
+        logger.debug(f"[Discover] scores: {e}")
 
 
 # ── New on Streaming Services ──────────────────────────────────────────────

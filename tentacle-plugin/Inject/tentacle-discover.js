@@ -230,6 +230,11 @@
     return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  // "IMDb 8.0 · Rotten Tomatoes 94%" for a title ('' when neither is known)
+  function mdScores(item) {
+    return typeof TentacleScores !== 'undefined' ? TentacleScores.tentacleText(item) : '';
+  }
+
   // A trailer address for a link or an embedded player: https on a known
   // video host only (as tentacle-details.js checks), otherwise null.
   function safeTrailerUrl(url) {
@@ -531,7 +536,7 @@
           '<div class="md-card-poster">' + poster + badge + addBtn + '</div>' +
           '<div class="md-card-info">' +
             '<div class="md-card-title">' + esc(item.title) + '</div>' +
-            '<div class="md-card-meta">' + (item.year || '\u2014') + ' \u00b7 \u2605 ' + (item.rating || '\u2014') + '</div>' +
+            '<div class="md-card-meta">' + esc([item.year || '\u2014', mdScores(item)].filter(Boolean).join(' \u00b7 ')) + '</div>' +
             listTag +
           '</div></div>';
       }).join('') +
@@ -710,6 +715,8 @@
       if (details && !details.error) {
         item.overview = details.overview || item.overview || '';
         item.rating = details.rating || item.rating;
+        if (details.imdb_rating != null) item.imdb_rating = details.imdb_rating;
+        if (details.rt_score != null) item.rt_score = details.rt_score;
         item.backdrop_path = details.backdrop_path || item.backdrop_path || null;
         item.year = details.year || item.year;
         if (details.trailer_url) item.trailer_url = details.trailer_url;
@@ -919,7 +926,7 @@
         '<div class="md-modal-backdrop">' + backdrop + '<div class="md-modal-backdrop-gradient"></div></div>' +
         '<div class="md-modal-body">' +
           '<div class="md-modal-title">' + esc(item.title) + '</div>' +
-          '<div class="md-modal-subtitle">' + (item.year || '') + ' \u00b7 ' + (item.media_type === 'movie' ? 'Movie' : 'TV Show') + ' \u00b7 \u2605 ' + (item.rating || '\u2014') + trailerBtn + '</div>' +
+          '<div class="md-modal-subtitle">' + (item.year || '') + ' \u00b7 ' + (item.media_type === 'movie' ? 'Movie' : 'TV Show') + (mdScores(item) ? ' \u00b7 ' + esc(mdScores(item)) : '') + trailerBtn + '</div>' +
           (item.overview ? '<div class="md-modal-overview">' + esc(item.overview) + '</div>' : '') +
           downloadSection +
         '</div>' +

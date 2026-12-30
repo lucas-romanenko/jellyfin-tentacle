@@ -293,6 +293,15 @@ class PagesScores(unittest.TestCase):
                          [(8.0, 94), (7.1, None), (None, None), (None, None)])
         self.assertEqual(R.scores_for(self.db, "movie", 1), {"imdb_rating": 8.0, "rt_score": 94})
 
+    def test_discover_and_search_cards_get_scores_channels_dont(self):
+        from routers.discover import _attach_scores
+        items = [{"media_type": "channel", "title": "CBC"}, {"tmdb_id": 1, "media_type": "movie"},
+                 {"tmdb_id": 7, "media_type": "series"}]
+        _attach_scores(self.db, items)
+        self.assertNotIn("imdb_rating", items[0])
+        self.assertEqual(items[1]["imdb_rating"], 8.0)
+        self.assertIsNone(items[2]["imdb_rating"])
+
     def test_discover_detail_asks_imdb_once(self):
         asked = []
         fetch = lambda ids: asked.extend(ids) or {i: 6.5 for i in ids}
@@ -345,3 +354,34 @@ class PageLabels(unittest.TestCase):
                                    "2006 · Rotten Tomatoes 50%"])
         self.assertIn(">IMDb 7.8<", out[3])
         self.assertEqual(out[4], "")
+
+
+class JellyfinWebScores(unittest.TestCase):
+    """The plugin's TentacleScores and MDBList badges: IMDb and Rotten Tomatoes only."""
+
+    def test_scores_and_hide_rule(self):
+        from tests.inject_js import ESC_DOM, HAVE_NODE, INJECT, node
+        if not HAVE_NODE:
+            self.skipTest("node is not installed")
+        src = (INJECT / "tentacle-mdblist.js").read_text()
+        out = node(ESC_DOM + "var window = {}; var setTimeout = function () {};\n" + src + """
+console.log(JSON.stringify([
+  TentacleScores.text({Type: 'Movie', CommunityRating: 8, CriticRating: 94}),
+  TentacleScores.text({Type: 'Series', CommunityRating: 0, CriticRating: 50}),
+  TentacleScores.text({Type: 'Movie', CommunityRating: 7.84}),
+  TentacleScores.text({Type: 'Movie'}),
+  TentacleScores.text({Type: 'Episode', CommunityRating: 7.6, CriticRating: 80}),
+  TentacleScores.text({Type: 'Season', CommunityRating: 7.6}),
+  MdbList.buildRatingsHtml([{source: 'tmdb', value: 76}, {source: 'trakt', value: 80},
+                            {source: 'imdb', value: 8.0}, {source: 'tomatoes', value: 94}], 'compact')
+]));""")
+        self.assertEqual(out[:6], ["IMDb 8.0 · Rotten Tomatoes 94%", "Rotten Tomatoes 50%", "IMDb 7.8", "", "", ""])
+        self.assertIn('alt="IMDb"', out[6])
+        self.assertIn('alt="Rotten Tomatoes"', out[6])
+        self.assertNotIn("TMDb", out[6])
+        self.assertNotIn("Trakt", out[6])
+
+    def test_jellyfin_webs_own_star_and_tomato_are_hidden(self):
+        from tests.inject_js import INJECT
+        css = (INJECT / "tentacle-mdblist.css").read_text()
+        self.assertRegex(css, r"\.starRatingContainer,\s*\.mediaInfoCriticRating\s*\{\s*display:\s*none")
