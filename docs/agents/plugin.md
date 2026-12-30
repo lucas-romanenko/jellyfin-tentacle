@@ -344,7 +344,7 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   phone). The iOS app (jellyfin-expo 1.8.1) fetches the URL and file name
   `NativeShell.downloadFile` gets (tentacle-details.js `_downloadName`: the
   stream's extension).
-- **Jellyfin Web plays Tentacle VOD through Jellyfin** (`VodWebNoDirectPlayFilter`,
+- **Jellyfin Web, Chromecast and the Tentacle phone app play Tentacle VOD and Live TV through Jellyfin** (`VodWebNoDirectPlayFilter`,
   a global MVC action filter): after `/Items/{id}/PlaybackInfo` answered
   a client that plays with Jellyfin Web's player (client claim
   `Jellyfin-Client` = Jellyfin Web, Jellyfin Media Player, Jellyfin
@@ -379,9 +379,11 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   `/api/live/stream|net/…` or `/api/youtube/live/<id>/stream.ts`) offered
   as direct play (only a tuner with TunerCount 0 does: Jellyfin's M3U
   tuner turns direct play off otherwise), in PlaybackInfo and in
-  `LiveStreams/Open`'s answer. A shared tuner stream's `Path` is
-  Jellyfin's own `/LiveTv/LiveStreamFiles/…` (not direct play with a
-  tuner limit); recordings are library files.
+  `LiveStreams/Open`'s answer. A channel opened as a shared tuner stream
+  has `Path` = Jellyfin's own local address (`/LiveTv/LiveStreamFiles/…`,
+  anonymous); offered as direct play (TunerCount 0 again) it gets the
+  address the client reached Jellyfin at (`X-Forwarded-Proto/Host`, else
+  the request, plus PathBase). Recordings are library files.
 - **One Live TV stream per device** (`OneLiveStreamPerDeviceFilter`, a
   global async MVC action filter): before `PlaybackInfo` or
   `LiveStreams/Open` opens a Live TV channel for a device (the

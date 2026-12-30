@@ -76,10 +76,11 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
             self.assertIn(part, self.needs)
         self.assertNotIn("!source.SupportsDirectStream", self.needs,
                          "without direct stream to fall back on, direct play is all the player has")
-        self.assertEqual(self.executed.count("Turn(source)"), 1, "PlaybackInfo's sources")
-        self.assertIn("Turn(live.MediaSource)", self.executed)
+        self.assertEqual(self.executed.count("Turn(source, publicBase)"), 1, "PlaybackInfo's sources")
+        self.assertIn("Turn(live.MediaSource, publicBase)", self.executed)
         turn = method(self.src, "private void Turn(")
-        self.assertRegex(turn, r"if \(source is null \|\| !NeedsJellyfinStream\(source\)\)\s*\{\s*return;")
+        self.assertRegex(turn, r"if \(!NeedsJellyfinStream\(source\)\)\s*\{\s*return;")
+        self.assertLess(turn.index("!NeedsJellyfinStream(source)"), turn.index("SupportsDirectPlay = false"))
 
     def test_tentacle_live_url(self):
         m = re.search(r'TentacleLiveUrl\s*=\s*new\(\s*@"((?:[^"]|"")*)"', FILTER.read_text(encoding="utf-8"))
@@ -98,9 +99,22 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
                     "/api/live/stream/123"):
             self.assertIsNone(rx.search(url), url)
 
+    def test_a_shared_live_stream_gets_the_address_the_client_used(self):
+        # A tuner with no limit (TunerCount 0) offers direct play; with stream sharing Jellyfin's
+        # opened source has Path = its own local address (/LiveTv/LiveStreamFiles/<id>/stream.ts,
+        # anonymous), which a TV on another network can't reach.
+        rebase = method(self.src, "public static string? RebasedLiveStreamFile(")
+        self.assertIn('"/LiveTv/LiveStreamFiles/"', rebase)
+        self.assertIn("StringComparison.OrdinalIgnoreCase", rebase)
+        public = method(FILTER.read_text(encoding="utf-8"), "public static string PublicBase(")
+        for part in ('"X-Forwarded-Proto"', '"X-Forwarded-Host"', "request.PathBase"):
+            self.assertIn(part, public)
+        self.assertIn("PublicBase(context.HttpContext.Request)", self.executed)
+        self.assertIn("RebasedLiveStreamFile(", method(self.src, "private void Turn("))
+
     def test_it_only_turns_direct_play_off(self):
         writes = re.findall(r"source\.(\w+)\s*=\s*([^;=]+);", self.executed + method(self.src, "private void Turn("))
-        self.assertEqual(writes, [("SupportsDirectPlay", "false")],
+        self.assertEqual(sorted(writes), [("Path", "rebased"), ("SupportsDirectPlay", "false")],
                          "direct stream, transcoding and the TranscodingUrl stay Jellyfin's")
 
     def test_a_failure_never_breaks_the_play(self):

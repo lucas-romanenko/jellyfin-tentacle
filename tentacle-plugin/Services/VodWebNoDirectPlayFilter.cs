@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.MediaInfo;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -37,7 +38,7 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// Tentacle's address on purpose, and native Jellyfin apps already play a
 /// direct-play source through Jellyfin's /Videos/{id}/stream (the Android
 /// TV one would find no stream at all with direct play off and no
-/// TranscodingUrl). Library files, Live TV and .strm files pointing
+/// TranscodingUrl). Library files, recordings and .strm files pointing
 /// straight at a provider are untouched.
 ///
 /// Casting (Dec 2026): a cast TV fetches the stream itself, from wherever
@@ -52,7 +53,10 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// Tentacle Live TV gets the same: a channel Jellyfin offers as direct
 /// play (a tuner with no tuner limit, TunerCount 0) carries Tentacle's
 /// <c>/api/live/…</c> address, in PlaybackInfo and in
-/// <c>/LiveStreams/Open</c>'s answer. Recordings are library files.
+/// <c>/LiveStreams/Open</c>'s answer. Such a channel opened as a shared
+/// tuner stream has Jellyfin's own local address instead
+/// (<c>/LiveTv/LiveStreamFiles/&lt;id&gt;/stream.ts</c>, no sign-in needed):
+/// it gets the address the client reached Jellyfin at.
 /// </summary>
 public sealed class VodWebNoDirectPlayFilter : IActionFilter
 {
@@ -125,31 +129,48 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
 
         try
         {
+            var publicBase = PublicBase(context.HttpContext.Request);
             switch (context.Result)
             {
                 case ObjectResult { Value: PlaybackInfoResponse info }:
                     foreach (var source in info.MediaSources ?? Array.Empty<MediaSourceInfo>())
                     {
-                        Turn(source);
+                        Turn(source, publicBase);
                     }
 
                     break;
                 case ObjectResult { Value: LiveStreamResponse live }:
-                    Turn(live.MediaSource);
+                    Turn(live.MediaSource, publicBase);
                     break;
             }
         }
         catch (Exception ex)
         {
             // Never fail a play over this: Jellyfin's answer goes out as it was.
-            _logger.LogWarning(ex, "[Tentacle] Could not check PlaybackInfo for Tentacle VOD");
+            _logger.LogWarning(ex, "[Tentacle] Could not check {Action} for a Tentacle source", action.ActionName);
         }
     }
 
-    // Direct play off for a Tentacle source, so the player takes Jellyfin's stream.
-    private void Turn(MediaSourceInfo? source)
+    // Direct play off for a Tentacle source, so the player takes Jellyfin's stream;
+    // a shared live stream offered as direct play gets the address the client used.
+    private void Turn(MediaSourceInfo? source, string publicBase)
     {
-        if (source is null || !NeedsJellyfinStream(source))
+        if (source is null)
+        {
+            return;
+        }
+
+        var rebased = source.SupportsDirectPlay && source.Protocol == MediaProtocol.Http
+            ? RebasedLiveStreamFile(source.Path, publicBase)
+            : null;
+        if (rebased is not null)
+        {
+            source.Path = rebased;
+            _logger.LogInformation("[Tentacle] {Name}: live stream at the address the client reached Jellyfin at", source.Name);
+            return;
+        }
+
+        if (!NeedsJellyfinStream(source))
         {
             return;
         }
@@ -173,6 +194,32 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
            && source.SupportsDirectStream
            && source.Protocol == MediaProtocol.Http
            && (VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path) || IsTentacleLiveUrl(source.Path));
+
+    /// <summary>
+    /// A shared live stream's address (Jellyfin's own, for local access) on
+    /// <paramref name="publicBase"/> instead; null when it isn't one.
+    /// </summary>
+    public static string? RebasedLiveStreamFile(string? path, string publicBase)
+    {
+        const string Marker = "/LiveTv/LiveStreamFiles/";
+        if (string.IsNullOrEmpty(path)
+            || !(path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || path.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        var at = path.IndexOf(Marker, StringComparison.OrdinalIgnoreCase);
+        return at < 0 ? null : publicBase + path[at..];
+    }
+
+    /// <summary>The address the client reached Jellyfin at, as a reverse proxy passed it on.</summary>
+    public static string PublicBase(HttpRequest request)
+    {
+        static string? First(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Split(',')[0].Trim();
+        var proto = First(request.Headers["X-Forwarded-Proto"]) ?? request.Scheme;
+        var host = First(request.Headers["X-Forwarded-Host"]) ?? request.Host.Value;
+        return $"{proto}://{host}{request.PathBase}".TrimEnd('/');
+    }
 
     /// <summary>Whether the address is a Tentacle Live TV channel's stream.</summary>
     public static bool IsTentacleLiveUrl(string? url)
