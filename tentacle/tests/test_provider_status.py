@@ -286,19 +286,20 @@ class AccountProblem(Case):
         self.assertEqual(("account", "expired"), (s["case"], s["case_detail"]))
         self.assertFalse([u for u in self.net.calls if u.endswith("/")], "no address asked: it's the account")
         [m] = self.family()
-        self.assertEqual("The IPTV Bears account has expired (2026-10-20). Live TV is off until it's renewed. "
-                         "Your admin knows.", m["text"])
-        self.assertEqual(("Live TV is off", "The IPTV Bears account has expired", "Live TV is off until it's sorted out"),
-                         self.slate())
+        # The family's words never name the provider or say to renew (admin things only under Server)
+        self.assertEqual("The streaming subscription ended on Oct 20. Live TV and streamed films and shows are "
+                         "off until it's back on. Your admin knows.", m["text"])
+        self.assertEqual(("Live TV is off", "The streaming subscription ended on Oct 20",
+                          "It comes back once the subscription is back on"), self.slate())
 
     def test_banned_and_login_refused(self):
         self.run_check({API: api_ok(status="Banned")})
-        self.assertEqual("The IPTV Bears account is banned since 6:30 PM. Live TV is off until it's sorted out. "
-                         "Your admin knows.", self.family()[0]["text"])
+        self.assertEqual("The streaming subscription isn't working since 6:30 PM. Live TV and streamed films "
+                         "and shows are off until it's sorted out. Your admin knows.", self.family()[0]["text"])
         self.db.query(Setting).filter(Setting.key == ph.SETTING_KEY).delete()
         self.db.commit()
         self.run_check({API: api_ok(auth=0)})
-        self.assertTrue(self.family()[0]["text"].startswith("IPTV Bears doesn't accept the login since 6:32 PM."), self.family()[0]["text"])
+        self.assertTrue(self.family()[0]["text"].startswith("The streaming subscription isn't working since 6:32 PM."), self.family()[0]["text"])
 
     def test_ending_soon_is_for_admins_only(self):
         soon = str(int((self.clock[0] + timedelta(days=4, hours=2)).timestamp()))
