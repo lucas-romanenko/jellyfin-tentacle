@@ -87,7 +87,7 @@ def _jellyfin(answer, plays=False, then_plays=False):
       const card = box && box.children[0];
       const out = { asked, title: card ? card.children[0].textContent : null,
                     text: card ? card.children[1].textContent : null };
-      if (%s) document.on.playing({ target: { tagName: 'VIDEO' } });
+      if (%s) document.on.playing({ target: { tagName: 'VIDEO', classList: { contains: c => c === 'htmlvideoplayer' } } });
       out.after = body.length;
       process.stdout.write(JSON.stringify(out));
     })();

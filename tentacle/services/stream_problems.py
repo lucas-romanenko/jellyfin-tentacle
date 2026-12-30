@@ -12,11 +12,11 @@ keeps the reason, so every client can say it in plain words.
 - `account_block(db, provider)`: the provider's account is known to be
   expired or switched off. One login check (player_api, no stream) says
   so, its answer cached (a block BLOCK_SECONDS, so a renewal plays within a
-  minute; a good answer CONFIRM_SECONDS). Never while streams or a sync run
+  minute; a good answer CONFIRM_SECONDS). Never next to another stream
   (provider_health's stand-aside rule, #709) and never recorded into
   provider_health (one answer is not a confirmed failure, no alert). When
   no check can decide, only a failure provider_health itself confirmed
-  (state failing) refuses; a past `expires` alone lets the play try.
+  in the last FRESH_SECONDS (state failing) refuses; a past `expires` alone lets the play try.
 - `explain(db, item_id, admin)`: the reason for a Jellyfin item, for
   /api/stream/problem (Tentacle web, the plugin's Jellyfin Web script, the
   TV apps).
@@ -38,6 +38,7 @@ REASONS = ("expired", "account", "unavailable", "busy", "unreachable")
 NOTE_SECONDS = 180
 CONFIRM_SECONDS = 300
 BLOCK_SECONDS = 60
+FRESH_SECONDS = 120     # a saved failure this young refuses when no check can run
 
 _notes: "dict[str, dict]" = {}
 _confirmed: "dict[int, tuple]" = {}     # provider id -> (monotonic time, seconds valid, block or None)
@@ -111,12 +112,17 @@ def _from_state(entry: dict, now: float) -> Optional[dict]:
         return None
     if entry.get("state") == "failing":
         case, detail, kind = entry.get("case"), entry.get("case_detail") or "", entry.get("kind")
+        try:
+            checked = datetime.fromisoformat(entry.get("checked_at") or "").timestamp()
+        except (TypeError, ValueError):
+            checked = 0
+        fresh = now - checked < FRESH_SECONDS
         if kind == "expired" or (case == "account" and detail == "expired"):
             return {"reason": "expired", "date": entry.get("expired_on") or _day(entry.get("expires")),
-                    "confirmed": True}
+                    "confirmed": fresh}
         if kind in ("login", "status") or case == "account":
             return {"reason": "account", "detail": detail or ("login rejected" if kind == "login" else ""),
-                    "confirmed": True}
+                    "confirmed": fresh}
         return None
     exp = entry.get("expires")
     if isinstance(exp, (int, float)) and 0 < exp < now:
@@ -146,8 +152,10 @@ def _from_check(outcome: Optional[dict]) -> "tuple[bool, Optional[dict]]":
 def _others_streaming(db, provider, own: Optional[str]) -> bool:
     """Another stream runs on Tentacle (a live viewer, a recording, another
     film), or a protected recording on this account: no login next to it
-    (#709). `own`: the failing play's own lease owner, which doesn't count.
-    Not jellyfin_playing: that is this very failing play."""
+    (#709). `own`: the failing play's own lease owner, which doesn't count;
+    with one, not jellyfin_playing either (that is this very failing play).
+    Without one (a client asking why, a Live TV open), anything Jellyfin
+    plays counts too: a .strm straight from the provider has no lease."""
     from services import provider_activity as pa
     try:
         from routers import livetv
@@ -156,7 +164,7 @@ def _others_streaming(db, provider, own: Optional[str]) -> bool:
             return True
         if getattr(livetv, "_shared_streams", None):
             return True
-        if own is None and pa.live_streams_active():
+        if own is None and (pa.live_streams_active() or pa.jellyfin_playing(db)):
             return True
         return pa.recording_protected(db, provider)
     except Exception:
@@ -180,8 +188,9 @@ def account_block(db, provider, force: bool = False, own: Optional[str] = None) 
         hit = _confirmed.get(provider.id)
         if hit is not None and _mono() - hit[0] < hit[1]:
             return hit[2]
-    # A failure provider_health confirmed stands when no check decides;
-    # an old `expires` alone doesn't (the play tries, its clip tells)
+    # A failure provider_health confirmed a moment ago stands when no check
+    # decides; an older one, or a past `expires` alone, doesn't (the play
+    # tries, its clip tells: the account may have been renewed since)
     fallback = {k: v for k, v in said.items() if k != "confirmed"} if said and said.get("confirmed") else None
     if _others_streaming(db, provider, own):
         # Streams or a sync are running: no login now (#709), nothing cached
@@ -241,12 +250,13 @@ def _date(text: str) -> str:
     return f"{d.strftime('%b')} {d.day}"
 
 
-def busy_by(provider_id: Optional[int], leases) -> str:
+def busy_by(provider_id: Optional[int], leases, own: Optional[str] = None) -> str:
     """What holds the connection: 'a recording', 'Live TV', 'another film or
     show', from the running pulls (routers.livetv._StreamSlots.leases)."""
     if isinstance(leases, dict):
         leases = leases.values()
     kinds = [lease.kind for lease in leases
+             if own is None or getattr(lease, "owner", None) != own
              if provider_id is None or getattr(lease, "provider_id", None) in (None, provider_id)]
     if "recording" in kinds:
         return "recording"
@@ -309,15 +319,18 @@ def wording(problem: dict, admin: bool = False, provider_name: str = "") -> dict
 # ─── For a Jellyfin item ─────────────────────────────────────────────────────
 
 _ITEM_SOURCES_SECONDS = 600
-_item_sources: "dict[str, tuple]" = {}      # item id -> (monotonic time, [path, ...])
+_item_sources: "dict[str, tuple]" = {}      # "user:item" -> (monotonic time, [path, ...])
 
 
-def _item_paths(db, item_id: str) -> Optional[list]:
-    """The item's media source paths (its .strm addresses), from Jellyfin;
-    None when Jellyfin can't say. Blocking."""
+def _item_paths(db, item_id: str, user_id: str = "") -> Optional[list]:
+    """The item's media source paths (its .strm addresses), from Jellyfin,
+    read as `user_id` (an item hidden from them has none); None when
+    Jellyfin can't say. Blocking."""
+    user_id = "".join(c for c in (user_id or "") if c.isalnum())
+    cache_key = f"{user_id}:{item_id}"
     from models.database import get_setting
     with _lock:
-        hit = _item_sources.get(item_id)
+        hit = _item_sources.get(cache_key)
         if hit is not None and _mono() - hit[0] < _ITEM_SOURCES_SECONDS:
             return list(hit[1])
     url = (get_setting(db, "jellyfin_url", "") or "").rstrip("/")
@@ -327,7 +340,8 @@ def _item_paths(db, item_id: str) -> Optional[list]:
     import requests
     from services.jellyfin_auth import jf_headers
     try:
-        r = requests.get(f"{url}/Items", params={"Ids": item_id, "Fields": "MediaSources,Path"},
+        r = requests.get(f"{url}/Users/{user_id}/Items" if user_id else f"{url}/Items",
+                         params={"Ids": item_id, "Fields": "MediaSources,Path"},
                          headers=jf_headers(key), timeout=10)
         r.raise_for_status()
         items = r.json().get("Items") or []
@@ -344,7 +358,7 @@ def _item_paths(db, item_id: str) -> Optional[list]:
     with _lock:
         if len(_item_sources) > 2000:
             _item_sources.clear()
-        _item_sources[item_id] = (_mono(), paths)
+        _item_sources[cache_key] = (_mono(), paths)
     return paths
 
 
@@ -417,13 +431,13 @@ def problem_for_paths(db, paths: list) -> "tuple[Optional[dict], object]":
     return None, None
 
 
-def explain(db, item_id: str, admin: bool = False) -> Optional[dict]:
+def explain(db, item_id: str, admin: bool = False, user_id: str = "") -> Optional[dict]:
     """{"reason", "title", "text"} for why a Jellyfin item's stream can't
     open (or is about to be refused), None when nothing is known. Blocking."""
     item_id = (item_id or "").replace("-", "").strip().lower()
     if not item_id or not item_id.isalnum() or len(item_id) > 64:
         return None
-    paths = _item_paths(db, item_id)
+    paths = _item_paths(db, item_id, user_id)
     if not paths:
         return None
     problem, provider = problem_for_paths(db, paths)

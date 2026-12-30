@@ -750,7 +750,7 @@ public class TentacleController : ControllerBase
     /// of this item can't open, in plain words. Asked of Tentacle as the
     /// caller (their own token), so an admin gets the admin words and a
     /// family member the family ones. {"problem": null} when nothing is known
-    /// or Tentacle can't say.
+    /// or Tentacle can't be reached; an error from Tentacle keeps its status.
     /// </summary>
     [HttpGet("StreamProblem")]
     [Authorize]
@@ -772,13 +772,8 @@ public class TentacleController : ControllerBase
             using var response = await client.GetAsync(
                 $"{tentacle}/api/stream/problem?item={Uri.EscapeDataString(itemId)}&api_key={Uri.EscapeDataString(info.Token)}",
                 HttpContext.RequestAborted).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                return none;
-            }
-
             var text = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted).ConfigureAwait(false);
-            return new ContentResult { Content = text, ContentType = "application/json", StatusCode = 200 };
+            return new ContentResult { Content = text, ContentType = "application/json", StatusCode = (int)response.StatusCode };
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {

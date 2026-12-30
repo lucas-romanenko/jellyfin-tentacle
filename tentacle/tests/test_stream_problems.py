@@ -17,7 +17,7 @@ from unittest import mock
 
 from fastapi import HTTPException
 
-from test_vod_proxy import PANEL, _Base, _file, _plain
+from test_vod_proxy import PANEL, _Base, _Client, _file, _plain, _request
 
 import httpx
 
@@ -209,6 +209,86 @@ class AccountCheckManners(_Problems):
         self.assertEqual(b"AAAA", body)
 
 
+class ReviewRoundTwo(_Problems):
+    """Review, Dec 30, second round."""
+
+    def _head(self, script):
+        async def go():
+            with mock.patch("httpx.AsyncClient", lambda **kw: _Client(script, self.log, **kw)), \
+                    mock.patch("routers.vod.lan_origin_guard", lambda *a, **k: (lambda u: True)):
+                return await self.vod.vod_head("movie", self.token_file, _request(method="HEAD"), self.db)
+        return asyncio.run(go())
+
+    def test_a_renewal_plays_next_to_another_stream_although_the_saved_state_is_old(self):
+        from datetime import datetime, timedelta
+        old = (datetime.now().astimezone() - timedelta(hours=2)).isoformat()
+        self._state({"state": "failing", "case": "account", "kind": "expired", "expired_on": "2026-12-30",
+                     "checked_at": old})
+        from models.database import set_setting
+        set_setting(self.db, "livetv_max_concurrent_streams", "2")
+        self.db.commit()
+
+        async def hold():
+            await self.livetv._stream_slots.acquire_lease(3, 0.01, "live", "channel:7",
+                                                          provider_id=self.provider.id)
+        status, _, body = self._play({self.upstream: [_file(206, [b"AAAA"], start=0)]},
+                                     range_header="bytes=0-", before=hold)
+        self.assertEqual(b"AAAA", body)
+        self.assertEqual([], self.checks)
+
+    def test_a_fresh_saved_failure_still_refuses_next_to_another_stream(self):
+        from datetime import datetime
+        self._state({"state": "failing", "case": "account", "kind": "expired", "expired_on": "2026-12-30",
+                     "checked_at": datetime.now().astimezone().isoformat()})
+        with mock.patch.object(self.sp, "_others_streaming", lambda *a: True):
+            self.assertEqual("expired", self.sp.account_block(self.db, self.provider)["reason"])
+        self.assertEqual([], self.checks)
+
+    def test_a_head_that_finds_the_connection_full_asks_no_login(self):
+        clip = f"{PANEL}/user_connections_exhausted.mp4"
+        with self.assertRaises(HTTPException) as cm:
+            self._head({self.upstream: [_redirect(clip)] * 3})
+        self.assertEqual(503, cm.exception.status_code)
+        self.assertEqual([], self.checks)
+        self.assertEqual("busy", self.sp.noted(self.owner)["reason"])
+
+    def test_a_head_with_the_expired_clip_says_expired(self):
+        self.check_answer = {"verdict": "busy"}
+        with self.assertRaises(HTTPException):
+            self._head({self.upstream: [_redirect(f"{PANEL}/user_account_expired.ts")] * 3})
+        self.assertEqual("expired", self.sp.noted(self.owner)["reason"])
+
+    def test_a_full_connection_with_only_this_play_names_nobody(self):
+        script = {self.upstream: [_redirect(f"{PANEL}/user_connections_exhausted.mp4")] * 50}
+        with mock.patch.object(self.livetv, "_OPEN_RETRY_BUDGET", 0.5), self.assertRaises(HTTPException):
+            self._play(script, range_header="bytes=0-")
+        n = self.sp.noted(self.owner)
+        self.assertEqual(("busy", ""), (n["reason"], n.get("by")))
+        self.assertNotIn(" by ", self.sp.wording(n)["text"])
+
+    def test_an_expired_clip_after_another_clip_is_final(self):
+        script = {self.upstream: [_redirect(f"{PANEL}/black.ts"), _redirect(f"{PANEL}/user_account_expired.ts")]
+                  + [_redirect(f"{PANEL}/black.ts")] * 50}
+        with mock.patch.object(self.livetv, "_OPEN_RETRY_BUDGET", 30), self.assertRaises(HTTPException):
+            self._play(script, range_header="bytes=0-")
+        self.assertEqual(2, len(self.log), "stops at the expired clip")
+        self.assertEqual("expired", self.sp.noted(self.owner)["reason"])
+
+    def test_the_item_is_read_as_the_caller(self):
+        from models.database import set_setting
+        set_setting(self.db, "jellyfin_url", "http://jf.test")
+        set_setting(self.db, "jellyfin_api_key", "k")
+        self.db.commit()
+        asked = []
+
+        class R:
+            def raise_for_status(self): pass
+            def json(self): return {"Items": []}
+        with mock.patch("requests.get", lambda url, **kw: asked.append(url) or R()):
+            self.assertIsNone(self.sp.explain(self.db, "a" * 32, user_id="u-1"))
+        self.assertEqual(["http://jf.test/Users/u1/Items"], asked)
+
+
 class WhichSources(_Problems):
     def _expire(self):
         self._past_expiry()
@@ -266,7 +346,7 @@ class TheRoute(_Problems):
     def test_reason_for_an_item(self):
         self._past_expiry()
         self.check_answer = _expired_check()
-        with mock.patch("services.stream_problems._item_paths", lambda db, i: [self.url]):
+        with mock.patch("services.stream_problems._item_paths", lambda db, i, u="": [self.url]):
             got = self._ask("a1b2c3")["problem"]
             self.assertEqual("expired", got["reason"])
             self.assertIn("Dec 30", got["text"])
@@ -275,13 +355,13 @@ class TheRoute(_Problems):
 
     def test_noted_reason_wins(self):
         self.sp.note(self.owner, "busy", self.provider.id, by="recording")
-        with mock.patch("services.stream_problems._item_paths", lambda db, i: [self.url]):
+        with mock.patch("services.stream_problems._item_paths", lambda db, i, u="": [self.url]):
             self.assertEqual("busy", self._ask("a1b2c3")["problem"]["reason"])
 
     def test_nothing_known_is_null(self):
-        with mock.patch("services.stream_problems._item_paths", lambda db, i: [self.url]):
+        with mock.patch("services.stream_problems._item_paths", lambda db, i, u="": [self.url]):
             self.assertIsNone(self._ask("a1b2c3")["problem"])
-        with mock.patch("services.stream_problems._item_paths", lambda db, i: None):
+        with mock.patch("services.stream_problems._item_paths", lambda db, i, u="": None):
             self.assertIsNone(self._ask("ffff")["problem"])
         self.assertIsNone(self._ask("../etc")["problem"])
 

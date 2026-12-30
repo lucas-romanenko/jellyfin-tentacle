@@ -925,18 +925,21 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
             reason = str(e)
             if e.stem.endswith("_connections_exhausted"):
                 stream_problems.note(owner, "busy", pid, clip=e.stem,
-                                     by=stream_problems.busy_by(pid, livetv._stream_slots.leases))
+                                     by=stream_problems.busy_by(pid, livetv._stream_slots.leases, owner))
                 noted = True
+            elif e.stem == "user_account_expired":
+                # The provider says it outright: final, on any try
+                logger.warning(f"[VOD] {owner}: the provider sent its \"{e.stem}\" clip")
+                stream_problems.note(owner, "expired", pid, clip=e.stem)
+                if not asked_account:
+                    asked_account = True
+                    await _refuse_if_account_off(owner, force=True)    # the date, if a check can tell
+                raise HTTPException(503, stream_problems.wording({"reason": "expired"})["text"])
             elif not asked_account:
-                # "Account expired", or a clip that an ended account gets for
-                # every title (Dec 2026): one login check (cached) says which.
+                # A clip that an ended account gets for every title (Dec
+                # 2026): one login check (cached) says whether that's it
                 asked_account = True
-                if e.stem == "user_account_expired":
-                    logger.warning(f"[VOD] {owner}: the provider sent its \"{e.stem}\" clip")
-                    stream_problems.note(owner, "expired", pid, clip=e.stem)
                 await _refuse_if_account_off(owner, force=True)
-                if e.stem == "user_account_expired":
-                    raise HTTPException(503, stream_problems.wording({"reason": "expired"})["text"])
                 stream_problems.note(owner, "unavailable", pid, clip=e.stem)
                 noted = True
         except httpx.TransportError as e:
@@ -1044,7 +1047,8 @@ async def stream_problem(item: str = "", user=Depends(get_user_from_request), db
     clients to show instead of a dead spinner (services/stream_problems):
     {"problem": {"reason", "title", "text"}} or {"problem": null} when
     nothing is known. An admin's words name the provider and what to do."""
-    problem = await asyncio.to_thread(stream_problems.explain, db, item, bool(getattr(user, "is_admin", False)))
+    problem = await asyncio.to_thread(stream_problems.explain, db, item, bool(getattr(user, "is_admin", False)),
+                                      getattr(user, "jellyfin_user_id", "") or "")
     return {"problem": problem}
 
 
@@ -1094,13 +1098,15 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
             await resp.aclose()
     except _Placeholder as e:
         logger.warning(f"[VOD] {owner} (HEAD): {e}")
-        await _refuse_if_account_off(owner, force=True)
         pid = stream_problems.provider_of(owner)
         if e.stem.endswith("_connections_exhausted"):
-            stream_problems.note(owner, "busy", pid, clip=e.stem)
+            # The account's connection is in use: no login next to it (#709)
+            stream_problems.note(owner, "busy", pid, clip=e.stem,
+                                 by=stream_problems.busy_by(pid, livetv._stream_slots.leases, owner))
         elif e.stem == "user_account_expired":
             stream_problems.note(owner, "expired", pid, clip=e.stem)
         else:
+            await _refuse_if_account_off(owner, force=True)
             stream_problems.note(owner, "unavailable", pid, clip=e.stem)
         raise HTTPException(503, stream_problems.wording(stream_problems.noted(owner) or {})["text"])
     except httpx.HTTPError as e:

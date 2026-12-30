@@ -23,8 +23,16 @@
     return m ? m[1].replace(/-/g, '').toLowerCase() : null;
   }
 
+  // The player's own video, never a backdrop or theme video
+  var PLAYER = '.videoPlayerContainer video, video.htmlvideoplayer';
+  function isPlayer(el) {
+    return !!(el && el.tagName === 'VIDEO' &&
+      ((el.classList && el.classList.contains('htmlvideoplayer')) ||
+       (el.closest && el.closest('.videoPlayerContainer'))));
+  }
+
   function playing() {
-    var v = document.querySelector('video');
+    var v = document.querySelector(PLAYER);
     return !!(v && !v.error && v.currentTime > 0.5);
   }
 
@@ -124,17 +132,17 @@
 
   // The player's own error: ask at once rather than at the next mark.
   document.addEventListener('error', function (e) {
-    if (e.target && e.target.tagName === 'VIDEO' && S.item && Date.now() - S.at < 60000) ask(S.item);
+    if (isPlayer(e.target) && S.item && Date.now() - S.at < 60000) ask(S.item);
   }, true);
   // It plays: nothing to say, and a reason shown a moment ago goes away.
   document.addEventListener('playing', function (e) {
-    if (!e.target || e.target.tagName !== 'VIDEO') return;
+    if (!isPlayer(e.target)) return;
     clear();
     if (S.shown && S.shown === S.item) hide();
   }, true);
-  // Leaving the player keeps a shown reason only until Back.
+  // Leaving the player: no more asking (a reason shown stays until OK).
   window.addEventListener('hashchange', function () {
-    if (S.shown && !/video|nowplaying/i.test(location.hash)) {
+    if (S.item && !/video|nowplaying/i.test(location.hash)) {
       clear();
       S.item = null;
     }
