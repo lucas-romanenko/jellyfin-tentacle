@@ -319,7 +319,7 @@
             }
 
             // IMDb and Rotten Tomatoes (tentacle-mdblist.js, loaded before us)
-            ratingsEl.textContent = TentacleScores.text(item, '  \u2022  ');
+            ratingsEl.textContent = typeof TentacleScores !== 'undefined' ? TentacleScores.text(item, '  \u2022  ') : '';
 
             // MDBList ratings (if available — tentacle-mdblist.js loads before us)
             if (typeof MdbList !== 'undefined' && MdbList.isEnabled && MdbList.isEnabled()) {

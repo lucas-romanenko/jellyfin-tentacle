@@ -331,7 +331,7 @@
 
     // Build metadata
     var year = item.ProductionYear || '';
-    var scores = TentacleScores.parts(item);
+    var scores = typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [];
     var officialRating = item.OfficialRating || '';
     var runtime = '';
     if (item.RunTimeTicks) {
@@ -824,7 +824,7 @@
 
     // Metadata line
     var year = item.ProductionYear || '';
-    var rating = TentacleScores.parts(item).map(function (p) { return '<span class="mh-card-meta-rating">' + escapeHtml(p.label + ' ' + p.value) + '</span>'; }).join(' <span class="mh-card-meta-dot">·</span> ');
+    var rating = (typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : []).map(function (p) { return '<span class="mh-card-meta-rating">' + escapeHtml(p.label + ' ' + p.value) + '</span>'; }).join(' <span class="mh-card-meta-dot">·</span> ');
     var officialRating = item.OfficialRating ? '<span class="mh-card-meta-cert">' + escapeHtml(item.OfficialRating) + '</span>' : '';
     var recording = recordingMeta(item);
     if (recording) year = '';

@@ -767,7 +767,7 @@ var Details = {
         
         var rating = item.OfficialRating || '';
         
-        var scores = TentacleScores.parts(item);
+        var scores = typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [];
         
         var genres = (item.Genres || []).join(', ');
         
