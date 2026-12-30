@@ -36,8 +36,21 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// Tentacle's address on purpose, and native Jellyfin apps already play a
 /// direct-play source through Jellyfin's /Videos/{id}/stream (the Android
 /// TV one would find no stream at all with direct play off and no
-/// TranscodingUrl). Library files, Live TV and .strm files pointing
+/// TranscodingUrl). Library files, recordings and .strm files pointing
 /// straight at a provider are untouched.
+///
+/// Casting (Dec 2026): a cast TV fetches the stream itself, from wherever
+/// it is. Jellyfin's Chromecast receiver (client "Chromecast", sent the
+/// server address the phone uses) loads <c>Path</c> on direct play exactly
+/// like Jellyfin Web, so a friend's TV got Tentacle's LAN address and
+/// nothing played. The Tentacle app (phones, web, desktops) builds its
+/// cast, AirPlay and DLNA links from this same answer, for a device on
+/// another network than the phone's. Both are on the list: they now get
+/// Jellyfin's <c>/Videos/{id}/stream</c> at the server's public address,
+/// the same file passed through, no conversion. The TV apps stay off it.
+/// Live TV is left alone: Jellyfin's M3U tuner offers no direct play
+/// when it has a tuner limit (Tentacle sets one), so a cast TV already
+/// gets Jellyfin's address for channels; recordings are library files.
 /// </summary>
 public sealed class VodWebNoDirectPlayFilter : IActionFilter
 {
@@ -52,7 +65,11 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
     // the browser, the desktop apps (old and new name), the iOS app
     // ("Jellyfin " + the OS) and the Android phone app, whose ExoPlayer
     // also loads Path on direct play and Jellyfin's /Videos/{id}/stream on
-    // direct stream. Not the Android TV apps.
+    // direct stream. Jellyfin's Chromecast receiver, which loads Path on
+    // direct play from the TV's own network. The Tentacle app on phones, the
+    // web and desktops, whose cast/AirPlay/DLNA links come from this answer
+    // (it plays /Videos/{id}/stream itself then: same file, through Jellyfin).
+    // Not the TV apps (Jellyfin's and Tentacle's, old and new).
     private static readonly HashSet<string> WebPlayerClients = new(StringComparer.Ordinal)
     {
         "Jellyfin Web",
@@ -61,6 +78,14 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
         "Jellyfin iOS",
         "Jellyfin iPadOS",
         "Jellyfin for Android",
+        "Chromecast",
+        "Tentacle for Android",
+        "Tentacle for iOS",
+        "Tentacle for Web",
+        "Tentacle on Github",
+        "Tentacle for macOS",
+        "Tentacle for Windows",
+        "Tentacle for Linux",
     };
 
     // The claim Jellyfin's authentication puts the caller's client name in
@@ -105,7 +130,7 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
 
                 source.SupportsDirectPlay = false;
                 _logger.LogInformation(
-                    "[Tentacle] {Name}: Tentacle VOD, the browser plays it through Jellyfin (direct stream) instead of Tentacle's address",
+                    "[Tentacle] {Name}: Tentacle VOD, the player gets it through Jellyfin (direct stream) instead of Tentacle's address",
                     source.Name);
             }
         }

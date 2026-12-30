@@ -43,16 +43,26 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
         self.assertEqual(method(self.src, "public void OnActionExecuting(").count(";"), 0,
                          "nothing changes before Jellyfin decides")
 
-    def test_only_jellyfin_webs_player_is_changed(self):
+    def test_players_that_load_path_are_changed_tv_apps_are_not(self):
         clients = re.search(r"WebPlayerClients = new\(StringComparer\.Ordinal\)\s*\{([^}]*)\}", self.src)
         self.assertIsNotNone(clients)
         names = set(re.findall(r'"([^"]+)"', clients.group(1)))
-        self.assertEqual(names, {"Jellyfin Web", "Jellyfin Media Player", "Jellyfin Desktop",
-                                 "Jellyfin iOS", "Jellyfin iPadOS", "Jellyfin for Android"})
-        for native in ("Tentacle", "Android TV"):
-            self.assertFalse(any(native in n for n in names),
-                             f"{native}: the Tentacle TV app direct-plays Tentacle's address; Jellyfin's Android TV app"
-                             " finds no stream without direct play and a TranscodingUrl")
+        self.assertEqual(names, {
+            "Jellyfin Web", "Jellyfin Media Player", "Jellyfin Desktop",
+            "Jellyfin iOS", "Jellyfin iPadOS", "Jellyfin for Android",
+            # Jellyfin's Chromecast receiver (jellyfin-chromecast, clientInfo name): it loads Path
+            # on direct play from the TV's own network, so a TV away from home got Tentacle's LAN address.
+            "Chromecast",
+            # The Tentacle app (Moonfin-Core fork, lib/di/injection.dart _clientName) on phones, the web
+            # and desktops: its cast, AirPlay and DLNA links are built from this answer for another device.
+            "Tentacle for Android", "Tentacle for iOS", "Tentacle for Web", "Tentacle on Github",
+            "Tentacle for macOS", "Tentacle for Windows", "Tentacle for Linux",
+        })
+        for tv in ("Tentacle", "Tentacle Android TV", "Tentacle for Android TV", "Tentacle for tvOS",
+                   "Jellyfin Android TV"):
+            self.assertNotIn(tv, names,
+                             f"{tv}: TV apps direct-play Tentacle's address at home on purpose; Jellyfin's Android TV"
+                             " app finds no stream without direct play and a TranscodingUrl")
         self.assertRegex(self.src, r'ClientClaim\s*=\s*"Jellyfin-Client"')
         guard = self.executed.index("IsWebPlayer(")
         self.assertLess(guard, self.executed.index("SupportsDirectPlay = false"))
