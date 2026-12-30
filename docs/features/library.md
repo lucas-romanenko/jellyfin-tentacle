@@ -106,7 +106,7 @@ Instead of resolving each duplicate by hand, Tentacle can resolve them for you. 
     - the download has episodes the stream doesn't have.
     - the film was downloaded before your provider offered it, so Tentacle never wrote its stream copy (Keep VOD needs one; resolve it yourself).
 
-The rule runs every 15 minutes. It never opens a provider stream: whether a stream plays comes from what Tentacle already knows (stream checks and provider status). A show with episodes that exist only as streams never loses them, in either mode.
+The rule runs every 15 minutes. A title someone is watching (paused counts; for a show, any episode) waits for a later run, so the copy on screen isn't deleted and Jellyfin can still save where they stopped; after a day it goes ahead anyway. If Jellyfin can't say what's playing, nothing is changed. **Keep Downloaded** and **Keep VOD** on this page are not held. It never opens a provider stream: whether a stream plays comes from what Tentacle already knows (stream checks and provider status). A show with episodes that exist only as streams never loses them, in either mode.
 
 **Safety cap:** a bulk change in Radarr or Sonarr can turn many titles back into duplicates at once. When one run would change more titles than the cap (10 by default), it changes nothing. It shows the list and waits until you click **Apply** or raise the cap. **Preview** shows what a mode would do right now, without changing anything. Every change goes into the Deletion Log ("Duplicates rule", with the reason), and the duplicate shows as resolved "(rule)".
 
