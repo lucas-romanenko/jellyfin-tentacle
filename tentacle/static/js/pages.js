@@ -805,6 +805,42 @@ function _watchTarget() {
   const touch = window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
   return touch ? '' : ' target="_blank" rel="noopener"';
 }
+// Play of a streamed title: ask Tentacle first whether it can open
+// (/api/stream/problem, Dec 2026: an ended subscription made every streamed
+// film spin and stop). A known reason is shown here instead of opening
+// Jellyfin; nothing known (or no answer within 3 s) opens it as before.
+function _watchItem(href) {
+  const m = /[?&]id=([0-9a-fA-F-]{32,36})/.exec(href || '');
+  return m ? m[1].replace(/-/g, '') : '';
+}
+async function _watchCheck(ev) {
+  const a = ev.target.closest && ev.target.closest('a.watch-play, a.watch-card-play, a.ep-play-btn');
+  if (!a || ev.defaultPrevented || ev.button > 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+  const item = _watchItem(a.getAttribute('href'));
+  if (!item) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const href = a.href, blank = a.target === '_blank';
+  let problem = null;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3000);
+    const r = await fetch(`/api/stream/problem?item=${encodeURIComponent(item)}`, { signal: ctl.signal });
+    clearTimeout(timer);
+    if (r.ok) problem = (await r.json()).problem || null;
+  } catch (e) { /* no answer: play as before */ }
+  if (problem) {
+    document.getElementById('stream-problem-title').textContent = problem.title || 'Can’t play this right now';
+    document.getElementById('stream-problem-text').textContent = problem.text || '';
+    showModal('stream-problem-modal');
+    return;
+  }
+  // A browser that blocks a late new tab (Safari) opens it here instead
+  const w = blank ? window.open(href, '_blank') : null;
+  if (w) w.opener = null;
+  else location.href = href;
+}
+document.addEventListener('click', _watchCheck, true);
 function _watchOk(links) {
   return !!(links && /^https?:\/\//.test(links.play || '') && /^https?:\/\//.test(links.open || ''));
 }
