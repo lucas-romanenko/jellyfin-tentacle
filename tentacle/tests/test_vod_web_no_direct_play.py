@@ -36,12 +36,10 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
         self.executed = method(self.src, "public void OnActionExecuted(")
         self.needs = method(self.src, "public static bool NeedsJellyfinStream(")
 
-    def test_it_changes_playback_info_and_open_live_stream_answers_only(self):
+    def test_it_changes_playback_info_answers_only(self):
         actions = set(re.findall(r'\("(\w+)",\s*"(\w+)"\)', self.src))
-        self.assertEqual(actions, {("MediaInfo", "GetPostedPlaybackInfo"), ("MediaInfo", "GetPlaybackInfo"),
-                                   ("MediaInfo", "OpenLiveStream")})
+        self.assertEqual(actions, {("MediaInfo", "GetPostedPlaybackInfo"), ("MediaInfo", "GetPlaybackInfo")})
         self.assertIn("ObjectResult { Value: PlaybackInfoResponse info }", self.executed)
-        self.assertIn("ObjectResult { Value: LiveStreamResponse live }", self.executed)
         self.assertEqual(method(self.src, "public void OnActionExecuting(").count(";"), 0,
                          "nothing changes before Jellyfin decides")
 
@@ -52,10 +50,11 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
         self.assertEqual(names, {
             "Jellyfin Web", "Jellyfin Media Player", "Jellyfin Desktop",
             "Jellyfin iOS", "Jellyfin iPadOS", "Jellyfin for Android",
-            # Jellyfin's Chromecast receiver: it loads Path on direct play, from the TV's own network.
+            # Jellyfin's Chromecast receiver (jellyfin-chromecast, clientInfo name): it loads Path
+            # on direct play from the TV's own network, so a TV away from home got Tentacle's LAN address.
             "Chromecast",
-            # The Tentacle app (Moonfin-Core fork) on phones, the web and desktops: its cast,
-            # AirPlay and DLNA links are built from this answer for a device somewhere else.
+            # The Tentacle app (Moonfin-Core fork, lib/di/injection.dart _clientName) on phones, the web
+            # and desktops: its cast, AirPlay and DLNA links are built from this answer for another device.
             "Tentacle for Android", "Tentacle for iOS", "Tentacle for Web", "Tentacle on Github",
             "Tentacle for macOS", "Tentacle for Windows", "Tentacle for Linux",
         })
@@ -66,55 +65,20 @@ class TestVodWebNoDirectPlayFilter(unittest.TestCase):
                              " app finds no stream without direct play and a TranscodingUrl")
         self.assertRegex(self.src, r'ClientClaim\s*=\s*"Jellyfin-Client"')
         guard = self.executed.index("IsWebPlayer(")
-        self.assertLess(guard, self.executed.index("Turn("), "the client check comes before any change")
+        self.assertLess(guard, self.executed.index("SupportsDirectPlay = false"))
 
-    def test_only_tentacle_vod_and_live_offered_as_direct_play_with_direct_stream(self):
+    def test_only_tentacle_vod_offered_as_direct_play_with_direct_stream(self):
         for part in ("source.SupportsDirectPlay", "source.SupportsDirectStream",
                      "source.Protocol == MediaProtocol.Http",
-                     "VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path)",
-                     "IsTentacleLiveUrl(source.Path)"):
+                     "VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path)"):
             self.assertIn(part, self.needs)
         self.assertNotIn("!source.SupportsDirectStream", self.needs,
-                         "without direct stream to fall back on, direct play is all the player has")
-        self.assertEqual(self.executed.count("Turn(source, publicBase)"), 1, "PlaybackInfo's sources")
-        self.assertIn("Turn(live.MediaSource, publicBase)", self.executed)
-        turn = method(self.src, "private void Turn(")
-        self.assertRegex(turn, r"if \(!NeedsJellyfinStream\(source\)\)\s*\{\s*return;")
-        self.assertLess(turn.index("!NeedsJellyfinStream(source)"), turn.index("SupportsDirectPlay = false"))
-
-    def test_tentacle_live_url(self):
-        m = re.search(r'TentacleLiveUrl\s*=\s*new\(\s*@"((?:[^"]|"")*)"', FILTER.read_text(encoding="utf-8"))
-        self.assertIsNotNone(m, "TentacleLiveUrl is a verbatim-string Regex")
-        rx = re.compile(m.group(1).replace('""', '"'), re.IGNORECASE)
-        for url in ("http://192.0.2.5:8888/api/live/stream/123",
-                    "http://192.0.2.5:8888/api/live/net/7",
-                    "http://192.0.2.5:8888/api/live/net/7/at/toronto",
-                    "https://tentacle.example.com/sub/api/live/stream/9?x=1",
-                    "http://tentacle:8888/api/youtube/live/42/stream.ts"):
-            self.assertRegex(url, rx)
-        for url in ("http://192.0.2.5:8888/api/live/logo/a.png",
-                    "http://192.0.2.5:8888/api/live/tuner/all.m3u",
-                    "http://192.0.2.5:8096/LiveTv/LiveStreamFiles/abc/stream.ts",
-                    "http://provider.example.com/live/user/pass/123.ts",
-                    "/api/live/stream/123"):
-            self.assertIsNone(rx.search(url), url)
-
-    def test_a_shared_live_stream_gets_the_address_the_client_used(self):
-        # A tuner with no limit (TunerCount 0) offers direct play; with stream sharing Jellyfin's
-        # opened source has Path = its own local address (/LiveTv/LiveStreamFiles/<id>/stream.ts,
-        # anonymous), which a TV on another network can't reach.
-        rebase = method(self.src, "public static string? RebasedLiveStreamFile(")
-        self.assertIn('"/LiveTv/LiveStreamFiles/"', rebase)
-        self.assertIn("StringComparison.OrdinalIgnoreCase", rebase)
-        public = method(FILTER.read_text(encoding="utf-8"), "public static string PublicBase(")
-        for part in ('"X-Forwarded-Proto"', '"X-Forwarded-Host"', "request.PathBase"):
-            self.assertIn(part, public)
-        self.assertIn("PublicBase(context.HttpContext.Request)", self.executed)
-        self.assertIn("RebasedLiveStreamFile(", method(self.src, "private void Turn("))
+                         "without direct stream to fall back on, direct play is all the browser has")
+        self.assertRegex(self.executed, r"if \(!NeedsJellyfinStream\(source\)\)\s*\{\s*continue;")
 
     def test_it_only_turns_direct_play_off(self):
-        writes = re.findall(r"source\.(\w+)\s*=\s*([^;=]+);", self.executed + method(self.src, "private void Turn("))
-        self.assertEqual(sorted(writes), [("Path", "rebased"), ("SupportsDirectPlay", "false")],
+        writes = re.findall(r"source\.(\w+)\s*=\s*([^;=]+);", self.executed)
+        self.assertEqual(writes, [("SupportsDirectPlay", "false")],
                          "direct stream, transcoding and the TranscodingUrl stay Jellyfin's")
 
     def test_a_failure_never_breaks_the_play(self):
