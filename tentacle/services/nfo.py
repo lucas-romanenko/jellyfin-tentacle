@@ -86,6 +86,22 @@ def nfo_rating(text: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
+def kept_rating(nfo_path: Path, metadata: dict):
+    """The IMDb score a rewritten NFO carries: the one in `metadata`, else
+    the one services/ratings.py put into the file before (an NFO from before
+    IMDb scores has TMDB's <votes> next to its TMDB <rating>: not kept), so
+    rewriting an NFO never takes the score away until the next pass."""
+    if metadata.get("imdb_rating") is not None:
+        return metadata["imdb_rating"]
+    try:
+        old = Path(nfo_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, TypeError):
+        return None
+    if re.search(r"^[ \t]*<votes>", old, re.MULTILINE):
+        return None
+    return nfo_rating(old)
+
+
 def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
     """Make an existing NFO's <rating> the IMDb score (or 0), changing
     nothing else but dropping <votes> (TMDB's vote count). The line goes
@@ -229,7 +245,7 @@ def write_movie_nfo(
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
         # The IMDb score (never TMDB's), last as set_nfo_rating keeps it
-        lines.append(rating_line(metadata.get("imdb_rating")))
+        lines.append(rating_line(kept_rating(nfo_path, metadata)))
         lines.append('</movie>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')
@@ -308,7 +324,7 @@ def write_series_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
-        lines.append(rating_line(metadata.get("imdb_rating")))
+        lines.append(rating_line(kept_rating(nfo_path, metadata)))
         lines.append('</tvshow>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')

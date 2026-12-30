@@ -1,0 +1,255 @@
+"""IMDb and Rotten Tomatoes scores instead of TMDB's.
+
+Jellyfin's CommunityRating held TMDB's score (Tentacle's .nfo files wrote
+TMDB's vote_average as <rating>), yet clients showed it as the community
+score; Rotten Tomatoes was missing on films whose metadata predates OMDb.
+Covers:
+
+* new .nfo files: <rating> is the IMDb score, or 0 when there is none;
+  never TMDB's, no <votes>;
+* an existing .nfo: only its <rating> changes (votes dropped), the rest
+  byte-identical; a file that isn't a movie/tvshow .nfo is left;
+* the IMDb lookup: a batched answer, a title IMDb has no score for, a
+  failed call that stores nothing; weekly again;
+* the pass: wrong CommunityRating → .nfo + Default refresh, once a day at
+  most while Jellyfin hasn't read it; right one → nothing; films with no
+  Rotten Tomatoes get one fill-only refresh, not again for 30 days; shows
+  never; titles Tentacle doesn't manage are left; caps per pass.
+"""
+import logging
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import requests
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import models.database as mdb
+from services import ratings as R
+from services.nfo import rating_line, set_nfo_rating, write_movie_nfo, write_series_nfo
+from tests.tmp_dirs import temp_dir
+
+
+def setUpModule():
+    logging.disable(logging.CRITICAL)
+
+
+def tearDownModule():
+    logging.disable(logging.NOTSET)
+
+
+NOW = datetime(2026, 12, 30, 12, 0)
+
+
+class FakeJF:
+    def __init__(self, items):
+        self.items = items
+        self.posts = []
+
+    def get(self, path, **params):
+        assert path == "/Items"
+        start, limit = int(params["StartIndex"]), int(params["Limit"])
+        return {"Items": self.items[start:start + limit], "TotalRecordCount": len(self.items)}
+
+    def post(self, path, body=None, **params):
+        self.posts.append((path, params["MetadataRefreshMode"]))
+
+
+def _item(id_, type_="Movie", tmdb="1", imdb="tt0000001", community=None, critic=None):
+    ids = {"Tmdb": tmdb}
+    if imdb:
+        ids["Imdb"] = imdb
+    return {"Id": id_, "Type": type_, "Name": id_, "ProviderIds": ids,
+            "CommunityRating": community, "CriticRating": critic}
+
+
+class NfoRating(unittest.TestCase):
+    def test_new_nfos_write_imdb_score_or_zero(self):
+        d = temp_dir(self)
+        meta = {"title": "Casino Royale", "year": "2006", "tmdb_id": 36557, "imdb_id": "tt0381061",
+                "rating": 7.6, "vote_count": 10000}
+        p = Path(d) / "m.nfo"
+        write_movie_nfo(p, {**meta, "imdb_rating": 8.0}, [])
+        text = p.read_text()
+        self.assertIn("<rating>8.0</rating>", text)
+        self.assertNotIn("7.6", text)
+        self.assertNotIn("<votes>", text)
+        q = Path(d) / "new.nfo"
+        write_movie_nfo(q, meta, [])
+        self.assertIn("<rating>0</rating>", q.read_text())
+        s = Path(d) / "tvshow.nfo"
+        write_series_nfo(s, {"title": "Bloods", "tmdb_id": 1, "rating": 6.1, "imdb_rating": 6.9}, [])
+        self.assertIn("<rating>6.9</rating>", s.read_text())
+        self.assertNotIn("6.1", s.read_text())
+
+    def test_existing_nfo_changes_only_rating(self):
+        d = temp_dir(self)
+        p = Path(d) / "movie.nfo"
+        before = ("<?xml version=\"1.0\"?>\n<movie>\n  <title>A &amp; B</title>\n  <rating>7.6</rating>\n"
+                  "  <votes>123</votes>\n  <ratings>\n    <rating name=\"tmdb\"><value>7.6</value></rating>\n"
+                  "  </ratings>\n  <plot>x</plot>\n</movie>\n")
+        p.write_text(before)
+        self.assertEqual(set_nfo_rating(p, 8.0), "written")
+        after = p.read_text()
+        self.assertEqual(after, before.replace("  <rating>7.6</rating>\n  <votes>123</votes>\n", "")
+                         .replace("</movie>", rating_line(8.0).strip("\n") + "\n</movie>"))
+        self.assertEqual(set_nfo_rating(p, 8.0), "same")
+        other = Path(d) / "episode.nfo"
+        other.write_text("<episodedetails><rating>5</rating></episodedetails>")
+        self.assertEqual(set_nfo_rating(other, 8.0), "skipped")
+        self.assertEqual(other.read_text(), "<episodedetails><rating>5</rating></episodedetails>")
+
+    def test_rating_values(self):
+        self.assertEqual(rating_line(None).strip(), "<rating>0</rating>")
+        self.assertEqual(rating_line(0).strip(), "<rating>0</rating>")
+        self.assertEqual(rating_line(7.84).strip(), "<rating>7.8</rating>")
+        self.assertEqual(rating_line(8).strip(), "<rating>8.0</rating>")
+        self.assertEqual(rating_line("x").strip(), "<rating>0</rating>")
+
+
+class ImdbLookup(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://")
+        mdb.Base.metadata.create_all(engine)
+        self.db = sessionmaker(bind=engine)()
+
+    def test_batched_answer_parsed(self):
+        import routers.lists as L
+        orig = L._imdb_gql
+        sent = []
+        L._imdb_gql = lambda q, v=None: sent.append(q) or {"data": {
+            "tt1": {"ratingsSummary": {"aggregateRating": 7.8}},
+            "tt2": {"ratingsSummary": {"aggregateRating": None}},
+            "tt3": None}}
+        try:
+            out = R.fetch_imdb(["tt1", "tt2", "tt3", "tt4", "bad\"id"])
+        finally:
+            L._imdb_gql = orig
+        self.assertEqual(out, {"tt1": 7.8, "tt2": None, "tt3": None})
+        self.assertNotIn("bad", sent[0])
+
+    def test_failed_call_stores_nothing_and_weekly_refetch(self):
+        def down(ids):
+            raise requests.ConnectionError("down")
+        self.assertEqual(R.refresh_scores(self.db, ["tt1"], NOW, fetch=down, pause=0), 0)
+        self.assertEqual(self.db.query(mdb.ImdbRating).count(), 0)
+        asked = []
+        fetch = lambda ids: asked.extend(ids) or {i: 7.0 for i in ids}
+        R.refresh_scores(self.db, ["tt1", "tt2"], NOW, fetch=fetch, pause=0)
+        R.refresh_scores(self.db, ["tt1", "tt2"], NOW + timedelta(days=3), fetch=fetch, pause=0)
+        self.assertEqual(asked, ["tt1", "tt2"])
+        R.refresh_scores(self.db, ["tt1"], NOW + timedelta(days=8), fetch=fetch, pause=0)
+        self.assertEqual(asked, ["tt1", "tt2", "tt1"])
+
+
+class Pass(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://")
+        mdb.Base.metadata.create_all(engine)
+        self.db = sessionmaker(bind=engine)()
+        self.dir = Path(temp_dir(self))
+        self.scores = {"tt1": 8.0, "tt2": 6.9, "tt3": None}
+
+    def _nfo(self, name, tag="movie", rating="7.6"):
+        p = self.dir / f"{name}.nfo"
+        p.write_text(f"<{tag}>\n  <title>{name}</title>\n  <rating>{rating}</rating>\n</{tag}>\n")
+        return p
+
+    def _movie(self, tmdb, nfo):
+        self.db.add(mdb.Movie(tmdb_id=tmdb, title=str(tmdb), source="radarr", nfo_path=str(nfo)))
+
+    def _series(self, tmdb, nfo):
+        self.db.add(mdb.Series(tmdb_id=tmdb, title=str(tmdb), source="sonarr", nfo_path=str(nfo)))
+
+    def _run(self, jf, now=NOW, **kw):
+        return R.run_pass(self.db, jf, now=now, fetch=lambda ids: {i: self.scores.get(i) for i in ids},
+                          pause=0, **kw)
+
+    def test_wrong_score_rewritten_and_refreshed_once_a_day(self):
+        a = self._nfo("a")
+        self._movie(1, a)
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6, critic=94)])
+        counts = self._run(jf)
+        self.assertEqual(counts.get("written"), 1)
+        self.assertIn("<rating>8.0</rating>", a.read_text())
+        self.assertEqual(jf.posts, [("/Items/A/Refresh", "Default")])
+        # Jellyfin hasn't read it yet: not again the same day
+        self.assertIsNone(self._run(jf).get("again"))
+        self.assertEqual(len(jf.posts), 1)
+        # Jellyfin now says 8.0: nothing to do
+        jf.items[0]["CommunityRating"] = 8.0
+        self._run(jf, now=NOW + timedelta(days=2))
+        self.assertEqual(len(jf.posts), 1)
+        self.assertEqual(self.db.query(mdb.ImdbRating).filter_by(imdb_id="tt1").one().rt_score, 94)
+
+    def test_lost_refresh_asked_again_next_day(self):
+        a = self._nfo("a", rating="8.0")
+        self._movie(1, a)
+        self.db.commit()
+        import os
+        old = (NOW - timedelta(days=2) - datetime(1970, 1, 1)).total_seconds()
+        os.utime(a, (old, old))
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6, critic=94)])
+        self.assertEqual(self._run(jf).get("again"), 1)
+        self.assertEqual(jf.posts, [("/Items/A/Refresh", "Default")])
+
+    def test_no_imdb_score_or_id_writes_zero(self):
+        a, b = self._nfo("a"), self._nfo("b")
+        self._movie(1, a)
+        self._movie(2, b)
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt3", community=6.5, critic=50),
+                     _item("B", tmdb="2", imdb=None, community=6.5)])
+        self._run(jf)
+        self.assertIn("<rating>0</rating>", a.read_text())
+        self.assertIn("<rating>0</rating>", b.read_text())
+        # 0 is shown as 0 → nothing more to do
+        for it in jf.items:
+            it["CommunityRating"] = 0
+        n = len(jf.posts)
+        self._run(jf, now=NOW + timedelta(days=2))
+        self.assertEqual(len(jf.posts), n)
+
+    def test_missing_rotten_tomatoes_one_fill_only_refresh(self):
+        a, s = self._nfo("a", rating="8.0"), self._nfo("tvshow", tag="tvshow", rating="6.9")
+        self._movie(1, a)
+        self._series(5, s)
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=8.0),
+                     _item("S", type_="Series", tmdb="5", imdb="tt2", community=6.9)])
+        counts = self._run(jf)
+        self.assertEqual(counts.get("rt_asked"), 1)
+        self.assertEqual(jf.posts, [("/Items/A/Refresh", "FullRefresh")])
+        self._run(jf, now=NOW + timedelta(days=10))
+        self.assertEqual(len(jf.posts), 1)
+        self._run(jf, now=NOW + timedelta(days=31))
+        self.assertEqual(len(jf.posts), 2)
+
+    def test_unmanaged_titles_left_and_caps(self):
+        nfos = [self._nfo(f"m{i}") for i in range(3)]
+        for i, p in enumerate(nfos):
+            self._movie(10 + i, p)
+        self.db.commit()
+        items = [_item(f"M{i}", tmdb=str(10 + i), imdb="tt1", community=7.0) for i in range(3)]
+        items.append(_item("YT", tmdb="99", imdb="tt1", community=7.0))
+        jf = FakeJF(items)
+        counts = self._run(jf, apply_limit=2)
+        self.assertEqual(counts.get("written"), 2)
+        self.assertEqual(counts.get("apply_due"), 1)
+        self.assertNotIn(("/Items/YT/Refresh", "Default"), jf.posts)
+
+
+
+
+class Rewrite(unittest.TestCase):
+    def test_rewrite_keeps_imdb_score_not_tmdb(self):
+        d = Path(temp_dir(self))
+        p = d / "m.nfo"
+        p.write_text("<movie>\n  <rating>7.6</rating>\n  <votes>10</votes>\n</movie>\n")   # TMDB era
+        write_movie_nfo(p, {"title": "X", "rating": 7.6}, [])
+        self.assertIn("<rating>0</rating>", p.read_text())
+        set_nfo_rating(p, 8.0)
+        write_movie_nfo(p, {"title": "X", "rating": 7.6}, ["tag"])
+        self.assertIn("<rating>8.0</rating>", p.read_text())

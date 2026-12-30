@@ -1,0 +1,258 @@
+"""IMDb and Rotten Tomatoes scores on every title Tentacle manages.
+
+Every Tentacle client shows Jellyfin's CommunityRating as "IMDb" and its
+CriticRating as "Rotten Tomatoes". Jellyfin fills CommunityRating from the
+.nfo first and its fetchers only fill what is empty, TMDB before OMDb, so
+before this it held TMDB's score. This pass keeps them right:
+
+  - IMDb is asked for the score of every title with an IMDb id (batched,
+    a few batches per pass, again weekly) and the score is kept in
+    imdb_ratings.
+  - A title whose Jellyfin CommunityRating isn't that score gets it as the
+    .nfo's <rating> (services/nfo.set_nfo_rating; 0 when IMDb has none, so
+    TMDB's fetcher can't fill it in; the clients hide 0), and the item is
+    refreshed in Default mode: Jellyfin reads the changed .nfo and nothing
+    else. A refresh that got lost is asked again a day later.
+  - Rotten Tomatoes comes from Jellyfin's own OMDb fetcher, which only fills
+    an empty CriticRating, so a film that had its metadata before OMDb was
+    there never got one. A film with none gets one fill-only full refresh
+    (existing fields and images stay as they are), once in RT_RETRY_DAYS.
+    OMDb has no Rotten Tomatoes score for shows.
+
+Each pass does at most FETCH_PER_PASS IMDb lookups, APPLY_PER_PASS .nfo
+fixes and RT_PER_PASS film refreshes, so Jellyfin and IMDb are never asked
+for thousands at once. Runs from main.py's scheduler every PASS_MINUTES;
+never in tests.
+"""
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+import requests
+
+from models.database import ImdbRating, Movie, Series, SessionLocal
+from services.nfo import rating_value, set_nfo_rating
+
+logger = logging.getLogger(__name__)
+
+PASS_MINUTES = 15
+FETCH_PER_PASS = 1000
+BATCH = 50
+BATCH_PAUSE = 1.0
+APPLY_PER_PASS = 300
+RT_PER_PASS = 50
+REFETCH_DAYS = 7
+REAPPLY_DAYS = 1
+RT_RETRY_DAYS = 30
+PAGE = 2000
+_KIND = {"Movie": "movie", "Series": "series"}
+_IMDB_ID = re.compile(r"^tt\d{1,10}$")
+
+
+# ── IMDb ────────────────────────────────────────────────────────────────────
+
+def fetch_imdb(ids: list) -> dict:
+    """{imdb_id: score or None} for the ids IMDb answered for; an id missing
+    from the answer (IMDb down, a refused batch) is not in the result.
+    Raises requests.RequestException when the call fails."""
+    from routers.lists import _imdb_gql
+    ids = [i for i in ids if _IMDB_ID.match(i or "")]
+    if not ids:
+        return {}
+    query = "{ " + " ".join(f'{i}: title(id: "{i}") {{ ratingsSummary {{ aggregateRating }} }}'
+                            for i in ids) + " }"
+    data = (_imdb_gql(query) or {}).get("data") or {}
+    out = {}
+    for i in ids:
+        if i not in data:
+            continue
+        score = ((data.get(i) or {}).get("ratingsSummary") or {}).get("aggregateRating")
+        try:
+            out[i] = round(float(score), 1) if score else None
+        except (TypeError, ValueError):
+            out[i] = None
+    return out
+
+
+def refresh_scores(db, ids: list, now: datetime, limit: int = FETCH_PER_PASS,
+                   fetch=fetch_imdb, pause: float = BATCH_PAUSE) -> int:
+    """Ask IMDb for the ids never asked or asked more than REFETCH_DAYS ago,
+    at most `limit`. How many scores were stored."""
+    rows = {r.imdb_id: r for r in db.query(ImdbRating).all()}
+    stale = now - timedelta(days=REFETCH_DAYS)
+    due = [i for i in dict.fromkeys(ids)
+           if i not in rows or (rows[i].fetched_at or datetime.min) < stale]
+    due.sort(key=lambda i: (i in rows, rows[i].fetched_at if i in rows else datetime.min))
+    stored = 0
+    for n in range(0, min(len(due), limit), BATCH):
+        batch = due[n:n + BATCH]
+        if n and pause:
+            time.sleep(pause)
+        try:
+            scores = fetch(batch)
+        except (requests.RequestException, ValueError) as e:
+            logger.debug(f"[Ratings] IMDb lookup failed: {e}")
+            break
+        for i, score in scores.items():
+            row = rows.get(i)
+            if row is None:
+                row = rows[i] = ImdbRating(imdb_id=i)
+                db.add(row)
+            row.rating, row.fetched_at = score, now
+            stored += 1
+        db.commit()
+    return stored
+
+
+# ── Jellyfin ────────────────────────────────────────────────────────────────
+
+def list_items(jf) -> list:
+    """Jellyfin's movies and series with a TMDB id: [(kind, tmdb_id, item)]."""
+    out = []
+    start = 0
+    while True:
+        page = jf.get("/Items", IncludeItemTypes="Movie,Series", Recursive="true",
+                      Fields="ProviderIds", EnableImages="false", EnableUserData="false",
+                      Limit=PAGE, StartIndex=start) or {}
+        items = page.get("Items") or []
+        for it in items:
+            kind = _KIND.get(it.get("Type"))
+            tmdb = str((it.get("ProviderIds") or {}).get("Tmdb") or "")
+            if kind and tmdb.isdigit():
+                out.append((kind, int(tmdb), it))
+        start += len(items)
+        if not items or start >= (page.get("TotalRecordCount") or 0):
+            return out
+
+
+def imdb_id(item: dict) -> Optional[str]:
+    i = str((item.get("ProviderIds") or {}).get("Imdb") or "").strip()
+    return i if _IMDB_ID.match(i) else None
+
+
+def _shown(item: dict) -> str:
+    """Jellyfin's CommunityRating as the .nfo would say it."""
+    return rating_value(item.get("CommunityRating"))
+
+
+def _refresh(jf, item_id: str, full: bool = False) -> None:
+    if full:
+        # Fill-only: OMDb puts Rotten Tomatoes into the empty CriticRating;
+        # every field and image that has a value keeps it
+        jf.post(f"/Items/{item_id}/Refresh", None, MetadataRefreshMode="FullRefresh",
+                ImageRefreshMode="Default", ReplaceAllMetadata="false", ReplaceAllImages="false")
+    else:
+        # Default for images too: a Series refresh also creates new episodes,
+        # which would keep no images with image refresh off (#677)
+        jf.post(f"/Items/{item_id}/Refresh", None, MetadataRefreshMode="Default",
+                ImageRefreshMode="Default", ReplaceAllMetadata="false", ReplaceAllImages="false")
+
+
+def _nfo_paths(db) -> dict:
+    out = {}
+    for kind, model in (("movie", Movie), ("series", Series)):
+        for tmdb_id, nfo in db.query(model.tmdb_id, model.nfo_path).all():
+            out[(kind, tmdb_id)] = nfo
+    return out
+
+
+def apply_score(jf, items: list, nfo_path: Optional[str], expected: str, now: datetime) -> Optional[str]:
+    """Bring one title's .nfo and Jellyfin items to `expected`. The action,
+    None when there was nothing to do yet."""
+    nfo = Path(nfo_path) if nfo_path else None
+    if nfo is None or not nfo.is_file():
+        return "no_nfo"
+    action = set_nfo_rating(nfo, expected)
+    if action == "skipped":
+        return "no_nfo"
+    if action == "same":
+        # Written before and Jellyfin hasn't read it yet: once a day, with
+        # the file touched so Jellyfin sees it changed
+        try:
+            if datetime.fromtimestamp(nfo.stat().st_mtime, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
+                return None
+            os.utime(nfo)
+        except OSError:
+            return "no_nfo"
+    for it in items:
+        _refresh(jf, it["Id"])
+    return "written" if action == "written" else "again"
+
+
+def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: float = BATCH_PAUSE,
+             fetch_limit: int = FETCH_PER_PASS, apply_limit: int = APPLY_PER_PASS,
+             rt_limit: int = RT_PER_PASS) -> dict:
+    """One pass over the titles Tentacle manages. Counts by action."""
+    now = now or datetime.utcnow()
+    nfos = _nfo_paths(db)
+    titles = {}
+    for kind, tmdb_id, it in list_items(jf):
+        if (kind, tmdb_id) in nfos:
+            titles.setdefault((kind, tmdb_id), []).append(it)
+    ids = [i for items in titles.values() for i in (imdb_id(it) for it in items) if i]
+    counts = {"fetched": refresh_scores(db, ids, now, limit=fetch_limit, fetch=fetch, pause=pause)}
+    rows = {r.imdb_id: r for r in db.query(ImdbRating).all()}
+
+    applied = 0
+    rt_due = []
+    for key, items in titles.items():
+        ids = [i for i in (imdb_id(it) for it in items) if i]
+        row = next((rows[i] for i in ids if i in rows), None)
+        if ids and row is None:
+            continue                      # not asked yet: a later pass
+        expected = rating_value(row.rating if row else None)
+        for it in items:                  # Rotten Tomatoes as Jellyfin has it, for Tentacle's pages
+            if row is not None and it.get("CriticRating"):
+                row.rt_score = int(it["CriticRating"])
+        if any(_shown(it) != expected for it in items):
+            if applied >= apply_limit:
+                counts["apply_due"] = counts.get("apply_due", 0) + 1
+                continue
+            try:
+                action = apply_score(jf, items, nfos[key], expected, now)
+            except requests.RequestException as e:
+                logger.debug(f"[Ratings] {key}: {e}")
+                action = "failed"
+            if action:
+                counts[action] = counts.get(action, 0) + 1
+                if action in ("written", "again"):
+                    applied += 1
+            continue
+        if key[0] == "movie" and row is not None and not row.rt_score:
+            if (row.rt_tried_at or datetime.min) < now - timedelta(days=RT_RETRY_DAYS):
+                rt_due.append((row, items))
+    db.commit()
+
+    for row, items in rt_due[:rt_limit]:
+        try:
+            for it in items:
+                if not it.get("CriticRating"):
+                    _refresh(jf, it["Id"], full=True)
+        except requests.RequestException as e:
+            logger.debug(f"[Ratings] RT {row.imdb_id}: {e}")
+            continue
+        row.rt_tried_at = now
+        counts["rt_asked"] = counts.get("rt_asked", 0) + 1
+        db.commit()
+    counts["rt_due"] = max(0, len(rt_due) - rt_limit)
+    return counts
+
+
+def run_scheduled():
+    from services.livetv_tuners import jellyfin_for
+    db = SessionLocal()
+    try:
+        jf = jellyfin_for(db)
+        if jf is None:
+            return
+        counts = run_pass(db, jf)
+        if counts.get("written") or counts.get("rt_asked"):
+            logger.info(f"[Ratings] IMDb/Rotten Tomatoes pass: {counts}")
+    except Exception as e:
+        logger.warning(f"[Ratings] IMDb/Rotten Tomatoes pass failed: {e}")
+    finally:
+        db.close()

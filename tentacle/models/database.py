@@ -727,7 +727,6 @@ class ImdbRating(Base):
     rating = Column(Float, nullable=True)              # IMDb's aggregate rating; None = IMDb has none
     fetched_at = Column(DateTime, nullable=True)       # when IMDb was last asked
     rt_score = Column(Integer, nullable=True)          # Rotten Tomatoes %, as Jellyfin's CriticRating has it
-    applied_at = Column(DateTime, nullable=True)       # last time its .nfo/Jellyfin item was brought in line
     rt_tried_at = Column(DateTime, nullable=True)      # last fill-only refresh asked for a missing RT score
 
 
