@@ -1098,6 +1098,8 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
         pid = stream_problems.provider_of(owner)
         if e.stem.endswith("_connections_exhausted"):
             stream_problems.note(owner, "busy", pid, clip=e.stem)
+        elif e.stem == "user_account_expired":
+            stream_problems.note(owner, "expired", pid, clip=e.stem)
         else:
             stream_problems.note(owner, "unavailable", pid, clip=e.stem)
         raise HTTPException(503, stream_problems.wording(stream_problems.noted(owner) or {})["text"])

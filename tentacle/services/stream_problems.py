@@ -10,11 +10,13 @@ keeps the reason, so every client can say it in plain words.
   about a title (its owner `vod:<kind>:<provider id>:<stream id>`,
   routers/vod.py), kept NOTE_SECONDS; `clear(owner)` once it opens.
 - `account_block(db, provider)`: the provider's account is known to be
-  expired or switched off (provider_health's state: a failed login, or a
-  past `expires` from its last good check). Old data is never trusted on its
-  own: the first time it says so, one login check (player_api, no stream)
-  confirms it, cached CONFIRM_SECONDS, so a renewed account plays at once
-  and an expired one is refused without a connection or a retry.
+  expired or switched off. One login check (player_api, no stream) says
+  so, its answer cached (a block BLOCK_SECONDS, so a renewal plays within a
+  minute; a good answer CONFIRM_SECONDS). Never while streams or a sync run
+  (provider_health's stand-aside rule, #709) and never recorded into
+  provider_health (one answer is not a confirmed failure, no alert). When
+  no check can decide, only a failure provider_health itself confirmed
+  (state failing) refuses; a past `expires` alone lets the play try.
 - `explain(db, item_id, admin)`: the reason for a Jellyfin item, for
   /api/stream/problem (Tentacle web, the plugin's Jellyfin Web script, the
   TV apps).
@@ -35,9 +37,10 @@ logger = logging.getLogger(__name__)
 REASONS = ("expired", "account", "unavailable", "busy", "unreachable")
 NOTE_SECONDS = 180
 CONFIRM_SECONDS = 300
+BLOCK_SECONDS = 60
 
 _notes: "dict[str, dict]" = {}
-_confirmed: "dict[int, tuple]" = {}     # provider id -> (monotonic time, block or None)
+_confirmed: "dict[int, tuple]" = {}     # provider id -> (monotonic time, seconds valid, block or None)
 _lock = threading.Lock()
 
 
@@ -103,9 +106,11 @@ def _from_state(entry: dict, now: float) -> Optional[dict]:
     if entry.get("state") == "failing":
         case, detail, kind = entry.get("case"), entry.get("case_detail") or "", entry.get("kind")
         if kind == "expired" or (case == "account" and detail == "expired"):
-            return {"reason": "expired", "date": entry.get("expired_on") or _day(entry.get("expires"))}
+            return {"reason": "expired", "date": entry.get("expired_on") or _day(entry.get("expires")),
+                    "confirmed": True}
         if kind in ("login", "status") or case == "account":
-            return {"reason": "account", "detail": detail or ("login rejected" if kind == "login" else "")}
+            return {"reason": "account", "detail": detail or ("login rejected" if kind == "login" else ""),
+                    "confirmed": True}
         return None
     exp = entry.get("expires")
     if isinstance(exp, (int, float)) and 0 < exp < now:
@@ -147,8 +152,22 @@ def account_block(db, provider, force: bool = False) -> Optional[dict]:
         return None
     with _lock:
         hit = _confirmed.get(provider.id)
-        if hit is not None and _mono() - hit[0] < CONFIRM_SECONDS:
-            return hit[1]
+        if hit is not None and _mono() - hit[0] < hit[1]:
+            return hit[2]
+    # A failure provider_health confirmed stands when no check decides;
+    # an old `expires` alone doesn't (the play tries, its clip tells)
+    fallback = {k: v for k, v in said.items() if k != "confirmed"} if said and said.get("confirmed") else None
+    # Other streams on the account (a live viewer, a protected recording):
+    # no login next to them (#709). Not jellyfin_playing: that is this very
+    # failing play.
+    from services import provider_activity as pa
+    try:
+        standing_aside = pa.live_streams_active() or pa.recording_protected(db, provider)
+    except Exception:
+        standing_aside = True
+    if standing_aside:
+        # Streams or a sync are running: no login now (#709), nothing cached
+        return fallback
     try:
         outcome = ph._check_api(provider, provider.user_agent or ph.DEFAULT_UA)
     except Exception as e:
@@ -156,18 +175,9 @@ def account_block(db, provider, force: bool = False) -> Optional[dict]:
         outcome = None
     settled, block = _from_check(outcome)
     if not settled:
-        block = said            # no answer either way: the saved state stands
-    else:
-        try:
-            ph.record(db, provider, outcome, ph._now())       # banners and Health follow
-        except Exception as e:
-            logger.info(f"[Streams] account check of provider {provider.id} not saved: {type(e).__name__}")
-            try:
-                db.rollback()
-            except Exception:
-                pass
+        block = fallback
     with _lock:
-        _confirmed[provider.id] = (_mono(), block)
+        _confirmed[provider.id] = (_mono(), CONFIRM_SECONDS if settled and not block else BLOCK_SECONDS, block)
     if block:
         logger.warning(f"[Streams] provider {provider.id}: its account can't stream "
                        f"({block['reason']}{' ' + block.get('date', '') if block.get('date') else ''}): "
@@ -321,7 +331,9 @@ def _item_paths(db, item_id: str) -> Optional[list]:
 
 def _provider_for_path(db, path: str):
     """(title or None, provider or None) for a media source path: a relay
-    address names its provider; a provider's own address is matched by host."""
+    address names its provider; a provider's own address is matched by host,
+    and by the login in its address when several providers share the host
+    (several share it and none matches: None, never a guess)."""
     from urllib.parse import urlsplit
     from models.database import Provider
     from services import vod_tokens
@@ -336,22 +348,32 @@ def _provider_for_path(db, path: str):
         return None, None
     if not host:
         return None, None
+    same = []
     for p in db.query(Provider).filter(Provider.server_url.isnot(None)).all():
         try:
             if (urlsplit(p.server_url).hostname or "").lower() == host:
-                return None, p
+                same.append(p)
         except ValueError:
             continue
-    return None, None
+    if len(same) <= 1:
+        return None, (same[0] if same else None)
+    from urllib.parse import parse_qs
+    split = urlsplit(path)
+    logins = {x for x in split.path.split("/") if x} | set(parse_qs(split.query).get("username", []))
+    mine = [p for p in same if p.username and p.username in logins]
+    return None, (mine[0] if len(mine) == 1 else None)
 
 
 def problem_for_paths(db, paths: list) -> "tuple[Optional[dict], object]":
     """(problem, provider) for an item's media sources: a reason the relay
     noted lately for one of them, else its provider's account, else the
     provider failing as a whole (provider_health); (None, None) when nothing
-    is known. Blocking."""
+    is known, and always when one of the sources isn't a provider's stream
+    (a library file plays whatever the provider does). Blocking."""
     from services import provider_health as ph
     found = [_provider_for_path(db, p) for p in paths]
+    if any(provider is None for _, provider in found):
+        return None, None
     for title, provider in found:
         n = noted(owner_of(title)) if title else None
         if n is not None:
@@ -366,7 +388,11 @@ def problem_for_paths(db, paths: list) -> "tuple[Optional[dict], object]":
     if all(b for b, _ in blocks):
         return blocks[0]
     state = ph.load_state(db)
-    failing = [p for p in providers if (state.get(str(p.id)) or {}).get("state") == "failing"]
+    # Only a provider that doesn't answer at all (or blocks this server): an
+    # API-only failure (odd answer, database error) can leave streams working
+    failing = [p for p in providers
+               if (state.get(str(p.id)) or {}).get("state") == "failing"
+               and (state.get(str(p.id)) or {}).get("case") in ("down", "blocked")]
     if len(failing) == len(providers):
         return {"reason": "unreachable"}, failing[0]
     return None, None
