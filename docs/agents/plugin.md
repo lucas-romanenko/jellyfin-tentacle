@@ -38,7 +38,7 @@ HomeScreen/                             HomeScreenManager (per-user home config 
 Playlists/, Tasks/                      PlaylistManager, SmartListConfig, PlaylistRefreshTask
 Services/                               LibraryDeleteHandler (Jellyfin ItemRemoved → server, 2 s debounce), MdbListCacheService,
                                         VodNoVideoCopyFilter (Tentacle VOD as HLS: re-encode the video, never copy it),
-                                        VodWebNoDirectPlayFilter (Jellyfin Web plays Tentacle VOD through Jellyfin, never from Tentacle's address),
+                                        VodWebNoDirectPlayFilter (Jellyfin Web, the Chromecast receiver and the Tentacle phone app play Tentacle VOD/Live through Jellyfin, never from Tentacle's address),
                                         StrmDownloadFilter (/Items/{id}/Download of a .strm sends the video through Tentacle's relay, not the .strm text),
                                         PublicUsersFilter (/Users/Public is empty outside Jellyfin's local network),
                                         SimilarItemsFilter (/Items/{id}/Similar: TMDB + library score instead of 10.11's random sample, #292),
@@ -365,6 +365,23 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   app (plays `Path` on purpose) and the other native Jellyfin apps (the Android TV
   one finds no stream with direct play off and no TranscodingUrl; they
   play direct play through `/Videos/{id}/stream` anyway) are left alone.
+  **Casting (Dec 2026):** the list also has `Chromecast` (Jellyfin's cast
+  receiver: `helpers.ts createStreamInfo` loads `Path` when
+  `SupportsDirectPlay`, else `videos/{id}/stream.<container>?static=true`
+  at the server address the sender gave it, so a TV at a friend's house
+  got Tentacle's LAN address) and the Tentacle app's phone, web and
+  desktop clients (`Tentacle for Android` / `iOS` / `Web` / `macOS` /
+  `Windows` / `Linux`, `Tentacle on Github`: its cast, AirPlay and DLNA
+  links come from the same answer, for a TV on another network; it plays
+  `/Videos/{id}/stream` itself then). Not the TV apps (`Tentacle`,
+  `Tentacle Android TV`, `Tentacle for Android TV`, `Tentacle for tvOS`).
+  The same rule covers Tentacle Live TV channels (`Path` =
+  `/api/live/stream|net/…` or `/api/youtube/live/<id>/stream.ts`) offered
+  as direct play (only a tuner with TunerCount 0 does: Jellyfin's M3U
+  tuner turns direct play off otherwise), in PlaybackInfo and in
+  `LiveStreams/Open`'s answer. A shared tuner stream's `Path` is
+  Jellyfin's own `/LiveTv/LiveStreamFiles/…` (not direct play with a
+  tuner limit); recordings are library files.
 - **One Live TV stream per device** (`OneLiveStreamPerDeviceFilter`, a
   global async MVC action filter): before `PlaybackInfo` or
   `LiveStreams/Open` opens a Live TV channel for a device (the

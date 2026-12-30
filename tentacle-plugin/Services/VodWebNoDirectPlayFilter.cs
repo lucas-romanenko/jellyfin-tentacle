@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.AspNetCore.Mvc;
@@ -38,6 +39,20 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// TV one would find no stream at all with direct play off and no
 /// TranscodingUrl). Library files, Live TV and .strm files pointing
 /// straight at a provider are untouched.
+///
+/// Casting (Dec 2026): a cast TV fetches the stream itself, from wherever
+/// it is. Jellyfin's Chromecast receiver (client "Chromecast", sent the
+/// server address the phone uses) loads <c>Path</c> on direct play exactly
+/// like Jellyfin Web, so a friend's TV got Tentacle's LAN address and
+/// nothing played. The Tentacle app (phones, web, desktops) builds its
+/// cast, AirPlay and DLNA links from this same answer, for a device on
+/// another network than the phone's. Both are on the list: they now get
+/// Jellyfin's <c>/Videos/{id}/stream</c> at the server's public address,
+/// the same file passed through, no conversion. The TV apps stay off it.
+/// Tentacle Live TV gets the same: a channel Jellyfin offers as direct
+/// play (a tuner with no tuner limit, TunerCount 0) carries Tentacle's
+/// <c>/api/live/…</c> address, in PlaybackInfo and in
+/// <c>/LiveStreams/Open</c>'s answer. Recordings are library files.
 /// </summary>
 public sealed class VodWebNoDirectPlayFilter : IActionFilter
 {
@@ -45,14 +60,25 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
     {
         ("MediaInfo", "GetPostedPlaybackInfo"),
         ("MediaInfo", "GetPlaybackInfo"),
+        ("MediaInfo", "OpenLiveStream"),
     };
+
+    // A Tentacle Live TV channel's stream (services/livetv_lineups.py
+    // stream_path_of_key), under any address and path prefix.
+    private static readonly Regex TentacleLiveUrl = new(
+        @"^https?://[^/?#]+(?:/[^?#]*)?/api/(?:live/(?:stream/[^/?#]+|net/[^/?#]+(?:/at/[^/?#]+)?)|youtube/live/[^/?#]+/stream\.ts)(?:[?#]|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // The client names of the apps that play with Jellyfin Web's player
     // (playbackmanager.js direct-plays a remote HTTP source from its Path):
     // the browser, the desktop apps (old and new name), the iOS app
     // ("Jellyfin " + the OS) and the Android phone app, whose ExoPlayer
     // also loads Path on direct play and Jellyfin's /Videos/{id}/stream on
-    // direct stream. Not the Android TV apps.
+    // direct stream. Jellyfin's Chromecast receiver, which loads Path on
+    // direct play from the TV's own network. The Tentacle app on phones, the
+    // web and desktops, whose cast/AirPlay/DLNA links come from this answer
+    // (it plays /Videos/{id}/stream itself then: same file, through Jellyfin).
+    // Not the TV apps (Jellyfin's and Tentacle's, old and new).
     private static readonly HashSet<string> WebPlayerClients = new(StringComparer.Ordinal)
     {
         "Jellyfin Web",
@@ -61,6 +87,14 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
         "Jellyfin iOS",
         "Jellyfin iPadOS",
         "Jellyfin for Android",
+        "Chromecast",
+        "Tentacle for Android",
+        "Tentacle for iOS",
+        "Tentacle for Web",
+        "Tentacle on Github",
+        "Tentacle for macOS",
+        "Tentacle for Windows",
+        "Tentacle for Linux",
     };
 
     // The claim Jellyfin's authentication puts the caller's client name in
@@ -91,22 +125,18 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
 
         try
         {
-            if (context.Result is not ObjectResult { Value: PlaybackInfoResponse info })
+            switch (context.Result)
             {
-                return;
-            }
+                case ObjectResult { Value: PlaybackInfoResponse info }:
+                    foreach (var source in info.MediaSources ?? Array.Empty<MediaSourceInfo>())
+                    {
+                        Turn(source);
+                    }
 
-            foreach (var source in info.MediaSources ?? Array.Empty<MediaSourceInfo>())
-            {
-                if (!NeedsJellyfinStream(source))
-                {
-                    continue;
-                }
-
-                source.SupportsDirectPlay = false;
-                _logger.LogInformation(
-                    "[Tentacle] {Name}: Tentacle VOD, the browser plays it through Jellyfin (direct stream) instead of Tentacle's address",
-                    source.Name);
+                    break;
+                case ObjectResult { Value: LiveStreamResponse live }:
+                    Turn(live.MediaSource);
+                    break;
             }
         }
         catch (Exception ex)
@@ -116,17 +146,35 @@ public sealed class VodWebNoDirectPlayFilter : IActionFilter
         }
     }
 
+    // Direct play off for a Tentacle source, so the player takes Jellyfin's stream.
+    private void Turn(MediaSourceInfo? source)
+    {
+        if (source is null || !NeedsJellyfinStream(source))
+        {
+            return;
+        }
+
+        source.SupportsDirectPlay = false;
+        _logger.LogInformation(
+            "[Tentacle] {Name}: Tentacle source, the player gets it through Jellyfin (direct stream) instead of Tentacle's address",
+            source.Name);
+    }
+
     /// <summary>Whether the client plays with Jellyfin Web's player.</summary>
     public static bool IsWebPlayer(string? client)
         => client is not null && WebPlayerClients.Contains(client);
 
     /// <summary>
-    /// Whether a media source is Tentacle VOD offered as direct play, with
-    /// Jellyfin's direct stream to fall back on.
+    /// Whether a media source is Tentacle VOD or a Tentacle Live TV channel
+    /// offered as direct play, with Jellyfin's direct stream to fall back on.
     /// </summary>
     public static bool NeedsJellyfinStream(MediaSourceInfo source)
         => source.SupportsDirectPlay
            && source.SupportsDirectStream
            && source.Protocol == MediaProtocol.Http
-           && VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path);
+           && (VodNoVideoCopyFilter.IsTentacleVodUrl(source.Path) || IsTentacleLiveUrl(source.Path));
+
+    /// <summary>Whether the address is a Tentacle Live TV channel's stream.</summary>
+    public static bool IsTentacleLiveUrl(string? url)
+        => !string.IsNullOrEmpty(url) && TentacleLiveUrl.IsMatch(url.Trim());
 }
