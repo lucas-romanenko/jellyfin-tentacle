@@ -1175,6 +1175,9 @@ public class TentacleHomeController : ControllerBase
     [HttpGet("/Tentacle/play.js")]
     public ActionResult GetPlayJs() => ServeAsset("tentacle-play.js", "application/javascript");
 
+    [HttpGet("/Tentacle/why.js")]
+    public ActionResult GetWhyJs() => ServeAsset("tentacle-why.js", "application/javascript");
+
     [HttpGet("/Tentacle/subs.js")]
     public ActionResult GetSubsJs() => ServeAsset("tentacle-subs.js", "application/javascript");
 

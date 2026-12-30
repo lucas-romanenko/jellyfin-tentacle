@@ -91,6 +91,7 @@ Gotchas:
 | POST | `/Tentacle/Deletions/{mediaType}/{tmdbId}/Confirm` | admin | ConfirmDeletion |  |
 | GET | `/Tentacle/HomeConfig` | admin | GetHomeConfig |  |
 | GET | `/Tentacle/Offline` | user | GetOffline (asks Tentacle's `/api/offline/where` with the caller's own token: the Offline page's address, can_download) |  |
+| GET | `/Tentacle/StreamProblem?itemId=` | user | GetStreamProblem (asks Tentacle's `/api/stream/problem` with the caller's own token: why a streamed title can't open, `{"problem": {reason, title, text}}` or `{"problem": null}`; for every client) |  |
 | GET | `/Tentacle/MdbList/Ratings` | user | GetRatings |  |
 | POST | `/Tentacle/Notify` | admin | Notify |  |
 | POST | `/Tentacle/Segments/Refresh` | admin | SegmentsController.Refresh (`?itemIds=`: Tentacle found or changed their intro/credits or a recording's ad breaks; Jellyfin runs its segment providers for them, overwriting) |  |
@@ -129,6 +130,7 @@ Gotchas:
 | GET | `/Tentacle/notifications.css` | none | GetNotificationsCss |  |
 | GET | `/Tentacle/notifications.js` | none | GetNotificationsJs |  |
 | GET | `/Tentacle/play.js` | none | GetPlayJs | Play links from the dashboard (`&tentaclePlay=1`) |
+| GET | `/Tentacle/why.js` | none | GetWhyJs | The reason over the player when a stream can't open (asks `/Tentacle/StreamProblem`) |
 | GET | `/Tentacle/search.css` | none | GetSearchCss |  |
 | GET | `/Tentacle/search.js` | none | GetSearchJs |  |
 | GET | `/Tentacle/tmdb.js` | none | GetTmdbJs |  |
