@@ -157,6 +157,89 @@ class OtherReasons(_Problems):
         self.assertIsNone(self.sp.noted(self.owner))
 
 
+class AccountCheckManners(_Problems):
+    """Review, Dec 30: the play's login check follows provider_health's
+    manners (#709) and never turns one answer into an alert."""
+
+    def test_no_login_next_to_another_stream(self):
+        self.check_answer = _expired_check()
+        from models.database import set_setting
+        set_setting(self.db, "livetv_max_concurrent_streams", "2")
+        self.db.commit()
+
+        async def hold():
+            await self.livetv._stream_slots.acquire_lease(3, 0.01, "live", "channel:7",
+                                                          provider_id=self.provider.id)
+        script = {self.upstream: [_redirect(f"{PANEL}/channel_unavailable.ts")] * 50}
+        with mock.patch.object(self.livetv, "_OPEN_RETRY_BUDGET", 0.5), self.assertRaises(HTTPException):
+            self._play(script, range_header="bytes=0-", before=hold)
+        self.assertEqual([], self.checks, "no login while someone watches Live TV")
+        self.assertEqual("unavailable", self.sp.noted(self.owner)["reason"])
+
+    def test_a_refusing_check_is_not_recorded_and_sends_no_alert(self):
+        self.check_answer = _expired_check()
+        sent = []
+        from services import provider_health as ph
+        with mock.patch("services.pushover.send", lambda *a, **k: sent.append(a) or True), \
+                mock.patch.object(ph, "record", side_effect=AssertionError("recorded")):
+            self.assertEqual("expired", self.sp.account_block(self.db, self.provider, force=True)["reason"])
+        self.assertEqual([], sent)
+        self.assertNotEqual("failing", (ph.load_state(self.db).get(str(self.provider.id)) or {}).get("state"))
+
+    def test_a_renewal_plays_once_the_short_block_is_over(self):
+        self.check_answer = _expired_check()
+        self.assertTrue(self.sp.account_block(self.db, self.provider, force=True))
+        self.check_answer = _ok_check()
+        self.assertTrue(self.sp.account_block(self.db, self.provider, force=True), "cached")
+        with mock.patch.object(self.sp, "_mono", lambda: time.monotonic() + self.sp.BLOCK_SECONDS + 1):
+            self.assertIsNone(self.sp.account_block(self.db, self.provider, force=True))
+
+    def test_a_good_open_drops_the_cached_block(self):
+        self.check_answer = _expired_check()
+        self.assertTrue(self.sp.account_block(self.db, self.provider, force=True))
+        self.sp.clear(self.owner)
+        self.check_answer = _ok_check()
+        self.assertIsNone(self.sp.account_block(self.db, self.provider, force=True))
+
+    def test_an_old_expiry_alone_lets_the_play_try_when_no_check_decides(self):
+        self._past_expiry()
+        self.check_answer = {"verdict": "busy"}
+        script = {self.upstream: [_file(206, [b"AAAA"], start=0)]}
+        status, _, body = self._play(script, range_header="bytes=0-")
+        self.assertEqual(b"AAAA", body)
+
+
+class WhichSources(_Problems):
+    def _expire(self):
+        self._past_expiry()
+        self.check_answer = _expired_check()
+
+    def test_a_library_file_beside_the_stream_means_no_problem(self):
+        self._expire()
+        for local in ("/media/movies/Knocked Up (2007)/Knocked Up.mkv", "/media/movies/x/x.strm"):
+            problem, _ = self.sp.problem_for_paths(self.db, [self.url, local])
+            self.assertIsNone(problem, local)
+        self.assertEqual("expired", self.sp.problem_for_paths(self.db, [self.url])[0]["reason"])
+
+    def test_two_accounts_on_one_host_are_told_apart_by_login(self):
+        from models.database import Provider
+        other = Provider(name="Q", server_url=PANEL, username="q", password="w", provider_type="xtream")
+        self.db.add(other)
+        self.db.commit()
+        _, p = self.sp._provider_for_path(self.db, f"{PANEL}/movie/q/w/5.mkv")
+        self.assertEqual(other.id, p.id)
+        _, p = self.sp._provider_for_path(self.db, f"{PANEL}/movie/u/p/5.mkv")
+        self.assertEqual(self.provider.id, p.id)
+        _, p = self.sp._provider_for_path(self.db, f"{PANEL}/movie/z/z/5.mkv")
+        self.assertIsNone(p, "no guess")
+
+    def test_an_api_only_failure_says_nothing(self):
+        self._state({"state": "failing", "case": "other", "kind": "not_json"})
+        self.assertIsNone(self.sp.problem_for_paths(self.db, [self.url])[0])
+        self._state({"state": "failing", "case": "down", "kind": "timeout"})
+        self.assertEqual("unreachable", self.sp.problem_for_paths(self.db, [self.url])[0]["reason"])
+
+
 class Words(unittest.TestCase):
     def test_family_words_never_name_the_provider_or_say_renew(self):
         from services.stream_problems import wording

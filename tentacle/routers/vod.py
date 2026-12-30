@@ -836,7 +836,7 @@ async def _refuse_if_account_off(owner: str, force: bool = False) -> None:
     connection, no 20 s of retries."""
     pid = stream_problems.provider_of(owner)
     try:
-        block, _ = await asyncio.to_thread(stream_problems.account_block_for, _bind["engine"], pid, force)
+        block, _ = await asyncio.to_thread(stream_problems.account_block_for, _bind["engine"], pid, force, owner)
     except Exception as e:
         logger.info(f"[VOD] {owner}: account check skipped ({type(e).__name__})")
         return

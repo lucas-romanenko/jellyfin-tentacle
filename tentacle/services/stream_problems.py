@@ -75,8 +75,14 @@ def note(owner: str, reason: str, provider_id: Optional[int] = None, **detail) -
 
 
 def clear(owner: str) -> None:
+    """The title opened: its reason is gone, and so is a cached account
+    block of its provider (the account is plainly streaming again)."""
+    pid = provider_of(owner)
     with _lock:
         _notes.pop(owner, None)
+        hit = _confirmed.get(pid)
+        if hit is not None and hit[2]:
+            _confirmed.pop(pid, None)
 
 
 def noted(owner: str) -> Optional[dict]:
@@ -137,7 +143,27 @@ def _from_check(outcome: Optional[dict]) -> "tuple[bool, Optional[dict]]":
     return False, None
 
 
-def account_block(db, provider, force: bool = False) -> Optional[dict]:
+def _others_streaming(db, provider, own: Optional[str]) -> bool:
+    """Another stream runs on Tentacle (a live viewer, a recording, another
+    film), or a protected recording on this account: no login next to it
+    (#709). `own`: the failing play's own lease owner, which doesn't count.
+    Not jellyfin_playing: that is this very failing play."""
+    from services import provider_activity as pa
+    try:
+        from routers import livetv
+        slots = livetv._stream_slots
+        if any(l.owner != own and not l.preempted for l in slots.leases.values()):
+            return True
+        if getattr(livetv, "_shared_streams", None):
+            return True
+        if own is None and pa.live_streams_active():
+            return True
+        return pa.recording_protected(db, provider)
+    except Exception:
+        return True
+
+
+def account_block(db, provider, force: bool = False, own: Optional[str] = None) -> Optional[dict]:
     """{"reason": "expired", "date"} or {"reason": "account", "detail"} when
     the provider's account can't stream; None otherwise. `force`: ask the
     provider (cached) even when the saved state says nothing is wrong, for
@@ -157,15 +183,7 @@ def account_block(db, provider, force: bool = False) -> Optional[dict]:
     # A failure provider_health confirmed stands when no check decides;
     # an old `expires` alone doesn't (the play tries, its clip tells)
     fallback = {k: v for k, v in said.items() if k != "confirmed"} if said and said.get("confirmed") else None
-    # Other streams on the account (a live viewer, a protected recording):
-    # no login next to them (#709). Not jellyfin_playing: that is this very
-    # failing play.
-    from services import provider_activity as pa
-    try:
-        standing_aside = pa.live_streams_active() or pa.recording_protected(db, provider)
-    except Exception:
-        standing_aside = True
-    if standing_aside:
+    if _others_streaming(db, provider, own):
         # Streams or a sync are running: no login now (#709), nothing cached
         return fallback
     try:
@@ -185,7 +203,8 @@ def account_block(db, provider, force: bool = False) -> Optional[dict]:
     return block
 
 
-def account_block_for(bind, provider_id: Optional[int], force: bool = False) -> "tuple[Optional[dict], str]":
+def account_block_for(bind, provider_id: Optional[int], force: bool = False,
+                      own: Optional[str] = None) -> "tuple[Optional[dict], str]":
     """(account_block, provider name) on a session of its own on `bind` (the
     request's engine), for the relay's async paths, where the request's
     session may be closed. Blocking."""
@@ -198,7 +217,7 @@ def account_block_for(bind, provider_id: Optional[int], force: bool = False) -> 
         provider = db.get(Provider, provider_id)
         if provider is None:
             return None, ""
-        return account_block(db, provider, force), provider.name or ""
+        return account_block(db, provider, force, own), provider.name or ""
     finally:
         db.close()
 

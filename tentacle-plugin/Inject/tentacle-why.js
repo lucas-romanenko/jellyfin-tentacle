@@ -126,9 +126,11 @@
   document.addEventListener('error', function (e) {
     if (e.target && e.target.tagName === 'VIDEO' && S.item && Date.now() - S.at < 60000) ask(S.item);
   }, true);
-  // It plays: nothing to say.
+  // It plays: nothing to say, and a reason shown a moment ago goes away.
   document.addEventListener('playing', function (e) {
-    if (e.target && e.target.tagName === 'VIDEO') clear();
+    if (!e.target || e.target.tagName !== 'VIDEO') return;
+    clear();
+    if (S.shown && S.shown === S.item) hide();
   }, true);
   // Leaving the player keeps a shown reason only until Back.
   window.addEventListener('hashchange', function () {

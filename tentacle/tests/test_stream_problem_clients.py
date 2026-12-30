@@ -23,9 +23,9 @@ PROBLEM = {"reason": "expired", "title": "Streaming is off",
            "text": "The streaming subscription ended on Dec 30."}
 
 
-def _web(answer, target="_blank"):
+def _web(answer, target="_blank", popup=True):
     script = """
-    const shown = {}, asked = [], opened = [];
+    const shown = {}, asked = [], opened = [], closed = [];
     const els = {};
     const document = {
       getElementById(id) { return els[id] || (els[id] = { textContent: '' }); },
@@ -33,22 +33,26 @@ def _web(answer, target="_blank"):
     };
     function showModal(id) { shown.modal = id; }
     const location = { set href(v) { opened.push(['same', v]); } };
-    const window = { open(u, t) { opened.push([t, u]); return {}; } };
+    const window = { open(u, t) {
+      if (!%s) return null;
+      const tab = { location: { set href(v) { opened.push([t, v]); } }, close() { closed.push(t); } };
+      return tab; } };
     async function fetch(url) { asked.push(url); return { ok: true, json: async () => (%s) }; }
     %s
     const a = { href: %s, target: %s, getAttribute() { return this.href; } };
     const ev = { target: { closest: () => a }, button: 0, defaultPrevented: false,
                  preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} };
     _watchCheck(ev).then(() => process.stdout.write(JSON.stringify({
-      shown, asked, opened, prevented: ev.defaultPrevented,
+      shown, asked, opened, closed, prevented: ev.defaultPrevented,
+      anyway: els['stream-problem-play'] && [els['stream-problem-play'].href, els['stream-problem-play'].target],
       title: els['stream-problem-title'] && els['stream-problem-title'].textContent,
       text: els['stream-problem-text'] && els['stream-problem-text'].textContent })));
-    """ % (json.dumps(answer), functions("pages.js", ["_watchItem", "_watchCheck"]),
+    """ % ("true" if popup else "false", json.dumps(answer), functions("pages.js", ["_watchItem", "_watchCheck"]),
            json.dumps(HREF), json.dumps(target))
     return node(script)
 
 
-def _jellyfin(answer, plays=False):
+def _jellyfin(answer, plays=False, then_plays=False):
     src = (INJECT / "tentacle-why.js").read_text(encoding="utf-8")
     script = """
     const timers = [], asked = [], body = [];
@@ -60,7 +64,8 @@ def _jellyfin(answer, plays=False):
       createElement: el,
       getElementById(id) { return body.find(b => b.id === id) || null; },
       querySelector() { return %s ? { error: null, currentTime: 12 } : null; },
-      addEventListener() {},
+      on: {},
+      addEventListener(type, fn) { this.on[type] = fn; },
     };
     const window = {
       ApiClient: { accessToken: () => 'tok', getUrl: (p, q) => '/' + p + '?itemId=' + q.itemId },
@@ -80,10 +85,13 @@ def _jellyfin(answer, plays=False):
       for (const [ms, fn, id] of timers.map((t, i) => [t[0], t[1], i + 1]).sort((x, y) => x[0] - y[0])) { if (dead.has(id)) continue; fn(); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); }
       const box = body[0];
       const card = box && box.children[0];
-      process.stdout.write(JSON.stringify({ asked, title: card ? card.children[0].textContent : null,
-                                            text: card ? card.children[1].textContent : null }));
+      const out = { asked, title: card ? card.children[0].textContent : null,
+                    text: card ? card.children[1].textContent : null };
+      if (%s) document.on.playing({ target: { tagName: 'VIDEO' } });
+      out.after = body.length;
+      process.stdout.write(JSON.stringify(out));
     })();
-    """ % ("true" if plays else "false", json.dumps(answer), src, ITEM)
+    """ % ("true" if plays else "false", json.dumps(answer), src, ITEM, "true" if then_plays else "false")
     return node(script)
 
 
@@ -95,10 +103,23 @@ class TentacleWeb(unittest.TestCase):
         self.assertEqual("stream-problem-modal", got["shown"].get("modal"))
         self.assertEqual(PROBLEM["text"], got["text"])
         self.assertEqual([], got["opened"])
+        self.assertEqual(["_blank"], got["closed"], "the tab opened in the click is closed again")
+        self.assertEqual([HREF, "_blank"], got["anyway"], "Play anyway still opens it")
 
     def test_nothing_known_opens_jellyfin_as_before(self):
-        self.assertEqual([["_blank", HREF]], _web({"problem": None})["opened"])
+        got = _web({"problem": None})
+        self.assertEqual([["_blank", HREF]], got["opened"])
+        self.assertEqual([], got["closed"])
         self.assertEqual([["same", HREF]], _web({"problem": None}, target="")["opened"])
+
+    def test_a_blocked_popup_leaves_the_link_alone(self):
+        """Review, Dec 30: a tab opened after the wait is blocked in Safari,
+        and the dashboard itself went to Jellyfin. The tab is opened in the
+        click now; with none at all the link opens on its own."""
+        got = _web({"problem": PROBLEM}, popup=False)
+        self.assertFalse(got["prevented"])
+        self.assertEqual([], got["asked"])
+        self.assertEqual([], got["opened"])
 
 
 @unittest.skipUnless(HAVE_NODE, "node is not installed")
@@ -109,6 +130,12 @@ class JellyfinWeb(unittest.TestCase):
                          got["asked"], "asked once, then stopped asking")
         self.assertEqual(PROBLEM["title"], got["title"])
         self.assertEqual(PROBLEM["text"], got["text"])
+
+    def test_a_film_that_starts_late_takes_the_reason_away(self):
+        """Review, Dec 30: the box stayed over a film that began after it."""
+        got = _jellyfin({"problem": PROBLEM}, then_plays=True)
+        self.assertEqual(PROBLEM["title"], got["title"])
+        self.assertEqual(0, got["after"])
 
     def test_nothing_known_shows_nothing(self):
         got = _jellyfin({"problem": None})
