@@ -59,6 +59,61 @@ def trailer_line(key) -> str:
     return f"  <trailer>{_x(TRAILER_PREFIX + str(key))}</trailer>"
 
 
+def rating_value(imdb_rating) -> str:
+    """The <rating> text for an IMDb score: "7.8", or "0" when there is none."""
+    try:
+        value = round(float(imdb_rating), 1)
+    except (TypeError, ValueError):
+        return "0"
+    return f"{value:.1f}" if 0 < value <= 10 else "0"
+
+
+def rating_line(imdb_rating) -> str:
+    """The NFO's <rating>, which Jellyfin reads as CommunityRating, and every
+    Tentacle client shows as the IMDb score. Always written: with no IMDb
+    score it is 0 (the clients hide 0), because an empty CommunityRating is
+    filled by Jellyfin's TMDB fetcher with TMDB's own score, which would then
+    be labelled IMDb. services/ratings.py puts the score in later."""
+    return f"  <rating>{rating_value(imdb_rating)}</rating>"
+
+
+_RATING_LINE = re.compile(r"^[ \t]*<(rating|votes)>[^<]*</\1>[ \t]*(?:\r?\n|$)", re.MULTILINE)
+
+
+def nfo_rating(text: str) -> Optional[str]:
+    """The NFO's top-level <rating> text, or None."""
+    m = re.search(r"^[ \t]*<rating>([^<]*)</rating>", text, re.MULTILINE)
+    return m.group(1).strip() if m else None
+
+
+def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
+    """Make an existing NFO's <rating> the IMDb score (or 0), changing
+    nothing else but dropping <votes> (TMDB's vote count). The line goes
+    last, after any <ratings> block Radarr/Sonarr or Jellyfin wrote, so it is
+    the one Jellyfin keeps. "written", "same" when it already says that,
+    "skipped" when the file isn't one Tentacle can change (no </movie> or
+    </tvshow>, unreadable)."""
+    try:
+        original = nfo_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "skipped"
+    close_tag = next((t for t in ("</movie>", "</tvshow>") if t in original), None)
+    if close_tag is None:
+        return "skipped"
+    line = rating_line(imdb_rating)
+    stripped = _RATING_LINE.sub("", original)
+    i = stripped.rindex(close_tag)
+    head = stripped[:i].rstrip(" \t")
+    content = head + ("" if head.endswith("\n") else "\n") + line + "\n" + stripped[i:]
+    if content == original:
+        return "same"
+    try:
+        nfo_path.write_text(content, encoding="utf-8")
+    except OSError:
+        return "skipped"
+    return "written"
+
+
 def add_nfo_trailer(nfo_path: Path, key: str) -> str:
     """Put a trailer into an existing NFO that has none (#933), keeping
     everything else as it is. "written"; "has" when it already names a
@@ -113,11 +168,6 @@ def write_movie_nfo(
 
         if metadata.get("imdb_id"):
             lines.append(f'  <imdbid>{metadata["imdb_id"]}</imdbid>')
-
-        # Ratings
-        if metadata.get("rating"):
-            lines.append(f'  <rating>{metadata["rating"]}</rating>')
-            lines.append(f'  <votes>{metadata.get("vote_count", 0)}</votes>')
 
         # Content
         if metadata.get("overview"):
@@ -178,6 +228,8 @@ def write_movie_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
+        # The IMDb score (never TMDB's), last as set_nfo_rating keeps it
+        lines.append(rating_line(metadata.get("imdb_rating")))
         lines.append('</movie>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')
@@ -211,10 +263,6 @@ def write_series_nfo(
             # TheTVDB metadata plugin, if installed, can use it).
             lines.append(f'  <tvdbid>{metadata["tvdb_id"]}</tvdbid>')
             lines.append(f'  <uniqueid type="tvdb">{metadata["tvdb_id"]}</uniqueid>')
-
-        if metadata.get("rating"):
-            lines.append(f'  <rating>{metadata["rating"]}</rating>')
-            lines.append(f'  <votes>{metadata.get("vote_count", 0)}</votes>')
 
         if metadata.get("overview"):
             lines.append(f'  <plot>{_x(metadata["overview"])}</plot>')
@@ -260,6 +308,7 @@ def write_series_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
+        lines.append(rating_line(metadata.get("imdb_rating")))
         lines.append('</tvshow>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')

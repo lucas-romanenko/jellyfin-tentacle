@@ -717,6 +717,20 @@ class TrailerCheck(Base):
     __table_args__ = (UniqueConstraint("media_type", "tmdb_id", name="uq_trailer_check"),)
 
 
+class ImdbRating(Base):
+    """A title's IMDb score and its Rotten Tomatoes score, by IMDb id
+    (services/ratings.py). Jellyfin shows CommunityRating as the IMDb score
+    and CriticRating as Rotten Tomatoes on every Tentacle client."""
+    __tablename__ = "imdb_ratings"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    imdb_id = Column(String, nullable=False, unique=True, index=True)
+    rating = Column(Float, nullable=True)              # IMDb's aggregate rating; None = IMDb has none
+    fetched_at = Column(DateTime, nullable=True)       # when IMDb was last asked
+    rt_score = Column(Integer, nullable=True)          # Rotten Tomatoes %, as Jellyfin's CriticRating has it
+    applied_at = Column(DateTime, nullable=True)       # last time its .nfo/Jellyfin item was brought in line
+    rt_tried_at = Column(DateTime, nullable=True)      # last fill-only refresh asked for a missing RT score
+
+
 class ReleaseCheck(Base):
     """What the release checks of a searching title have found so far
     (services/arr_insight.py, #907), kept across restarts: how often its
