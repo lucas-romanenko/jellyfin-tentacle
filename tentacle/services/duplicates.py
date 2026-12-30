@@ -369,7 +369,11 @@ def _copy_pairs(jf, dup, record, keep: str) -> tuple:
         # Nothing listed on the kept side: either Jellyfin hasn't scanned it,
         # or both copies share a folder and Jellyfin shows them as one film
         # whose other version only its MediaSources name (#333).
-        keeps = is_vod if keep == "vod" else (lambda p: is_downloaded_file(p) and not is_vod(p))
+        # A .strm item's MediaSource path is the address inside the file
+        # (".../movie/1.mkv"): never a kept file, or the resume point is saved
+        # for an item no scan ever makes (#1241).
+        keeps = is_vod if keep == "vod" else (
+            lambda p: is_downloaded_file(p) and "://" not in p and not is_vod(p))
         paths = {i["Id"]: _path(i) for i in items}
         merged = []
         for item_id, sources in _source_paths(jf, removed).items():
@@ -628,6 +632,18 @@ def watch_pending_user_data(db, dup) -> None:
     start_pending_user_data_worker()
 
 
+def _radarr_item(db, dup, items) -> Optional[str]:
+    """The Jellyfin item of Radarr's file for a film (matched by file name):
+    the kept copy of an entry saved before #1241 with the stream's address
+    as its kept_path."""
+    from models.database import Movie
+    row = db.query(Movie).filter(Movie.tmdb_id == dup.tmdb_id).first()
+    name = _file_name(getattr(row, "radarr_path", None))
+    if not name:
+        return None
+    return next((i["Id"] for i in items if "://" not in (_path(i) or "") and _file_name(_path(i)) == name), None)
+
+
 def apply_pending_user_data(db) -> int:
     """Merge saved watched state onto the kept copy's new Jellyfin item (the
     one whose Path is the kept file) wherever that item exists now. Returns
@@ -665,6 +681,8 @@ def apply_pending_user_data(db) -> int:
         for entry in dup.pending_user_data:
             entry = dict(entry)            # a copy: the JSON column sees the change on assignment
             target = next((i["Id"] for i in items if _path(i) == entry["kept_path"]), None)
+            if target is None and "://" in (entry.get("kept_path") or "") and dup.media_type == "movie":
+                target = _radarr_item(db, dup, items)   # saved with the stream's address (#1241)
             if target is None:
                 if entry.get("saved_at", "") < cutoff:
                     logger.warning(f"Duplicate tmdb:{dup.tmdb_id}: {entry['kept_path']} never appeared in "
