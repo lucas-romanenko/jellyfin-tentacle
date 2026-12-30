@@ -318,15 +318,8 @@
                 genresEl.textContent = '';
             }
 
-            // Basic ratings (TMDB + critic)
-            var ratingParts = [];
-            if (item.CommunityRating) {
-                ratingParts.push('\u2605 ' + item.CommunityRating.toFixed(1));
-            }
-            if (item.CriticRating) {
-                ratingParts.push('\uD83C\uDF45 ' + item.CriticRating + '%');
-            }
-            ratingsEl.textContent = ratingParts.join('  \u2022  ');
+            // IMDb and Rotten Tomatoes (tentacle-mdblist.js, loaded before us)
+            ratingsEl.textContent = TentacleScores.text(item, '  \u2022  ');
 
             // MDBList ratings (if available — tentacle-mdblist.js loads before us)
             if (typeof MdbList !== 'undefined' && MdbList.isEnabled && MdbList.isEnabled()) {

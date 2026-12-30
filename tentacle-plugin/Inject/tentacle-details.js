@@ -494,18 +494,6 @@ var Details = {
                     });
                 }
 
-                // TMDB episode ratings
-                if (typeof Tmdb !== 'undefined' && Tmdb.isEnabled() && item.Type === 'Episode') {
-                    Tmdb.fetchRatingForEpisode(item).then(function(rating) {
-                        if (rating && self.currentItem && self.currentItem.Id === item.Id) {
-                            self.renderTmdbEpisodeRating(rating);
-                        }
-                    });
-                    if (item.SeriesId && episodes.length > 0) {
-                        self.fetchTmdbRatingsForEpisodeList(item, episodes);
-                    }
-                }
-
                 setTimeout(function() {
                     var firstBtn = panel.querySelector('.moonfin-btn');
                     if (firstBtn) firstBtn.focus();
@@ -779,9 +767,7 @@ var Details = {
         
         var rating = item.OfficialRating || '';
         
-        var communityRating = item.CommunityRating ? item.CommunityRating.toFixed(1) : '';
-        
-        var criticRating = item.CriticRating;
+        var scores = TentacleScores.parts(item);
         
         var genres = (item.Genres || []).join(', ');
         
@@ -809,7 +795,7 @@ var Details = {
         if (year) infoItems.push('<span class="moonfin-info-item">' + year + '</span>');
         if (rating) infoItems.push('<span class="moonfin-info-pill">' + this.esc(rating) + '</span>');
         if (runtime && item.Type !== 'Series') infoItems.push('<span class="moonfin-info-item">' + this.esc(runtime) + '</span>');
-        if (communityRating) infoItems.push('<span class="moonfin-info-item moonfin-star-rating"><svg viewBox="0 -960 960 960" fill="currentColor" width="16" height="16"><path d="m354-287 126-76 126 77-33-144 111-96-146-13-58-136-58 135-146 13 111 97-33 143ZM233-120l65-281L80-590l288-25 112-265 112 265 288 25-218 189 65 281-247-149-247 149Z"/></svg> ' + communityRating + '</span>');
+        scores.forEach(function(p) { infoItems.push('<span class="moonfin-info-item moonfin-score">' + self.esc(p.label + ' ' + p.value) + '</span>'); });
         if (isSeries && seasonCount > 0) {
             infoItems.push('<span class="moonfin-info-item">' + seasonCount + ' Season' + (seasonCount !== 1 ? 's' : '') + '</span>');
         }
@@ -3679,9 +3665,6 @@ var Details = {
         this.applyBackdropSettings();
         this.setupSeasonPanelListeners(panel, item, episodes);
 
-        if (typeof Tmdb !== 'undefined' && Tmdb.isEnabled() && item.SeriesId) {
-            this.fetchTmdbRatingsForSeasonView(item, episodes);
-        }
     },
 
     fetchTmdbRatingsForSeasonView: function(item, episodes) {
