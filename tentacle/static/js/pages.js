@@ -28,10 +28,10 @@ function scoreParts(d) {
 function detailMetaLine(year, runtime, d) {
   return [year || '—', runtime ? runtime + 'm' : '', ...scoreParts(d)].filter(Boolean).map(escapeAttr).join(' · ');
 }
-// The scores line under a card's title ('' when it has none)
+// The scores under a card's title, one per line so "Rotten Tomatoes 94%" is
+// never cut off on a narrow card ('' when it has none)
 function cardScoresLine(d) {
-  const parts = scoreParts(d);
-  return parts.length ? `<div class="lib-card-meta lib-card-scores">${escapeAttr(parts.join(' · '))}</div>` : '';
+  return scoreParts(d).map(p => `<div class="lib-card-meta lib-card-scores">${escapeAttr(p)}</div>`).join('');
 }
 // For a value inside a quoted JS string in an inline handler:
 // onclick="f('${escapeJS(x)}')". The browser decodes character references in
