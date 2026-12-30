@@ -132,15 +132,18 @@ def _from_check(outcome: Optional[dict]) -> "tuple[bool, Optional[dict]]":
     return False, None
 
 
-def account_block(db, provider) -> Optional[dict]:
+def account_block(db, provider, force: bool = False) -> Optional[dict]:
     """{"reason": "expired", "date"} or {"reason": "account", "detail"} when
-    the provider's account can't stream; None otherwise. Blocking (a login
-    check may run): call from a worker thread."""
+    the provider's account can't stream; None otherwise. `force`: ask the
+    provider (cached) even when the saved state says nothing is wrong, for
+    when a stream just answered with the provider's "expired" or
+    "unavailable" clip. Blocking (a login check may run): call from a worker
+    thread."""
     if provider is None:
         return None
     from services import provider_health as ph
     said = _from_state(ph.load_state(db).get(str(provider.id)) or {}, time.time())
-    if said is None:
+    if said is None and not force:
         return None
     with _lock:
         hit = _confirmed.get(provider.id)
@@ -172,6 +175,32 @@ def account_block(db, provider) -> Optional[dict]:
     return block
 
 
+def account_block_for(bind, provider_id: Optional[int], force: bool = False) -> "tuple[Optional[dict], str]":
+    """(account_block, provider name) on a session of its own on `bind` (the
+    request's engine), for the relay's async paths, where the request's
+    session may be closed. Blocking."""
+    if provider_id is None or bind is None:
+        return None, ""
+    from sqlalchemy.orm import Session
+    from models.database import Provider
+    db = Session(bind=bind)
+    try:
+        provider = db.get(Provider, provider_id)
+        if provider is None:
+            return None, ""
+        return account_block(db, provider, force), provider.name or ""
+    finally:
+        db.close()
+
+
+def provider_of(owner: str) -> Optional[int]:
+    """The provider id in an owner `vod:<kind>:<provider id>:<stream id>`."""
+    try:
+        return int((owner or "").split(":")[2])
+    except (IndexError, ValueError):
+        return None
+
+
 # ─── The words ───────────────────────────────────────────────────────────────
 
 def _date(text: str) -> str:
@@ -186,6 +215,8 @@ def _date(text: str) -> str:
 def busy_by(provider_id: Optional[int], leases) -> str:
     """What holds the connection: 'a recording', 'Live TV', 'another film or
     show', from the running pulls (routers.livetv._StreamSlots.leases)."""
+    if isinstance(leases, dict):
+        leases = leases.values()
     kinds = [lease.kind for lease in leases
              if provider_id is None or getattr(lease, "provider_id", None) in (None, provider_id)]
     if "recording" in kinds:

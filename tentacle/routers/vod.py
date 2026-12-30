@@ -76,7 +76,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from models.database import Provider, get_db, get_setting
-from services import vod_index_cache, vod_tokens
+from services import stream_problems, vod_index_cache, vod_tokens
 from services.ssrf import check_url, is_safe_url, lan_origin_guard, refusal_text
 from services.xtream_client import quote_cred
 from routers import livetv
@@ -659,6 +659,7 @@ async def _playback_for(db, title: str, owner: str, client: str = "") -> _Playba
     if pb is not None:
         pb.touch()
         return pb
+    await _refuse_if_account_off(owner)
     _jellyfin["url"] = (get_setting(db, "jellyfin_url", "") or "").rstrip("/")
     _jellyfin["key"] = get_setting(db, "jellyfin_api_key", "") or ""
     limit = livetv.overall_stream_limit(db)
@@ -676,8 +677,11 @@ async def _playback_for(db, title: str, owner: str, client: str = "") -> _Playba
                                                          provider_limit=provider_limit,
                                                          account=livetv._account_key(provider))
     except livetv.RecordingProtected:
+        stream_problems.note(owner, "busy", provider_id, by="recording")
         raise HTTPException(503, livetv.PROTECTED_REFUSAL_DETAIL)
     if lease is None:
+        stream_problems.note(owner, "busy", provider_id,
+                             by=stream_problems.busy_by(provider_id, livetv._stream_slots.leases))
         livetv._stream_slots.refused += 1
         logger.warning(f"[VOD] {owner}: refused — at capacity ({limit}) and every slot is held by "
                        f"a recording or live stream")
@@ -780,8 +784,9 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
         if not location:
             raise HTTPException(502, "Redirect without Location header")
         current = urljoin(current, location)
-        if _is_placeholder(current):
-            raise _Placeholder("the provider sent its \"unavailable\" clip")
+        stem = _placeholder_stem(current)
+        if stem:
+            raise _Placeholder(stem)
         # The guard resolves DNS with a blocking getaddrinfo: off the event
         # loop, so a resolver that hangs doesn't freeze every stream (#464).
         # A name that didn't resolve is asked again before giving up.
@@ -795,12 +800,51 @@ async def _open(client: httpx.AsyncClient, method: str, url: str, headers: dict,
 class _Placeholder(httpx.TransportError):
     """The provider sent the request on to its "unavailable" clip (black.ts,
     user_connections_exhausted.mp4 ...) instead of the title: waited out like
-    a refusal, never played as the film."""
+    a refusal (an "account expired" one is final), never played as the film.
+    `stem` names the clip."""
+
+    def __init__(self, stem: str):
+        super().__init__(f"the provider sent its \"{stem}\" clip")
+        self.stem = stem
+
+
+def _placeholder_stem(url: str) -> str:
+    stem = urlsplit(url).path.rsplit("/", 1)[-1].lower().rpartition(".")[0]
+    return stem if stem in livetv._PLACEHOLDER_STEMS else ""
 
 
 def _is_placeholder(url: str) -> bool:
-    stem = urlsplit(url).path.rsplit("/", 1)[-1].lower().rpartition(".")[0]
-    return stem in livetv._PLACEHOLDER_STEMS
+    return bool(_placeholder_stem(url))
+
+
+# The database engine the relay's requests use: the account check after a
+# provider's clip runs inside a playback's body, when the request's own
+# session may be closed (_refuse_if_account_off).
+_bind: dict = {"engine": None}
+
+
+def _remember_bind(db) -> None:
+    try:
+        _bind["engine"] = db.get_bind()
+    except Exception:
+        pass
+
+
+async def _refuse_if_account_off(owner: str, force: bool = False) -> None:
+    """503 at once, with the reason noted (services/stream_problems), when
+    the title's provider account is known to be expired or off: no
+    connection, no 20 s of retries."""
+    pid = stream_problems.provider_of(owner)
+    try:
+        block, _ = await asyncio.to_thread(stream_problems.account_block_for, _bind["engine"], pid, force)
+    except Exception as e:
+        logger.info(f"[VOD] {owner}: account check skipped ({type(e).__name__})")
+        return
+    if block:
+        stream_problems.note(owner, block["reason"], pid, **{k: v for k, v in block.items() if k != "reason"})
+        logger.warning(f"[VOD] {owner}: refused at once, the provider account can't stream "
+                       f"({block['reason']}{' ' + block['date'] if block.get('date') else ''})")
+        raise HTTPException(503, stream_problems.wording(block)["text"])
 
 
 # What a title that was playing a moment ago can answer for a few seconds
@@ -850,6 +894,9 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
     loop = asyncio.get_running_loop()
     started = loop.time()
     backoff = 1.0
+    pid = stream_problems.provider_of(owner)
+    noted = False           # a reason was noted on this open (services/stream_problems)
+    asked_account = False
     while True:
         if stopped is not None and stopped():
             raise HTTPException(503, "The connection slot was needed by a recording or live stream")
@@ -867,18 +914,40 @@ async def _open_with_retry(client, method, url, headers, guard, owner: str, play
                 _note_dead(owner)
                 raise HTTPException(404, "The provider has no file for this title")
             if resp.status_code in (200, 206) and wait_for is None:
+                stream_problems.clear(owner)
                 return resp
             status = resp.status_code
             await resp.aclose()
             if wait_for is None:
                 raise HTTPException(502 if status >= 500 else 404, f"The provider answered {status}")
             reason = wait_for
+        except _Placeholder as e:
+            reason = str(e)
+            if e.stem.endswith("_connections_exhausted"):
+                stream_problems.note(owner, "busy", pid, clip=e.stem,
+                                     by=stream_problems.busy_by(pid, livetv._stream_slots.leases))
+                noted = True
+            elif not asked_account:
+                # "Account expired", or a clip that an ended account gets for
+                # every title (Dec 2026): one login check (cached) says which.
+                asked_account = True
+                if e.stem == "user_account_expired":
+                    logger.warning(f"[VOD] {owner}: the provider sent its \"{e.stem}\" clip")
+                    stream_problems.note(owner, "expired", pid, clip=e.stem)
+                await _refuse_if_account_off(owner, force=True)
+                if e.stem == "user_account_expired":
+                    raise HTTPException(503, stream_problems.wording({"reason": "expired"})["text"])
+                stream_problems.note(owner, "unavailable", pid, clip=e.stem)
+                noted = True
         except httpx.TransportError as e:
             reason = str(e) or type(e).__name__
         waited = loop.time() - started
         if waited + backoff > livetv._OPEN_RETRY_BUDGET:
             logger.error(f"[VOD] {owner}: could not open after {waited:.0f}s: {reason}")
-            raise HTTPException(503, "The provider is not answering; try again shortly")
+            if not noted:
+                stream_problems.note(owner, "unreachable", pid)
+            problem = stream_problems.noted(owner) or {"reason": "unreachable"}
+            raise HTTPException(503, stream_problems.wording(problem)["text"])
         if stopped is not None and stopped():
             raise HTTPException(503, "The connection slot was needed by a recording or live stream")
         if player_left is not None and await player_left():
@@ -918,6 +987,7 @@ async def _resolve_checked(db, kind: str, token_file: str):
     URL (_resolve itself doesn't check it). A name that did not resolve is
     asked again (check_url) before the play is refused."""
     url, guard, ua, owner = await asyncio.to_thread(_resolve, db, kind, token_file)
+    _remember_bind(db)
     allowed, why = await check_url(guard, url)
     if not allowed:
         logger.warning(f"[VOD] Blocked stream URL ({why or 'non-public host'})")
@@ -968,6 +1038,16 @@ def vod_link(body: _DirectLink, db: Session = Depends(get_db)):
     return {"path": path}
 
 
+@router.get("/api/stream/problem")
+async def stream_problem(item: str = "", user=Depends(get_user_from_request), db: Session = Depends(get_db)):
+    """Why a Jellyfin item's stream can't open, in plain words, for the
+    clients to show instead of a dead spinner (services/stream_problems):
+    {"problem": {"reason", "title", "text"}} or {"problem": null} when
+    nothing is known. An admin's words name the provider and what to do."""
+    problem = await asyncio.to_thread(stream_problems.explain, db, item, bool(getattr(user, "is_admin", False)))
+    return {"problem": problem}
+
+
 @router.head("/api/vod/{kind}/{token_file}")
 async def vod_head(kind: str, token_file: str, request: Request, db: Session = Depends(get_db)):
     """Headers only; no lease -- a probe, not a play. Still a provider
@@ -996,6 +1076,7 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
             slots._refuse_protected("vod", f"{owner} (HEAD)")
         except livetv.RecordingProtected:
             raise HTTPException(503, livetv.PROTECTED_REFUSAL_DETAIL)
+    await _refuse_if_account_off(owner)
     client = _client()
     try:
         resp = await _open(client, "HEAD", url, {"User-Agent": ua}, guard)
@@ -1011,6 +1092,15 @@ async def vod_head(kind: str, token_file: str, request: Request, db: Session = D
             return Response(status_code=resp.status_code, headers=passthrough)
         finally:
             await resp.aclose()
+    except _Placeholder as e:
+        logger.warning(f"[VOD] {owner} (HEAD): {e}")
+        await _refuse_if_account_off(owner, force=True)
+        pid = stream_problems.provider_of(owner)
+        if e.stem.endswith("_connections_exhausted"):
+            stream_problems.note(owner, "busy", pid, clip=e.stem)
+        else:
+            stream_problems.note(owner, "unavailable", pid, clip=e.stem)
+        raise HTTPException(503, stream_problems.wording(stream_problems.noted(owner) or {})["text"])
     except httpx.HTTPError as e:
         # The error type only: an httpx error's text can carry the request
         # URL, whose path holds the provider account.
@@ -1157,6 +1247,8 @@ async def vod_stream(kind: str, token_file: str, request: Request, db: Session =
     or ends short, counted and ranked against live TV and recordings, and
     one provider connection per playback however many requests share it."""
     url, guard, ua, owner = await _resolve_checked(db, kind, token_file)
+    if request.headers.get(OFFLINE_HEADER) == "1" or request.headers.get(BACKGROUND_HEADER):
+        await _refuse_if_account_off(owner)
     if request.headers.get(OFFLINE_HEADER) == "1":
         return await _download(db, request, kind, token_file, url, guard, ua, owner)
     if request.headers.get(BACKGROUND_HEADER):
