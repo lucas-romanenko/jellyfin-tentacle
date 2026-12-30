@@ -485,3 +485,45 @@ class PlaceholderOnRedial(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccountOff(_Db):
+    """Dec 30 2026: the IPTV account expired; a channel then spun for 20 s and
+    errored. Now the slate says Live TV is off, at once, without asking the
+    provider, and its words never name the provider (everyone sees it)."""
+
+    def setUp(self):
+        super().setUp()
+        import json
+        import time
+        from services import stream_problems
+        stream_problems.reset()
+        self.addCleanup(stream_problems.reset)
+        import models.database as mdb
+        self.db.add(mdb.LiveChannel(id=9, provider_id=1, enabled=True, stream_url=PANEL, name="PBS Kids"))
+        mdb.set_setting(self.db, "provider_health", json.dumps({"1": {"state": "ok", "expires": int(time.time()) - 3600}}))
+        self.db.commit()
+        self.checks = []
+
+        def check(provider, ua):
+            self.checks.append(provider.id)
+            return {"verdict": "fail", "step": "api", "kind": "expired", "code": None, "detail": "2026-12-30"}
+        for p in (patch("services.provider_health._check_api", check),
+                  patch("services.pushover.send", lambda *a, **k: True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def test_the_slate_at_once_without_the_provider(self):
+        async def inner(*a, **kw):
+            raise AssertionError("the provider must not be asked for the channel")
+        with patch.object(livetv, "_stream_proxy_inner", inner):
+            response = await livetv.stream_proxy(9, db=self.db)
+            self.assertEqual("account", response.headers["X-Tentacle-Reason"])
+            self.assertEqual(SLATE * 3, await self.body(response))
+        title, line, _ = self.pictures[0]
+        self.assertEqual("Live TV is off", title)
+        self.assertIn("Dec 30", line)
+        self.assertNotIn("p ", " ".join(self.pictures[0]) + " ")
+        self.assertNotIn("renew", " ".join(self.pictures[0]).lower())
+        self.assertEqual([1], self.checks, "one login check, cached")
+        self.assertEqual(0, self.slots.active)

@@ -746,6 +746,47 @@ public class TentacleController : ControllerBase
     }
 
     /// <summary>
+    /// For every Jellyfin client (web inject, TV apps): why a Tentacle stream
+    /// of this item can't open, in plain words. Asked of Tentacle as the
+    /// caller (their own token), so an admin gets the admin words and a
+    /// family member the family ones. {"problem": null} when nothing is known
+    /// or Tentacle can't be reached; an error from Tentacle keeps its status.
+    /// </summary>
+    [HttpGet("StreamProblem")]
+    [Authorize]
+    public async Task<ActionResult> GetStreamProblem([FromQuery] string itemId)
+    {
+        var info = await _authContext.GetAuthorizationInfo(HttpContext).ConfigureAwait(false);
+        var tentacle = Plugin.Instance?.Configuration?.TentacleUrl?.TrimEnd('/');
+        var none = new ContentResult { Content = "{\"problem\":null}", ContentType = "application/json", StatusCode = 200 };
+        if (info.IsApiKey || info.UserId.Equals(default) || string.IsNullOrEmpty(info.Token) || string.IsNullOrEmpty(tentacle)
+            || string.IsNullOrEmpty(itemId) || itemId.Length > 64)
+        {
+            return none;
+        }
+
+        var client = _httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            using var response = await client.GetAsync(
+                $"{tentacle}/api/stream/problem?item={Uri.EscapeDataString(itemId)}&api_key={Uri.EscapeDataString(info.Token)}",
+                HttpContext.RequestAborted).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+            return new ContentResult { Content = text, ContentType = "application/json", StatusCode = (int)response.StatusCode };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return none;
+        }
+    }
+
+    /// <summary>
     /// Returns the current home config for preview/debugging.
     /// </summary>
     [HttpGet("HomeConfig")]

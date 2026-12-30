@@ -5323,10 +5323,27 @@ body.offline-mode .sidebar-footer button { display: none !important; }
   </div>
 </div>
 
+<!-- Why a streamed title can't play (pages.js _watchCheck) -->
+<div class="modal-overlay" id="stream-problem-modal" style="display:none">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-header">
+      <div class="modal-title" id="stream-problem-title">Can't play this right now</div>
+      <button class="modal-close" onclick="closeModal('stream-problem-modal')">&times;</button>
+    </div>
+    <div style="padding:16px;font-size:14px;color:var(--text2);line-height:1.5">
+      <p id="stream-problem-text" style="margin:0 0 16px"></p>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <a class="btn btn-secondary btn-sm" id="stream-problem-play" href="#" onclick="closeModal('stream-problem-modal')">Play anyway</a>
+        <button class="btn btn-primary btn-sm" id="stream-problem-ok" onclick="closeModal('stream-problem-modal')">OK</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="/static/js/app.js?v=52"></script>
 <script src="/static/js/sources.js?v=48"></script>
-<script src="/static/js/pages.js?v=59"></script>
+<script src="/static/js/pages.js?v=62"></script>
 <script src="/static/js/music.js?v=47"></script>
 <script src="/static/js/mychannels.js?v=53"></script>
 <script src="/static/js/newgroups.js?v=46"></script>

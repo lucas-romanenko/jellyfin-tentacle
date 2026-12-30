@@ -6459,6 +6459,24 @@ async def _open_shared_upstream(channel_id: int, db: Session, pending: "asyncio.
     if protect_decides and not certain:
         logger.warning(f"[LiveTV] Recording protection: Jellyfin did not say in time what is being "
                        f"recorded — channel {channel_id} is opened as a {kind} and no viewer is stopped for it")
+    if kind == "live" and ch is not None:
+        # The account is known to be expired or off (services/stream_problems,
+        # one login check to confirm, cached): say so at once, without asking
+        # the provider for the channel and 20 s of retries.
+        from services import stream_problems
+        try:
+            block, _ = await asyncio.to_thread(stream_problems.account_block_for, db.get_bind(), ch.provider_id)
+        except Exception as e:
+            logger.info(f"[LiveTV] account check skipped ({type(e).__name__})")
+            block = None
+        if block:
+            logger.warning(f"[LiveTV] channel {channel_id}: the provider account can't stream "
+                           f"({block['reason']}): the slate at once")
+            from services import provider_status
+            slate = await _nothing_on_response(channel_id, provider_status.account_slate(
+                block["reason"] == "expired", block.get("date") or ""), "account")
+            if slate is not None:
+                return slate
     if kind == "live":
         # An event that starts later: the provider would answer slowly with its
         # placeholder. Say so at once, without a connection.

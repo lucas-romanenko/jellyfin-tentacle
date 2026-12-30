@@ -427,6 +427,7 @@ Declared on the app in `main.py` (no router, all **none**; listed in
 | GET | `/api/updates` | user | updates.py:updates (server-sent events: the dashboard's live channel, services/live_updates.py) |
 | GET | `/api/vod/{kind}/{token_file}` | none | vod.py:vod_stream (with `X-Tentacle-Offline: 1`: a download to watch offline, its own "download" lease) |
 | POST | `/api/vod/link` | user (the plugin forwards the downloader's Jellyfin token as `?api_key=`; the body must carry a provider's own login) | vod.py:vod_link (the plugin's Download hook: a direct-provider `.strm` → the relay's path) |
+| GET | `/api/stream/problem?item=<Jellyfin item id>` | user | vod.py:stream_problem (why a streamed film/episode can't open: `{"problem": {"reason", "title", "text"}}` or `{"problem": null}`; reasons expired, account, unavailable, busy, unreachable; family words never name the provider, an admin's do; services/stream_problems.py) |
 | GET | `/api/widget/status` | none | widget.py:widget_status |
 | GET | `/api/youtube/channels` | admin | youtube.py:list_channels |
 | POST | `/api/youtube/channels` | admin | youtube.py:add_channel |

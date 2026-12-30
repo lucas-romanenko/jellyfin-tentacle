@@ -805,6 +805,52 @@ function _watchTarget() {
   const touch = window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
   return touch ? '' : ' target="_blank" rel="noopener"';
 }
+// Play of a streamed title: ask Tentacle first whether it can open
+// (/api/stream/problem, Dec 2026: an ended subscription made every streamed
+// film spin and stop). A known reason is shown here, with "Play anyway"
+// (a short-lived reason may be over already); nothing known (or no answer
+// within 3 s) opens Jellyfin as before. The new tab is opened inside the
+// click (Safari and Firefox block one opened after a wait) and pointed at
+// Jellyfin, or closed, once the answer is in.
+function _watchItem(href) {
+  const m = /[?&]id=([0-9a-fA-F-]{32,36})/.exec(href || '');
+  return m ? m[1].replace(/-/g, '') : '';
+}
+async function _watchCheck(ev) {
+  const a = ev.target.closest && ev.target.closest('a.watch-play, a.watch-card-play, a.ep-play-btn');
+  if (!a || ev.defaultPrevented || ev.button > 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+  const item = _watchItem(a.getAttribute('href'));
+  if (!item) return;
+  const href = a.href, blank = a.target === '_blank';
+  const w = blank ? window.open('', '_blank') : null;
+  if (blank && !w) return;      // no tab of our own: let the link open as it always did
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (w) w.opener = null;
+  let problem = null;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3000);
+    const r = await fetch(`/api/stream/problem?item=${encodeURIComponent(item)}`, { signal: ctl.signal });
+    clearTimeout(timer);
+    if (r.ok) problem = (await r.json()).problem || null;
+  } catch (e) { /* no answer: play as before */ }
+  if (problem) {
+    if (w) w.close();
+    document.getElementById('stream-problem-title').textContent = problem.title || 'Can’t play this right now';
+    document.getElementById('stream-problem-text').textContent = problem.text || '';
+    const anyway = document.getElementById('stream-problem-play');
+    anyway.href = href;
+    if (blank) { anyway.target = '_blank'; anyway.rel = 'noopener'; } else { anyway.target = ''; }
+    showModal('stream-problem-modal');
+    const ok = document.getElementById('stream-problem-ok');
+    if (ok) ok.focus();     // Enter dismisses, it doesn't play the title anyway
+    return;
+  }
+  if (w) w.location.href = href;
+  else location.href = href;
+}
+document.addEventListener('click', _watchCheck, true);
 function _watchOk(links) {
   return !!(links && /^https?:\/\//.test(links.play || '') && /^https?:\/\//.test(links.open || ''));
 }

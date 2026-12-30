@@ -548,19 +548,30 @@ def describe(name: str, entry: dict, now: datetime, admin: bool = False) -> Opti
         text = (f"Live TV can't reach {name}{at}: this home's internet connection seems to be down "
                 f"(nothing else answers either). It comes back with the connection.")
     elif case == "account":
-        if detail == "expired":
+        off = "Live TV and streamed films and shows are off"
+        if not admin:
+            # The family hears what it means, not whose account it is or what
+            # to do about it (admin things only under Server).
+            if detail == "expired":
+                on = _day_words(entry.get("expired_on") or "")
+                title = "The streaming subscription has ended"
+                text = f"The streaming subscription ended{f' on {on}' if on else ''}. {off} until it's back on."
+            else:
+                title = "The streaming subscription is off"
+                text = f"The streaming subscription isn't working{at}. {off} until it's sorted out."
+        elif detail == "expired":
             exp = entry.get("expired_on") or ""
             title = f"The {name} account has expired"
             text = (f"The {name} account has expired{f' ({exp})' if exp else ''}. "
-                    f"Live TV is off until it's renewed.")
+                    f"{off} until it's renewed.")
         elif detail == "login rejected":
             title = f"{name} doesn't accept the login"
-            text = (f"{name} doesn't accept the login{at}. Live TV is off until it's sorted out"
-                    f"{': check the username and password in Sources' if admin else ''}.")
+            text = (f"{name} doesn't accept the login{at}. {off} until it's sorted out: "
+                    f"check the username and password in Sources.")
         else:
             word = detail or "not active"
             title = f"The {name} account is {word}"
-            text = f"The {name} account is {word}{at}. Live TV is off until it's sorted out."
+            text = f"The {name} account is {word}{at}. {off} until it's sorted out."
     else:
         title = f"{name} isn't working right now"
         text = f"{name} isn't working right now{at}."
@@ -648,6 +659,25 @@ def messages(db, admin: bool = False, live_tv_only: bool = False) -> list:
     return out
 
 
+def _day_words(day: str) -> str:
+    """'2026-12-30' -> 'Dec 30'; anything else as it is."""
+    try:
+        d = datetime.strptime((day or "")[:10], "%Y-%m-%d")
+    except ValueError:
+        return day or ""
+    return f"{d.strftime('%b')} {d.day}"
+
+
+def account_slate(expired: bool, day: str = "") -> tuple:
+    """The slate for an account that can't stream: everyone sees it, so no
+    provider name and nothing about renewing."""
+    if expired:
+        on = _day_words(day)
+        return ("Live TV is off", f"The streaming subscription ended{f' on {on}' if on else ''}",
+                "It comes back once the subscription is back on")
+    return ("Live TV is off", "The streaming subscription isn't working", "It comes back once it's sorted out")
+
+
 def slate_lines(db, provider_id: Optional[int], channel_id: Optional[int] = None) -> Optional[tuple]:
     """The "Not coming through" picture's (title, line, line) for what's
     wrong with this provider now, or None (then the general one)."""
@@ -675,8 +705,7 @@ def slate_lines(db, provider_id: Optional[int], channel_id: Optional[int] = None
             return ("Not coming through", f"Can't reach {name}{at}",
                     "This home's internet connection seems to be down")
         if case == "account":
-            word = "has expired" if entry.get("case_detail") == "expired" else "isn't active"
-            return ("Live TV is off", f"The {name} account {word}", "Live TV is off until it's sorted out")
+            return account_slate(entry.get("case_detail") == "expired", entry.get("expired_on") or "")
         return ("Not coming through", f"{name} isn't working right now{at}", "Try again later")
     if channel_id is not None and channel_broken(channel_id):
         return ("Not coming through", f"{name} isn't sending this channel right now",
