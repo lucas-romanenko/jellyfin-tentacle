@@ -14,6 +14,25 @@ function escapeAttr(str) {
   if (!str) return '';
   return String(str).replace(/&/g,'&amp;').replace(/'/g,'&#39;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
+// A title's scores as the pages show them: "IMDb 8.0" and "Rotten Tomatoes
+// 94%", each left out when the title has none (never a dash or 0).
+function scoreParts(d) {
+  const out = [];
+  const imdb = Number(d && d.imdb_rating);
+  const rt = Number(d && d.rt_score);
+  if (imdb > 0) out.push(`IMDb ${imdb.toFixed(1)}`);
+  if (rt > 0) out.push(`Rotten Tomatoes ${Math.round(rt)}%`);
+  return out;
+}
+// Year · runtime · scores, without empty parts
+function detailMetaLine(year, runtime, d) {
+  return [year || '—', runtime ? runtime + 'm' : '', ...scoreParts(d)].filter(Boolean).map(escapeAttr).join(' · ');
+}
+// The scores line under a card's title ('' when it has none)
+function cardScoresLine(d) {
+  const parts = scoreParts(d);
+  return parts.length ? `<div class="lib-card-meta lib-card-scores">${escapeAttr(parts.join(' · '))}</div>` : '';
+}
 // For a value inside a quoted JS string in an inline handler:
 // onclick="f('${escapeJS(x)}')". The browser decodes character references in
 // the attribute before the JS runs, so & < > are escaped too (a title that
@@ -915,6 +934,7 @@ function renderLibCard(item) {
       <div class="lib-card-info">
         <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
         <div class="lib-card-meta">${item.year || '—'} · ${item.media_type === 'movie' ? '🎬' : '📺'}</div>
+        ${cardScoresLine(item)}
       </div>
     </div>`;
 }
@@ -1771,7 +1791,7 @@ async function showMediaDetail(tmdbId, mediaType) {
       <div class="detail-layout" style="display:flex;gap:20px">
         ${data.poster_path ? `<img alt="" src="${escapeAttr(_imgUrl(data.poster_path, 'w185'))}" class="detail-poster" style="width:120px;height:180px;object-fit:cover;border-radius:6px;flex-shrink:0">` : ''}
         <div style="flex:1">
-          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${escapeAttr(data.year || '—')} · ${data.runtime ? data.runtime+'m' : ''} · ★ ${escapeAttr(data.rating || '—')}</div>
+          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${detailMetaLine(data.year, data.runtime, data)}</div>
           ${_watchOk(data.jellyfin) ? `<div class="watch-row">${watchButtons(data.jellyfin)}${_offSaveBtn(data.jellyfin.item, isSeries)}</div>` : ''}
           <p style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:16px">${escapeAttr(data.overview || 'No overview available.')}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
@@ -2296,7 +2316,7 @@ async function showCoverageDetail(tmdbId, mediaType, title, year, posterPath) {
       <div class="detail-layout" style="display:flex;gap:20px">
         ${data.poster_path ? `<img alt="" src="${escapeAttr(_imgUrl(data.poster_path, 'w185'))}" class="detail-poster" style="width:120px;height:180px;object-fit:cover;border-radius:6px;flex-shrink:0">` : ''}
         <div style="flex:1">
-          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${escapeAttr(data.year || '—')} · ${data.runtime ? data.runtime+'m' : ''} · ★ ${escapeAttr(data.rating || '—')}</div>
+          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${detailMetaLine(data.year, data.runtime, data)}</div>
           ${_watchOk(data.jellyfin) ? `<div class="watch-row">${watchButtons(data.jellyfin)}${_offSaveBtn(data.jellyfin.item, isSeries)}</div>` : ''}
           <p style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:16px">${escapeAttr(data.overview || 'No overview available.')}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
@@ -2324,7 +2344,7 @@ async function showCoverageDetail(tmdbId, mediaType, title, year, posterPath) {
         <div class="detail-layout" style="display:flex;gap:20px">
           ${data.poster_path ? `<img alt="" src="${escapeAttr(_imgUrl(data.poster_path, 'w185'))}" class="detail-poster" style="width:120px;height:180px;object-fit:cover;border-radius:6px;flex-shrink:0">` : ''}
           <div style="flex:1">
-            <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${escapeAttr(data.year || '—')} · ${data.runtime ? data.runtime+'m · ' : ''}★ ${escapeAttr(data.rating || '—')}</div>
+            <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${detailMetaLine(data.year, data.runtime, data)}</div>
             <p style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:16px">${escapeAttr(data.overview || 'No overview available.')}</p>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
               ${(data.genres||[]).map(g => `<span class="badge badge-gray">${escapeAttr(g)}</span>`).join('')}
@@ -4330,7 +4350,7 @@ async function removeHomeRowByKey(key) {
 // ── TAG RULES ─────────────────────────────────────────────────────────────
 const RULE_FIELDS = [
   { value: 'genre', label: 'Genre', operators: ['contains'] },
-  { value: 'rating', label: 'Rating', operators: ['greater_than', 'less_than'] },
+  { value: 'rating', label: 'IMDb rating', operators: ['greater_than', 'less_than'] },
   { value: 'year', label: 'Year', operators: ['equals', 'greater_than', 'less_than'] },
   { value: 'source', label: 'Provider', operators: ['equals'] },
   { value: 'list', label: 'Imported List', operators: ['equals'] },
@@ -6249,7 +6269,8 @@ function renderDiscoverGrid(items) {
         </div>
         <div class="lib-card-info">
           <div class="lib-card-title" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="${escapeAttr(item.title)}">${escapeAttr(item.title)}</div>
-          <div class="lib-card-meta">${escapeAttr(item.year || '—')} · ★ ${escapeAttr(item.rating || '—')}</div>
+          <div class="lib-card-meta">${escapeAttr(item.year || '—')}</div>
+          ${cardScoresLine(item)}
           ${listTag}
         </div>
       </div>`;
@@ -6321,7 +6342,7 @@ async function showDiscoverDetail(tmdbId, mediaType, title, year, posterPath, in
       <div class="detail-layout" style="display:flex;gap:20px">
         ${detailPosterSrc ? `<img alt="" src="${escapeAttr(detailPosterSrc)}" class="detail-poster" style="width:120px;height:180px;object-fit:cover;border-radius:6px;flex-shrink:0">` : ''}
         <div style="flex:1">
-          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${escapeAttr(data.year || year || '—')} · ${data.runtime ? data.runtime+'m · ' : ''}★ ${escapeAttr(data.rating || '—')}</div>
+          <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${detailMetaLine(data.year || year, data.runtime, data)}</div>
           <p style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:16px">${escapeAttr(data.overview || 'No overview available.')}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
             ${(data.genres||[]).map(g => `<span class="badge badge-gray">${escapeAttr(g)}</span>`).join('')}

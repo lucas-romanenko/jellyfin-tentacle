@@ -18,7 +18,7 @@ from dashboard_js import HAVE_NODE, Page, functions, missing, missing_text, rend
 
 VALUES = ["O'Brien & \"Sons\" <3", "Tom &#39; Jerry &amp; co", "Ocean’s “Eleven”",
           "Šėšta `tick` ${x} </div>", "a\\\\b\\"]
-ESC = functions("pages.js", ["escapeAttr", "escapeJS", "_imgUrl", "_trailerBtn"]) + functions("app.js", ["escHtml"])
+ESC = functions("pages.js", ["escapeAttr", "escapeJS", "_imgUrl", "_trailerBtn", "scoreParts", "detailMetaLine", "cardScoresLine"]) + functions("app.js", ["escHtml"])
 
 
 @unittest.skipUnless(HAVE_NODE, "node is not installed")

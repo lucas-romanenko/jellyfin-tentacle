@@ -263,6 +263,55 @@ def scores_for(db, media_type: str, tmdb_id) -> dict:
     return {"imdb_rating": rating, "rt_score": rt}
 
 
+def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
+                  fetch=fetch_imdb) -> dict:
+    """scores_for(), and for a title Tentacle has never asked IMDb about
+    (Discover: not in the library) IMDb asked once now and kept, so its
+    modal shows the IMDb score too. IMDb down = no score, never an error."""
+    found = scores_for(db, media_type, tmdb_id)
+    if found["imdb_rating"] or not _IMDB_ID.match(imdb_id or ""):
+        return found
+    if db.query(ImdbRating).filter(ImdbRating.imdb_id == imdb_id).first():
+        return found        # asked before; the weekly pass keeps it fresh
+    try:
+        score = fetch([imdb_id])
+    except Exception:
+        return found
+    if imdb_id not in score:
+        return found
+    db.add(ImdbRating(imdb_id=imdb_id, media_type=media_type, tmdb_id=tmdb_id,
+                      rating=score[imdb_id], fetched_at=datetime.utcnow()))
+    db.commit()
+    return {**found, "imdb_rating": score[imdb_id] or None}
+
+
+def scores_map(db, keys) -> dict:
+    """{(media_type, tmdb_id): {"imdb_rating", "rt_score"}} for many titles
+    at once (library and list pages); titles Tentacle has no score for are
+    left out."""
+    out = {}
+    for kind in ("movie", "series"):
+        ids = sorted({t for k, t in keys if k == kind and t})
+        for i in range(0, len(ids), 500):
+            for row in db.query(ImdbRating).filter(ImdbRating.media_type == kind,
+                                                   ImdbRating.tmdb_id.in_(ids[i:i + 500])):
+                rating = row.rating if row.rating and row.rating > 0 else None
+                rt = row.rt_score if row.rt_score and kind == "movie" else None
+                if rating or rt:
+                    out[(kind, row.tmdb_id)] = {"imdb_rating": rating, "rt_score": rt}
+    return out
+
+
+def attach_scores(db, items: list) -> list:
+    """Add imdb_rating and rt_score (None when unknown) to page items that
+    carry media_type and tmdb_id."""
+    found = scores_map(db, [(i.get("media_type") or "movie", i.get("tmdb_id")) for i in items])
+    none = {"imdb_rating": None, "rt_score": None}
+    for i in items:
+        i.update(found.get((i.get("media_type") or "movie", i.get("tmdb_id")), none))
+    return items
+
+
 def run_scheduled():
     from services.livetv_tuners import jellyfin_for
     db = SessionLocal()

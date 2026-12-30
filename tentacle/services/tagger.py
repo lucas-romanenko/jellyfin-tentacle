@@ -160,7 +160,27 @@ def apply_tag_rules(
     return matched_tags
 
 
-def rule_metadata(row, media_type: str) -> dict:
+def _imdb_rating(row, media_type: str, db) -> Optional[float]:
+    """The title's IMDb score (services/ratings.py): a rule's "rating" is the
+    one every Tentacle client shows. All scores are read once per session."""
+    if db is None:
+        from sqlalchemy.orm import object_session
+        try:
+            db = object_session(row)
+        except Exception:
+            db = None
+    if db is None or not getattr(row, "tmdb_id", None):
+        return None
+    scores = db.info.get("tagger_imdb_scores")
+    if scores is None:
+        from models.database import ImdbRating
+        scores = {(k, t): r for k, t, r in db.query(ImdbRating.media_type, ImdbRating.tmdb_id,
+                                                    ImdbRating.rating) if t and r}
+        db.info["tagger_imdb_scores"] = scores
+    return scores.get((media_type, row.tmdb_id))
+
+
+def rule_metadata(row, media_type: str, db=None) -> dict:
     """The metadata a tag rule is evaluated against, for a library row.
 
     The same shape the nightly pass builds, so every caller that asks "does a
@@ -168,7 +188,7 @@ def rule_metadata(row, media_type: str) -> dict:
     """
     return {
         "genres": row.genres or [],
-        "rating": getattr(row, "rating", None),
+        "rating": _imdb_rating(row, media_type, db),
         "year": row.year,
         "runtime": getattr(row, "runtime", None) if media_type == "movie" else None,
         "tags": row.tags or [],
@@ -388,10 +408,10 @@ def list_tag_holders(db: Session) -> dict:
     return out
 
 
-def _row_metadata(row, media_type: str, tags: list) -> dict:
+def _row_metadata(row, media_type: str, tags: list, db=None) -> dict:
     return {
         "genres": row.genres or [],
-        "rating": getattr(row, "rating", None),
+        "rating": _imdb_rating(row, media_type, db),
         "year": row.year,
         "runtime": getattr(row, "runtime", None) if media_type == "movie" else None,
         "tags": tags,
@@ -415,7 +435,7 @@ def reconcile_dynamic_tags(row, media_type: str, tags: list, dynamic: set, holde
         if t not in kept:
             kept.append(t)
     # Rules see the list tags ("list equals X" is a condition).
-    for t in apply_tag_rules(_row_metadata(row, media_type, kept), media_type, row.source or "",
+    for t in apply_tag_rules(_row_metadata(row, media_type, kept, db), media_type, row.source or "",
                              row.source_tag, db, rules=rules):
         if t not in kept:
             kept.append(t)

@@ -270,3 +270,78 @@ class BothCopies(Pass):
         self.assertIn("<rating>8.0</rating>", own.read_text())
         self.assertIn("<rating>8.0</rating>", vod_nfo.read_text())
         self.assertEqual(len(jf.posts), 2)
+
+
+class PagesScores(unittest.TestCase):
+    """Tentacle's own pages: IMDb and Rotten Tomatoes only, None when unknown."""
+    def setUp(self):
+        engine = create_engine("sqlite://")
+        mdb.Base.metadata.create_all(engine)
+        self.db = sessionmaker(bind=engine)()
+        self.db.add_all([
+            mdb.ImdbRating(imdb_id="tt1", media_type="movie", tmdb_id=1, rating=8.0, rt_score=94),
+            mdb.ImdbRating(imdb_id="tt2", media_type="series", tmdb_id=1, rating=7.1, rt_score=50),
+            mdb.ImdbRating(imdb_id="tt3", media_type="movie", tmdb_id=3, rating=0.0),
+        ])
+        self.db.commit()
+
+    def test_attach_scores_by_kind_hides_zero(self):
+        items = [{"tmdb_id": 1, "media_type": "movie"}, {"tmdb_id": 1, "media_type": "series"},
+                 {"tmdb_id": 3, "media_type": "movie"}, {"tmdb_id": 9}]
+        R.attach_scores(self.db, items)
+        self.assertEqual([(i["imdb_rating"], i["rt_score"]) for i in items],
+                         [(8.0, 94), (7.1, None), (None, None), (None, None)])
+        self.assertEqual(R.scores_for(self.db, "movie", 1), {"imdb_rating": 8.0, "rt_score": 94})
+
+    def test_discover_detail_asks_imdb_once(self):
+        asked = []
+        fetch = lambda ids: asked.extend(ids) or {i: 6.5 for i in ids}
+        self.assertEqual(R.detail_scores(self.db, "movie", 5, "tt5", fetch=fetch)["imdb_rating"], 6.5)
+        self.assertEqual(R.detail_scores(self.db, "movie", 5, "tt5", fetch=fetch)["imdb_rating"], 6.5)
+        self.assertEqual(asked, ["tt5"])
+        self.assertEqual(R.detail_scores(self.db, "movie", 1, "tt1", fetch=fetch)["imdb_rating"], 8.0)
+        self.assertEqual(asked, ["tt5"])
+
+    def test_discover_detail_imdb_down_or_no_id(self):
+        def down(ids):
+            raise requests.ConnectionError("down")
+        self.assertEqual(R.detail_scores(self.db, "movie", 6, "tt6", fetch=down),
+                         {"imdb_rating": None, "rt_score": None})
+        self.assertEqual(R.detail_scores(self.db, "movie", 6, None, fetch=down),
+                         {"imdb_rating": None, "rt_score": None})
+
+    def test_radarr_lookup_scores(self):
+        from routers.discover import _arr_scores
+        m = {"ratings": {"imdb": {"value": 8.04}, "tmdb": {"value": 7.6},
+                         "rottenTomatoes": {"value": 94}}}
+        self.assertEqual(_arr_scores(m, "movie"), {"imdb_rating": 8.0, "rt_score": 94})
+        self.assertEqual(_arr_scores({"ratings": {"imdb": {"value": 0}}}, "movie"),
+                         {"imdb_rating": None, "rt_score": None})
+        self.assertEqual(_arr_scores({"ratings": {"value": 8.5}}, "series"),
+                         {"imdb_rating": None, "rt_score": None})
+
+    def test_tag_rule_rating_is_imdb(self):
+        from services import tagger
+        row = mdb.Movie(tmdb_id=1, title="X", source="radarr", rating=6.0)
+        self.db.add(row)
+        self.db.commit()
+        self.assertEqual(tagger.rule_metadata(row, "movie")["rating"], 8.0)
+        self.assertIsNone(tagger.rule_metadata(mdb.Movie(tmdb_id=1, rating=6.0), "movie")["rating"])
+
+
+class PageLabels(unittest.TestCase):
+    def test_labels_and_hide_rule(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).parent))
+        from dashboard_js import HAVE_NODE, functions, render
+        if not HAVE_NODE:
+            self.skipTest("node is not installed")
+        src = functions("pages.js", ["escapeAttr", "scoreParts", "detailMetaLine", "cardScoresLine"])
+        out = render(src, "", "written.x = [detailMetaLine('2006', 144, {imdb_rating: 8, rt_score: 94}),"
+                              " detailMetaLine('2006', 0, {imdb_rating: 0, rt_score: null}),"
+                              " detailMetaLine('2006', 0, {rt_score: 50}),"
+                              " cardScoresLine({imdb_rating: 7.84}), cardScoresLine({rating: 7.6})]")["x"]
+        self.assertEqual(out[:3], ["2006 · 144m · IMDb 8.0 · Rotten Tomatoes 94%", "2006",
+                                   "2006 · Rotten Tomatoes 50%"])
+        self.assertIn(">IMDb 7.8<", out[3])
+        self.assertEqual(out[4], "")
