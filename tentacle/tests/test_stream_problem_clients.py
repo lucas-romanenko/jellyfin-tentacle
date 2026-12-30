@@ -25,10 +25,10 @@ PROBLEM = {"reason": "expired", "title": "Streaming is off",
 
 def _web(answer, target="_blank", popup=True):
     script = """
-    const shown = {}, asked = [], opened = [], closed = [];
+    const shown = {}, asked = [], opened = [], closed = [], focused = [];
     const els = {};
     const document = {
-      getElementById(id) { return els[id] || (els[id] = { textContent: '' }); },
+      getElementById(id) { return els[id] || (els[id] = { textContent: '', focus() { focused.push(id); } }); },
       addEventListener() {},
     };
     function showModal(id) { shown.modal = id; }
@@ -43,7 +43,7 @@ def _web(answer, target="_blank", popup=True):
     const ev = { target: { closest: () => a }, button: 0, defaultPrevented: false,
                  preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} };
     _watchCheck(ev).then(() => process.stdout.write(JSON.stringify({
-      shown, asked, opened, closed, prevented: ev.defaultPrevented,
+      shown, asked, opened, closed, focused, prevented: ev.defaultPrevented,
       anyway: els['stream-problem-play'] && [els['stream-problem-play'].href, els['stream-problem-play'].target],
       title: els['stream-problem-title'] && els['stream-problem-title'].textContent,
       text: els['stream-problem-text'] && els['stream-problem-text'].textContent })));
@@ -52,7 +52,7 @@ def _web(answer, target="_blank", popup=True):
     return node(script)
 
 
-def _jellyfin(answer, plays=False, then_plays=False):
+def _jellyfin(answer, plays=False, then_plays=False, fast_fail=False):
     src = (INJECT / "tentacle-why.js").read_text(encoding="utf-8")
     script = """
     const timers = [], asked = [], body = [];
@@ -70,7 +70,8 @@ def _jellyfin(answer, plays=False, then_plays=False):
     const window = {
       ApiClient: { accessToken: () => 'tok', getUrl: (p, q) => '/' + p + '?itemId=' + q.itemId },
       fetch: async (url) => { asked.push(url); return { ok: true, json: async () => (%s) }; },
-      addEventListener() {},
+      on: {},
+      addEventListener(type, fn) { this.on[type] = fn; },
     };
     const fetch = (...a) => window.fetch(...a);
     function XMLHttpRequest() {}
@@ -82,6 +83,16 @@ def _jellyfin(answer, plays=False, then_plays=False):
     %s
     window.fetch('/Items/%s/PlaybackInfo?UserId=u');
     (async () => {
+      if (%s) {
+        // The player errors at once and Jellyfin Web goes back to the details
+        // page before the reason's answer comes
+        const vid = { tagName: 'VIDEO', classList: { contains: c => c === 'htmlvideoplayer' } };
+        document.on.error({ target: vid });
+        location.hash = '#/details?id=x';
+        window.on.hashchange();
+        timers.length = 0;
+        for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+      }
       for (const [ms, fn, id] of timers.map((t, i) => [t[0], t[1], i + 1]).sort((x, y) => x[0] - y[0])) { if (dead.has(id)) continue; fn(); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); }
       const box = body[0];
       const card = box && box.children[0];
@@ -91,7 +102,8 @@ def _jellyfin(answer, plays=False, then_plays=False):
       out.after = body.length;
       process.stdout.write(JSON.stringify(out));
     })();
-    """ % ("true" if plays else "false", json.dumps(answer), src, ITEM, "true" if then_plays else "false")
+    """ % ("true" if plays else "false", json.dumps(answer), src, ITEM, "true" if fast_fail else "false",
+           "true" if then_plays else "false")
     return node(script)
 
 
@@ -105,6 +117,7 @@ class TentacleWeb(unittest.TestCase):
         self.assertEqual([], got["opened"])
         self.assertEqual(["_blank"], got["closed"], "the tab opened in the click is closed again")
         self.assertEqual([HREF, "_blank"], got["anyway"], "Play anyway still opens it")
+        self.assertEqual(["stream-problem-ok"], got["focused"], "Enter dismisses, it does not play anyway")
 
     def test_nothing_known_opens_jellyfin_as_before(self):
         got = _web({"problem": None})
@@ -136,6 +149,13 @@ class JellyfinWeb(unittest.TestCase):
         got = _jellyfin({"problem": PROBLEM}, then_plays=True)
         self.assertEqual(PROBLEM["title"], got["title"])
         self.assertEqual(0, got["after"])
+
+    def test_a_fast_failure_that_leaves_the_player_still_shows_the_reason(self):
+        """Review, Dec 30: the answer came after Jellyfin Web left the player
+        and was thrown away."""
+        got = _jellyfin({"problem": PROBLEM}, fast_fail=True)
+        self.assertIn(f"/Tentacle/StreamProblem?itemId={ITEM}", got["asked"])
+        self.assertEqual(PROBLEM["title"], got["title"])
 
     def test_nothing_known_shows_nothing(self):
         got = _jellyfin({"problem": None})

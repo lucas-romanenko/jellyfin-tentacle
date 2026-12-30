@@ -289,6 +289,33 @@ class ReviewRoundTwo(_Problems):
         self.assertEqual(["http://jf.test/Users/u1/Items"], asked)
 
 
+class ReviewRoundThree(_Problems):
+    def test_a_block_found_by_a_play_refuses_the_next_ones_at_once(self):
+        """The saved state still says ok; the forced check's block stands
+        for the other callers (another title, Live TV, the why lookup)."""
+        self._state({"state": "ok", "expires": int(time.time()) + 86400})
+        self.check_answer = _expired_check()
+        self.assertEqual("expired", self.sp.account_block(self.db, self.provider, force=True)["reason"])
+        self.assertEqual("expired", self.sp.account_block(self.db, self.provider)["reason"])
+        self.assertEqual(1, len(self.checks))
+
+    def test_no_login_while_the_nightly_sync_runs(self):
+        self.check_answer = _expired_check()
+        with mock.patch("routers.sync.nightly_running", lambda: True):
+            self.assertIsNone(self.sp.account_block(self.db, self.provider, force=True, own=self.owner))
+        self.assertEqual([], self.checks)
+
+    def test_no_login_next_to_another_jellyfin_play(self):
+        self.check_answer = _expired_check()
+        with mock.patch.object(self.sp, "_jellyfin_plays", lambda db: 2):
+            self.assertIsNone(self.sp.account_block(self.db, self.provider, force=True, own=self.owner))
+        self.assertEqual([], self.checks)
+        with mock.patch.object(self.sp, "_jellyfin_plays", lambda db: 1):
+            self.assertEqual("expired",
+                             self.sp.account_block(self.db, self.provider, force=True, own=self.owner)["reason"])
+        self.assertEqual(1, len(self.checks), "the failing play alone is not someone else")
+
+
 class WhichSources(_Problems):
     def _expire(self):
         self._past_expiry()

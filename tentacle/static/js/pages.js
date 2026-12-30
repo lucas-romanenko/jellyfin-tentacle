@@ -843,6 +843,8 @@ async function _watchCheck(ev) {
     anyway.href = href;
     if (blank) { anyway.target = '_blank'; anyway.rel = 'noopener'; } else { anyway.target = ''; }
     showModal('stream-problem-modal');
+    const ok = document.getElementById('stream-problem-ok');
+    if (ok) ok.focus();     // Enter dismisses, it doesn't play the title anyway
     return;
   }
   if (w) w.location.href = href;

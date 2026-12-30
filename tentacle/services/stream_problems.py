@@ -53,6 +53,7 @@ def reset() -> None:
     with _lock:
         _notes.clear()
         _confirmed.clear()
+        _item_sources.clear()
 
 
 # ─── What the relay learned ──────────────────────────────────────────────────
@@ -149,24 +150,49 @@ def _from_check(outcome: Optional[dict]) -> "tuple[bool, Optional[dict]]":
     return False, None
 
 
+def _jellyfin_plays(db) -> int:
+    """How many Jellyfin sessions play something now; 99 when Jellyfin is
+    set up but can't say (count it busy, like provider_activity does)."""
+    from models.database import get_setting
+    from services.jellyfin_auth import jf_headers
+    url = (get_setting(db, "jellyfin_url", "") or "").rstrip("/")
+    key = get_setting(db, "jellyfin_api_key", "") or ""
+    if not url or not key:
+        return 0
+    import requests
+    try:
+        r = requests.get(f"{url}/Sessions", params={"activeWithinSeconds": 960},
+                         headers=jf_headers(key), timeout=10)
+        r.raise_for_status()
+        return sum(1 for s in r.json() if s.get("NowPlayingItem"))
+    except Exception as e:
+        logger.info(f"[Streams] Jellyfin sessions unknown ({type(e).__name__}): standing aside")
+        return 99
+
+
 def _others_streaming(db, provider, own: Optional[str]) -> bool:
-    """Another stream runs on Tentacle (a live viewer, a recording, another
-    film), or a protected recording on this account: no login next to it
+    """Another stream runs (a live viewer, a recording, another film, a
+    .strm straight from the provider that Jellyfin plays), a protected
+    recording on this account, or the nightly sync: no login next to it
     (#709). `own`: the failing play's own lease owner, which doesn't count;
-    with one, not jellyfin_playing either (that is this very failing play).
-    Without one (a client asking why, a Live TV open), anything Jellyfin
-    plays counts too: a .strm straight from the provider has no lease."""
+    with one, the failing play is one of Jellyfin's playing sessions, so
+    only a second one counts."""
     from services import provider_activity as pa
     try:
         from routers import livetv
+        from routers.sync import nightly_running
+        if nightly_running():
+            return True
         slots = livetv._stream_slots
         if any(l.owner != own and not l.preempted for l in slots.leases.values()):
             return True
         if getattr(livetv, "_shared_streams", None):
             return True
-        if own is None and (pa.live_streams_active() or pa.jellyfin_playing(db)):
+        if own is None and pa.live_streams_active():
             return True
-        return pa.recording_protected(db, provider)
+        if pa.recording_protected(db, provider):
+            return True
+        return _jellyfin_plays(db) > (1 if own else 0)
     except Exception:
         return True
 
@@ -181,13 +207,16 @@ def account_block(db, provider, force: bool = False, own: Optional[str] = None) 
     if provider is None:
         return None
     from services import provider_health as ph
-    said = _from_state(ph.load_state(db).get(str(provider.id)) or {}, time.time())
-    if said is None and not force:
-        return None
+    # A login check's answer stands for its while, for every caller: a block
+    # it found refuses the next plays and Live TV opens at once, even while
+    # provider_health's saved state still says ok
     with _lock:
         hit = _confirmed.get(provider.id)
         if hit is not None and _mono() - hit[0] < hit[1]:
             return hit[2]
+    said = _from_state(ph.load_state(db).get(str(provider.id)) or {}, time.time())
+    if said is None and not force:
+        return None
     # A failure provider_health confirmed a moment ago stands when no check
     # decides; an older one, or a past `expires` alone, doesn't (the play
     # tries, its clip tells: the account may have been renewed since)

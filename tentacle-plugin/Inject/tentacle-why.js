@@ -14,7 +14,7 @@
   'use strict';
 
   var ASK_AT = [8000, 20000, 35000];   // ms after the play request: ask while it hasn't started
-  var S = { item: null, at: 0, timers: [], shown: null };
+  var S = { item: null, at: 0, timers: [], shown: null, erred: null };
 
   function api() { return window.ApiClient; }
 
@@ -44,6 +44,7 @@
   function started(item) {
     clear();
     S.item = item;
+    S.erred = null;
     S.at = Date.now();
     hide();
     ASK_AT.forEach(function (ms) {
@@ -66,7 +67,10 @@
       headers: { 'Authorization': 'MediaBrowser Token="' + a.accessToken() + '"' }
     }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       var p = j && j.problem;
-      if (!p || S.item !== item || playing()) return;
+      // After the player's error Jellyfin Web often leaves the player before
+      // the answer comes: that answer still shows (S.erred)
+      if (!p || (S.item !== item && S.erred !== item) || playing()) return;
+      if (S.erred === item) S.erred = null;
       clear();
       show(item, p);
     }).catch(function () { });
@@ -132,7 +136,10 @@
 
   // The player's own error: ask at once rather than at the next mark.
   document.addEventListener('error', function (e) {
-    if (isPlayer(e.target) && S.item && Date.now() - S.at < 60000) ask(S.item);
+    if (isPlayer(e.target) && S.item && Date.now() - S.at < 60000) {
+      S.erred = S.item;
+      ask(S.item);
+    }
   }, true);
   // It plays: nothing to say, and a reason shown a moment ago goes away.
   document.addEventListener('playing', function (e) {
