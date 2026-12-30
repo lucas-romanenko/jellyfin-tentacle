@@ -253,3 +253,20 @@ class Rewrite(unittest.TestCase):
         set_nfo_rating(p, 8.0)
         write_movie_nfo(p, {"title": "X", "rating": 7.6}, ["tag"])
         self.assertIn("<rating>8.0</rating>", p.read_text())
+
+
+class BothCopies(Pass):
+    def test_downloaded_and_streamed_copy_both_fixed(self):
+        own = self._nfo("own")
+        (self.dir / "vod").mkdir()
+        vod_nfo = self.dir / "vod" / "X.nfo"
+        vod_nfo.write_text("<movie>\n  <rating>7.6</rating>\n</movie>\n")
+        self.db.add(mdb.Movie(tmdb_id=1, title="X", source="provider_1", nfo_path=str(own),
+                              strm_path=str(self.dir / "vod" / "X.strm")))
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6, critic=94),
+                     _item("B", tmdb="1", imdb="tt1", community=7.6, critic=94)])
+        self.assertEqual(self._run(jf).get("written"), 1)
+        self.assertIn("<rating>8.0</rating>", own.read_text())
+        self.assertIn("<rating>8.0</rating>", vod_nfo.read_text())
+        self.assertEqual(len(jf.posts), 2)

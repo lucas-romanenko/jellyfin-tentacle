@@ -153,34 +153,43 @@ def _refresh(jf, item_id: str, full: bool = False) -> None:
 
 
 def _nfo_paths(db) -> dict:
+    """{(kind, tmdb_id): [nfo paths]}: the title's .nfo, and the streamed
+    copy's own one when a film or show is both downloaded and streamed."""
     out = {}
     for kind, model in (("movie", Movie), ("series", Series)):
-        for tmdb_id, nfo in db.query(model.tmdb_id, model.nfo_path).all():
-            out[(kind, tmdb_id)] = nfo
+        for tmdb_id, nfo, strm in db.query(model.tmdb_id, model.nfo_path, model.strm_path).all():
+            paths = [nfo] if nfo else []
+            if strm:
+                s = Path(strm)
+                other = str(s.with_suffix(".nfo") if s.suffix == ".strm" else s / "tvshow.nfo")
+                if other not in paths:
+                    paths.append(other)
+            out[(kind, tmdb_id)] = paths
     return out
 
 
-def apply_score(jf, items: list, nfo_path: Optional[str], expected: str, now: datetime) -> Optional[str]:
-    """Bring one title's .nfo and Jellyfin items to `expected`. The action,
-    None when there was nothing to do yet."""
-    nfo = Path(nfo_path) if nfo_path else None
-    if nfo is None or not nfo.is_file():
+def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime) -> Optional[str]:
+    """Bring one title's .nfo files and Jellyfin items to `expected`. The
+    action, None when there was nothing to do yet."""
+    nfos = [Path(p) for p in nfo_paths or [] if p and Path(p).is_file()]
+    actions = [set_nfo_rating(n, expected) for n in nfos]
+    nfos = [n for n, a in zip(nfos, actions) if a != "skipped"]
+    if not nfos:
         return "no_nfo"
-    action = set_nfo_rating(nfo, expected)
-    if action == "skipped":
-        return "no_nfo"
-    if action == "same":
+    if "written" not in actions:
         # Written before and Jellyfin hasn't read it yet: once a day, with
-        # the file touched so Jellyfin sees it changed
+        # the files touched so Jellyfin sees them changed
         try:
-            if datetime.fromtimestamp(nfo.stat().st_mtime, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
+            newest = max(n.stat().st_mtime for n in nfos)
+            if datetime.fromtimestamp(newest, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
                 return None
-            os.utime(nfo)
+            for n in nfos:
+                os.utime(n)
         except OSError:
             return "no_nfo"
     for it in items:
         _refresh(jf, it["Id"])
-    return "written" if action == "written" else "again"
+    return "written" if "written" in actions else "again"
 
 
 def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: float = BATCH_PAUSE,
@@ -205,6 +214,8 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
         if ids and row is None:
             continue                      # not asked yet: a later pass
         expected = rating_value(row.rating if row else None)
+        if row is not None and (row.media_type, row.tmdb_id) != key:
+            row.media_type, row.tmdb_id = key
         for it in items:                  # Rotten Tomatoes as Jellyfin has it, for Tentacle's pages
             if row is not None and it.get("CriticRating"):
                 row.rt_score = int(it["CriticRating"])
@@ -240,6 +251,16 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
         db.commit()
     counts["rt_due"] = max(0, len(rt_due) - rt_limit)
     return counts
+
+
+def scores_for(db, media_type: str, tmdb_id) -> dict:
+    """{"imdb_rating", "rt_score"} for Tentacle's own pages; a score Tentacle
+    doesn't have is None (the page hides it)."""
+    row = db.query(ImdbRating).filter(ImdbRating.media_type == media_type,
+                                      ImdbRating.tmdb_id == tmdb_id).first() if tmdb_id else None
+    rating = row.rating if row and row.rating and row.rating > 0 else None
+    rt = row.rt_score if row and row.rt_score and media_type == "movie" else None
+    return {"imdb_rating": rating, "rt_score": rt}
 
 
 def run_scheduled():

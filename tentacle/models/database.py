@@ -724,6 +724,8 @@ class ImdbRating(Base):
     __tablename__ = "imdb_ratings"
     id = Column(Integer, primary_key=True, autoincrement=True)
     imdb_id = Column(String, nullable=False, unique=True, index=True)
+    media_type = Column(String, nullable=True)         # "movie" | "series": the title it was last seen on
+    tmdb_id = Column(Integer, nullable=True, index=True)
     rating = Column(Float, nullable=True)              # IMDb's aggregate rating; None = IMDb has none
     fetched_at = Column(DateTime, nullable=True)       # when IMDb was last asked
     rt_score = Column(Integer, nullable=True)          # Rotten Tomatoes %, as Jellyfin's CriticRating has it
