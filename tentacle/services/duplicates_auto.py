@@ -43,7 +43,7 @@ import json
 import logging
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -70,6 +70,10 @@ SETTING_LAST = "duplicates_rule_last"
 DEFAULT_CAP = 10
 RUN_MINUTES = 15
 MAX_LISTED = 300           # decisions kept in the summary
+# A pair someone is watching waits (#1242), but a session that never closes
+# doesn't hold it for ever. Setting duplicates_playing:<dup id> = first seen.
+PLAYING_HOLD_MAX = timedelta(days=1)
+PLAYING_PREFIX = "duplicates_playing:"
 
 KEEP_DOWNLOAD, KEEP_STREAM, SKIP = "keep_download", "keep_stream", "skip"
 RESOLUTION = {KEEP_DOWNLOAD: "keep_radarr", KEEP_STREAM: "keep_vod"}
@@ -128,6 +132,8 @@ class _Facts:
         self._qbit_error = None
         self._played = None
         self._played_error = None
+        self._playing = None
+        self._playing_error = None
         bad = {}
         for e in db.query(StreamHealth).all():
             key = (e.media_type, e.tmdb_id)
@@ -216,6 +222,114 @@ class _Facts:
                 names.add(_name(item.get("Path")))
         names.discard("")
         return names
+
+
+    def playing(self) -> set:
+        """{(media_type, tmdb_id)} of every film and show (any episode) a
+        Jellyfin session has as its NowPlayingItem, paused included; raises
+        when the sessions can't be read."""
+        if self._playing is None and self._playing_error is None:
+            try:
+                self._playing = self._read_playing()
+            except Exception as e:
+                logger.warning(f"[Duplicates rule] could not read what Jellyfin is playing: {e}")
+                self._playing_error = str(e) or "unreadable"
+        if self._playing is None:
+            raise RuntimeError(self._playing_error)
+        return self._playing
+
+    def _read_playing(self) -> set:
+        url, key = get_setting(self.db, "jellyfin_url", ""), get_setting(self.db, "jellyfin_api_key", "")
+        if not (url and key):
+            return set()        # no Jellyfin: nothing plays through it
+        from services.jellyfin import JellyfinService
+        return playing_titles(JellyfinService(url, key))
+
+
+def playing_titles(jf) -> set:
+    """{(media_type, tmdb_id)} of what Jellyfin's sessions are playing: a
+    film by its own TMDB id, an episode by its show's. Raises when the
+    sessions or the items can't be read."""
+    from services.duplicates import _JF_TIMEOUT
+    r = jf.session.get(f"{jf.url}/Sessions", timeout=_JF_TIMEOUT)
+    r.raise_for_status()
+    sessions = r.json()
+    if not isinstance(sessions, list):
+        raise RuntimeError("Jellyfin's sessions aren't a list")
+    ids = set()
+    for s in sessions:
+        item = (s.get("NowPlayingItem") if isinstance(s, dict) else None) or {}
+        for k in ("Id", "SeriesId"):
+            if item.get(k):
+                ids.add(str(item[k]))
+    if not ids:
+        return set()
+    r = jf.session.get(f"{jf.url}/Items", params={"Ids": ",".join(sorted(ids)), "Fields": "ProviderIds",
+                                                  "EnableImages": "false", "EnableUserData": "false"},
+                       timeout=_JF_TIMEOUT)
+    r.raise_for_status()
+    out = set()
+    for it in (r.json() or {}).get("Items") or []:
+        kind = {"Movie": "movie", "Series": "series"}.get(it.get("Type"))
+        tmdb = (it.get("ProviderIds") or {}).get("Tmdb")
+        if kind and tmdb and str(tmdb).isdigit():
+            out.add((kind, int(tmdb)))
+    return out
+
+
+def _playing_key(dup_id: int) -> str:
+    return f"{PLAYING_PREFIX}{dup_id}"
+
+
+def held_while_playing(db, dup, facts: _Facts, now: Optional[datetime] = None) -> Optional[str]:
+    """Why an automatic resolve of this pair waits, or None. Deleting either
+    copy while someone plays it leaves Jellyfin unable to save the position
+    (the item is gone after the next scan: FOREIGN KEY constraint failed,
+    #1242), so a pair whose film, or any episode of whose show, is a
+    session's NowPlayingItem is taken on a later run. Sessions unreadable:
+    wait. A session that never closes holds it for PLAYING_HOLD_MAX at most."""
+    try:
+        playing = facts.playing()
+    except Exception:
+        return "not sure: Jellyfin couldn't say whether someone is watching it"
+    key = _playing_key(dup.id)
+    kind = "movie" if dup.media_type == "movie" else "series"
+    if (kind, dup.tmdb_id) not in playing:
+        _forget_playing(db, key)
+        return None
+    now = now or datetime.utcnow()
+    try:
+        since = datetime.fromisoformat(get_setting(db, key, "") or "")
+    except ValueError:
+        since = None
+    if since is None:
+        since = now
+        set_setting(db, key, now.isoformat())
+        db.commit()
+    if now - since >= PLAYING_HOLD_MAX:
+        logger.info(f"[Duplicates rule] tmdb:{dup.tmdb_id}: still playing after "
+                    f"{PLAYING_HOLD_MAX.days} day(s), resolved anyway")
+        _forget_playing(db, key)
+        return None
+    return "someone is watching it: taken on a later run"
+
+
+def _forget_playing(db, key: str) -> None:
+    from models.database import Setting
+    if db.query(Setting).filter(Setting.key == key).delete():
+        db.commit()
+
+
+def _forget_stale_playing(db) -> None:
+    """Hold marks of pairs no longer pending (resolved by hand meanwhile)."""
+    from models.database import Setting
+    pending = {_playing_key(d.id) for d in _pending(db)}
+    stale = [s for s in db.query(Setting).filter(Setting.key.like(f"{PLAYING_PREFIX}%")).all()
+             if s.key not in pending]
+    for s in stale:
+        db.delete(s)
+    if stale:
+        db.commit()
 
 
 def _name(path: Optional[str]) -> str:
@@ -430,7 +544,15 @@ def _run(db, rule: str, confirm: Optional[int]) -> dict:
     from routers.duplicates import _resolve_lock, _current_resolution, _resolve
     limit = cap(db)
     facts = _Facts(db)
-    decisions = [decide(db, d, rule, facts) for d in _pending(db)]
+    pending = _pending(db)
+    decisions = [decide(db, d, rule, facts) for d in pending]
+    _forget_stale_playing(db)
+    by_id = {d.id: d for d in pending}
+    for d in decisions:
+        if d["action"] != SKIP:
+            held = held_while_playing(db, by_id[d["dup_id"]], facts)
+            if held:
+                d.update(action=SKIP, why=held)
     changes = [d for d in decisions if d["action"] != SKIP]
     if len(changes) > limit and not (confirm is not None and len(changes) <= confirm):
         before = last_run(db) or {}

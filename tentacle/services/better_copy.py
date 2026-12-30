@@ -19,7 +19,8 @@ an ordinary request (routers/lists.add_to_radarr: approvals, the requester's
   path as the Duplicates page (routers/duplicates._resolve): users' watched
   state and progress move to the download, the .strm/.nfo go, the row becomes
   a download so the nightly sync doesn't write the stream back, and the
-  Deletion Log says "better-copy".
+  Deletion Log says "better-copy". Not while someone is watching the film
+  (duplicates_auto.held_while_playing, #1242): then on a later run.
 - when nothing is found in NOT_FOUND_AFTER, the person who asked is told once;
   the stream plays as before and Radarr keeps looking. A request cancelled
   (Radarr no longer lists the film) is forgotten, and can be made again.
@@ -225,7 +226,7 @@ def settle(db, tmdb_id: Optional[int] = None) -> int:
     page is taken as it is. Returns how many this resolved."""
     from fastapi import HTTPException
     from routers.duplicates import _current_resolution, _resolve, _resolve_lock
-    from services.duplicates_auto import KEEP_DOWNLOAD, _Facts, decide
+    from services.duplicates_auto import KEEP_DOWNLOAD, _Facts, decide, held_while_playing
     done, facts = 0, None
     for tid, st in _asked(db, tmdb_id):
         row = db.query(Movie).filter(Movie.tmdb_id == tid).first()
@@ -244,6 +245,10 @@ def settle(db, tmdb_id: Optional[int] = None) -> int:
         verdict = decide(db, dup, "download", facts)
         if verdict["action"] != KEEP_DOWNLOAD:
             logger.info(f"[Better copy] tmdb:{tid}: not yet ({verdict['why']})")
+            continue
+        held = held_while_playing(db, dup, facts)
+        if held:
+            logger.info(f"[Better copy] tmdb:{tid}: not yet ({held})")
             continue
         with _resolve_lock:
             if _current_resolution(db, dup.id) != "pending":
