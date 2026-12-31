@@ -500,6 +500,13 @@ read that row.
   `_keeps_its_film()`): a new row would be a new Jellyfin series, every
   user's watched state gone. A wrong row is fixed by hand; a listing whose
   episodes aren't the row's (a reused series id) still moves (#796).
+- A show listing whose provider TMDB id names a show titled exactly as the
+  label is that show (`_named_by_provider()`), also when an older sync
+  imported it as a namesake: "NICK - Rugrats" has no year, and the search
+  answers 1991 for the 2021 remake. Not when the label's year disagrees, nor
+  when the listing has episodes that show lacks and the found one has. The
+  wrong row goes with the ordinary prune; one that still has a listing of its
+  own only loses the other show's episodes (`_drop_moved_episodes()`).
 - **Other-language versions** (#957, `services/dub_versions.py`), after
   the films, Xtream only, never failing the run: the household's versions
   are every person's "Films in" language minus the languages of the

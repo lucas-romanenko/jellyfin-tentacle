@@ -29,7 +29,7 @@ from services.nfo import write_movie_nfo, write_series_nfo, make_folder_name, vo
 from services.cleaner import clean_title
 from services.m3u_parser import episode_from_title, container_from_url
 from services.duplicates import delete_vod_files, convert_record_to_downloaded
-from services.media_files import delete_movie_files, delete_series_files, MEDIA_SUFFIXES
+from services.media_files import delete_movie_files, delete_series_files, _delete_subtitles, MEDIA_SUFFIXES
 from services.one_series import season_dir_for, season_folders, stream_file_of
 from services.tagger import compute_tags, get_list_tags_for_tmdb_id, apply_tag_rules
 from services.exceptions import (ProviderConnectionError, ProviderDataError, ProviderRefusedError,
@@ -3880,6 +3880,65 @@ def _row_plays_listing(record: Series, refs: set):
     return False if told else None
 
 
+def _episodes_beyond(episodes, details) -> Optional[int]:
+    """How many of a listing's episodes the TMDB show does not have (specials
+    aside), or None when either side says nothing."""
+    if isinstance(episodes, list):
+        episodes = {"1": episodes}
+    if not episodes or not details or details.get("seasons") is None:
+        return None
+    has = {s.get("season_number"): s.get("episode_count") or 0 for s in details["seasons"]}
+    beyond = 0
+    for season, eps in episodes.items():
+        if isinstance(eps, list) and eps and isinstance(eps[0], list):
+            eps = eps[0]
+        for ep in eps if isinstance(eps, list) else []:
+            try:
+                season_num, num = int(season), int(ep.get("episode_num") or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if season_num > 0 and num > has.get(season_num, 0):
+                beyond += 1
+    return beyond
+
+
+def _drop_moved_episodes(record: Series, refs: set, slots: "_EpisodeSlots", client) -> int:
+    """Take a listing that turned out to be another show (which has its episodes
+    now) out of this show's folder: a file playing it is repointed when a
+    listing of this show offers that episode, else deleted, parked or not."""
+    if not record.strm_path or record.strm_disabled or Path(record.strm_path) in slots.unsure:
+        return 0
+    def own_subtitles(strm):
+        """The subtitles we wrote for the other show's episode, unless a download has them."""
+        if strm.suffix == ".strm" and not any(f.stem == strm.stem and f.suffix.lower() in MEDIA_SUFFIXES - {".strm"}
+                                              for f in strm.parent.iterdir()):
+            _delete_subtitles(strm)
+
+    dropped = 0
+    for pattern in ("Season */*.strm", "Season */*.strm.parked"):
+        for strm in list(Path(record.strm_path).glob(pattern)):
+            try:
+                ref = _play_ref(strm.read_text(encoding="utf-8").strip(), unwrap=True)
+                if ref not in refs or _strm_plays_other_provider(strm, client):
+                    continue
+                offered = slots.offers.get(strm)
+                if offered:
+                    if not any(_play_ref(url) == ref for _, url in offered):
+                        _write_strm(strm, offered[0][1])
+                        chown_path(strm)
+                        own_subtitles(strm)
+                        dropped += 1
+                    continue
+                own_subtitles(strm)
+                strm.unlink()
+                dropped += 1
+                if not any(strm.parent.iterdir()):
+                    strm.parent.rmdir()
+            except (OSError, UnicodeDecodeError) as e:
+                logger.warning(f"[Sync] Could not remove {strm.name}: {e}")
+    return dropped
+
+
 def _place_relabelled_series(db: Session, client, provider: Provider, stats: dict, seen_ids_all: set,
                              unplaced: list, met: dict, slots: "_EpisodeSlots") -> None:
     """#621, the series counterpart of #262: a listing no label placed (no
@@ -4020,12 +4079,67 @@ def _sync_series(
 
     # Which of our rows each listing was placed on before (#621 ids; ids two rows share are left out)
     listing_row, shared_listing = {}, set()
+    listing_rows = {}   # series id -> every row of ours it was placed on
+    moved = {}          # tmdb_id a listing left -> what that listing's episodes play
     for tid, ids in db.query(Series.tmdb_id, Series.provider_series_ids).filter(
             Series.provider_id == provider.id).all():
         for sid in ids or []:
             if sid in listing_row and listing_row[sid] != tid:
                 shared_listing.add(sid)
             listing_row[sid] = tid
+            listing_rows.setdefault(sid, set()).add(tid)
+
+    def _named_by_provider(series, clean_name, year, found_id):
+        """The show the provider's TMDB id names, when the label alone found
+        another one, tonight or on the night it was imported: (metadata, series info, rows it leaves), else (None, info
+        if read, False). "NICK - Rugrats" is the 2021 show by its id; the
+        search, with no year to go by, answers the better known one of 1991.
+
+        The id counts only when its show is titled exactly as the label (and is
+        of the label's year, if it has one), and not when the listing holds
+        episodes that show doesn't have and the found one does: ids are
+        sometimes a namesake's. An imported listing moves too, as films do
+        when the id names the new film (_keeps_its_film): its row plays the
+        wrong show. Raises TMDBConnectionError when TMDB can't be asked."""
+        hint = _provider_tmdb_hint(series)
+        if hint is None or not isinstance(found_id, int) or found_id <= 0:
+            return None, None, False
+        rows = listing_rows.get(str(series.get("series_id")), set())
+        if hint == found_id and not rows - {hint}:
+            return None, None, False   # the usual case: the name and the id agree
+        left = {t for t in rows | {found_id} if t != hint and t in existing_provider_tmdb_ids}
+        settled = hint in rows and hint in existing_provider_tmdb_ids   # moved on an earlier night
+        details = getattr(tmdb, "get_series_details", None)
+        if not callable(details):
+            return None, None, False
+        named = {"tmdb_id": hint}
+        if not settled:
+            tl = getattr(tmdb, "_tl", None)
+            if tl is not None:
+                tl.failed = False  # get_series_details doesn't reset it
+            named = details(hint)
+            if not named:
+                failed = getattr(tmdb, "_lookup_failed", None)
+                if callable(failed) and failed():
+                    raise TMDBConnectionError(f"TMDB lookup of show {hint} did not complete")
+                return None, None, False
+            if named.get("tmdb_id") != hint or _plain_title(named.get("title")) != _plain_title(clean_name) \
+                    or (year and str(year) != str(named.get("year"))):
+                return None, None, False
+        try:
+            info = client.get_series_info(series.get("series_id")) or {}
+        except Exception:
+            return ({"tmdb_id": hint}, None, False) if settled else (None, None, False)
+        if not settled:
+            beyond = _episodes_beyond(info.get("episodes"), named)
+            others = [_episodes_beyond(info.get("episodes"), details(t))
+                      for t in (rows | {found_id}) - {hint}] if beyond else []
+            if any(n is not None and n < beyond for n in others):
+                return None, info, False
+        refs = _episode_refs(client, info.get("episodes"))
+        for tid in left:
+            moved.setdefault(tid, set()).update(refs)
+        return named, info, bool(rows - {hint})
 
     def _keeps_its_show(series, found_id):
         """#796, the series twin of _keeps_its_film (#310): when TMDB now
@@ -4180,13 +4294,32 @@ def _sync_series(
             idx = item_idx - 1
 
             metadata = tmdb_results.get(idx)
+            found_id = metadata.get("tmdb_id") if metadata else known_id
+            try:
+                named, listing_info, has_moved = _named_by_provider(series, clean_name, year, found_id)
+            except TMDBConnectionError:
+                named, listing_info, has_moved = None, None, False
+                if found_id not in existing_provider_tmdb_ids:
+                    # A new show, maybe under the wrong name: import it when TMDB can tell
+                    fetch_ok = False
+                    cat_lookup_failed = True
+                    unplaced.append((series, cat.source_tag))
+                    cat_skipped += 1
+                    stats["skipped"] += 1
+                    continue
+            if named:
+                metadata = named
+                if named["tmdb_id"] not in existing_provider_tmdb_ids:
+                    logger.info(f"[Sync] '{raw_name}' (series {series.get('series_id')}) is '{named.get('title')}' "
+                                f"({named.get('year')}, TMDB {named['tmdb_id']}) by the provider's TMDB id, "
+                                f"not TMDB {found_id}")
             if not metadata and known_id:
                 if known_id in existing_provider_tmdb_ids or known_id in seen_tmdb_ids:
                     _merge_source_tag(known_id, "series", cat.source_tag, provider.id, db)
                     seen_ids_all.add(known_id)
                     _met(known_id, series)
                     # Existing VOD series — back-fill any new seasons/episodes
-                    _backfill_series_episodes(client, series, known_id, provider, db, slots)
+                    _backfill_series_episodes(client, series, known_id, provider, db, slots, series_info=listing_info)
                     cat_existing += 1
                     stats["existing"] += 1
                     if item_idx % 10 == 0 or item_idx == total_in_cat:
@@ -4221,14 +4354,14 @@ def _sync_series(
                 _merge_source_tag(tmdb_id, "series", cat.source_tag, provider.id, db)
                 _met(tmdb_id, series)
                 # Existing VOD series — back-fill any new seasons/episodes
-                _backfill_series_episodes(client, series, tmdb_id, provider, db, slots)
+                _backfill_series_episodes(client, series, tmdb_id, provider, db, slots, series_info=listing_info)
                 cat_existing += 1
                 stats["existing"] += 1
                 if item_idx % 10 == 0 or item_idx == total_in_cat:
                     logger.info(f"  {cat.category_name} ({item_idx}/{total_in_cat}) — {cat_new} new, {cat_existing} existing")
                 continue
 
-            kept_tid, kept_info = _keeps_its_show(series, tmdb_id)
+            kept_tid, kept_info = _keeps_its_show(series, tmdb_id) if not named else (None, None)
             if kept_tid is not None:
                 seen_ids_all.add(kept_tid)
                 _merge_source_tag(kept_tid, "series", cat.source_tag, provider.id, db)
@@ -4248,7 +4381,7 @@ def _sync_series(
                 _merge_source_tag(tmdb_id, "series", cat.source_tag, provider.id, db)
                 _met(tmdb_id, series)
                 # Existing VOD series — back-fill any new seasons/episodes
-                _backfill_series_episodes(client, series, tmdb_id, provider, db, slots)
+                _backfill_series_episodes(client, series, tmdb_id, provider, db, slots, series_info=listing_info)
                 cat_existing += 1
                 stats["existing"] += 1
                 if item_idx % 10 == 0 or item_idx == total_in_cat:
@@ -4275,8 +4408,13 @@ def _sync_series(
                 continue
 
             now = datetime.utcnow()
+            added = now
+            if has_moved:   # not new to the library: it was there under the other show's name
+                olds = [r[0] for r in db.query(Series.date_added).filter(
+                    Series.tmdb_id.in_(listing_rows.get(str(series.get("series_id")), set()))).all() if r[0]]
+                added = min(olds, default=now)
             list_tags = get_list_tags_for_tmdb_id(tmdb_id, "series", db)
-            tags = compute_tags(cat.source_tag, now, list_tags, recently_added_days, media_type="series")
+            tags = compute_tags(cat.source_tag, added, list_tags, recently_added_days, media_type="series")
 
             # Apply tag rules
             metadata["tags"] = tags
@@ -4287,7 +4425,7 @@ def _sync_series(
 
             try:
                 # Get episode info
-                series_info = client.get_series_info(series.get("series_id"))
+                series_info = listing_info or client.get_series_info(series.get("series_id"))
                 episodes = series_info.get("episodes", {})
                 if isinstance(episodes, list):
                     episodes = {"1": episodes}
@@ -4327,7 +4465,8 @@ def _sync_series(
                     adopted.source_tag = adopted.source_tag or cat.source_tag
                     _met(tmdb_id, series)
                     existing_provider_tmdb_ids.add(tmdb_id)
-                    known_titles[lookup_key] = tmdb_id
+                    if not named:   # the label alone doesn't name this show
+                        known_titles[lookup_key] = tmdb_id
                     cat_existing += 1
                     stats["existing"] += 1
                     logger.info(f"[Sync] '{title}' was downloaded only; its {ep_count} VOD episode(s) are written "
@@ -4350,13 +4489,14 @@ def _sync_series(
                     nfo_path=str(nfo_file),
                     source_tag=cat.source_tag,
                     tags=tags,
-                    date_added=now,
+                    date_added=added,
                 )
                 db.add(series_record)
                 _met(tmdb_id, series)
 
                 existing_provider_tmdb_ids.add(tmdb_id)
-                known_titles[lookup_key] = tmdb_id
+                if not named:   # the label alone doesn't name this show
+                    known_titles[lookup_key] = tmdb_id
                 cat_new += 1
                 stats["new"] += 1
 
@@ -4432,6 +4572,15 @@ def _sync_series(
     # repoint episodes only when every listing was read, as for films (#263).
     if fetch_ok:
         slots.settle(client)
+        db.commit()   # the subtitles below are deleted through a session of their own
+        # A show that lost a listing to its namesake but is still listed keeps
+        # its own episodes only; one no listing is left of goes with the prune.
+        for tid in set(moved) & set(met):
+            record = db.query(Series).filter(Series.tmdb_id == tid, Series.provider_id == provider.id).first()
+            dropped = _drop_moved_episodes(record, moved[tid], slots, client) if record else 0
+            if dropped:
+                logger.info(f"[Sync] '{record.title}' (TMDB {tid}): took out {dropped} episode(s) of another "
+                            f"show with the same name")
 
     logger.info(
         f"Series complete: {stats['new']} new, {stats['existing']} existing, "
