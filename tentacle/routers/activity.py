@@ -1314,11 +1314,20 @@ def get_activity(request: Request, db: Session = Depends(get_db),
     # ▶ Play / Open in Jellyfin on what is ready to watch (services/watch_links.py)
     from services import watch_links
     recently_downloaded = watch_links.linker(db, request, user).attach(recently_downloaded)
+    # The viewer's own requests waiting for a yes or declined lately (the
+    # apps' "Your requests"; Tentacle web reads /api/requests/mine).
+    from services import approvals
+    try:
+        my_requests = approvals.for_activity(db, user)
+        approver = approvals.approver_name(db) if my_requests else ""
+    except Exception as e:
+        logger.debug(f"Activity: requests failed: {e}")
+        my_requests, approver = [], ""
     # for_names: items carry "for" (whose it is) only when it's someone else's;
     # clients from before it show requested_by instead.
     return {"downloads": downloads, "searching": searching, "unreleased": unreleased,
             "recently_downloaded": recently_downloaded, "problems": problems, "coming_up": coming_up,
-            "for_names": True}
+            "for_names": True, "requests": my_requests, "request_approver": approver}
 
 
 # ── Actions on requested titles: search again / remove ────────────────────

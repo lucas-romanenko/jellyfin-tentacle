@@ -239,6 +239,16 @@ def listing(db: Session, *, user: Optional[TentacleUser] = None, days: int = 30)
             "decided": [as_dict(r, names) for r in decided]}
 
 
+def for_activity(db: Session, user: Optional[TentacleUser]) -> list:
+    """This person's own requests for Activity on every client: the waiting
+    ones, then the ones declined in the last SHOW_DECIDED_DAYS (the same rows
+    Tentacle web's "Your requests" shows)."""
+    if user is None:
+        return []
+    d = listing(db, user=user, days=SHOW_DECIDED_DAYS)
+    return d["pending"] + [r for r in d["decided"] if r["status"] == "declined"]
+
+
 def pending_count(db: Session) -> int:
     return db.query(MediaRequest).filter(MediaRequest.status == "pending").count()
 
