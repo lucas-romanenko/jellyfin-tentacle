@@ -37,7 +37,7 @@ class YourRequests(_Db):
 
         req(self.kid, "Waiting One", "pending")
         req(self.kid, "Said No", "declined", days_ago=2, note="Too scary")
-        req(self.kid, "Old No", "declined", days_ago=20)
+        req(self.kid, "Old No", "declined", days_ago=40)
         req(self.kid, "Got It", "approved", days_ago=1)
         req(self.kid, "Broke", "failed", days_ago=1, note="Radarr down")
         req(self.other, "Someone Else", "pending")

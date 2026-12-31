@@ -1321,7 +1321,7 @@ def get_activity(request: Request, db: Session = Depends(get_db),
         my_requests = approvals.for_activity(db, user)
         approver = approvals.approver_name(db) if my_requests else ""
     except Exception as e:
-        logger.debug(f"Activity: requests failed: {e}")
+        logger.warning(f"Activity: requests failed: {e}")
         my_requests, approver = [], ""
     # for_names: items carry "for" (whose it is) only when it's someone else's;
     # clients from before it show requested_by instead.

@@ -241,11 +241,11 @@ def listing(db: Session, *, user: Optional[TentacleUser] = None, days: int = 30)
 
 def for_activity(db: Session, user: Optional[TentacleUser]) -> list:
     """This person's own requests for Activity on every client: the waiting
-    ones, then the ones declined in the last SHOW_DECIDED_DAYS (the same rows
-    Tentacle web's "Your requests" shows)."""
+    ones, then the lately declined ones (the same rows, from the same call, as
+    Tentacle web's "Your requests" via /api/requests/mine)."""
     if user is None:
         return []
-    d = listing(db, user=user, days=SHOW_DECIDED_DAYS)
+    d = listing(db, user=user)
     return d["pending"] + [r for r in d["decided"] if r["status"] == "declined"]
 
 
