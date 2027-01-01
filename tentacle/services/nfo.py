@@ -104,7 +104,7 @@ def kept_rating(nfo_path: Path, metadata: dict):
 
 def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
     """Make an existing NFO's <rating> the IMDb score (or 0), changing
-    nothing else but dropping <votes> (TMDB's vote count). The line goes
+    nothing else but dropping the top-level <votes> (TMDB's vote count). The line goes
     last, after any <ratings> block Radarr/Sonarr or Jellyfin wrote, so it is
     the one Jellyfin keeps. "written", "same" when it already says that,
     "skipped" when the file isn't one Tentacle can change (no </movie> or
@@ -117,7 +117,10 @@ def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
     if close_tag is None:
         return "skipped"
     line = rating_line(imdb_rating)
-    stripped = _RATING_LINE.sub("", original)
+    # Top-level lines only: a <ratings> block (Radarr's, Sonarr's) keeps its
+    # own <votes>
+    parts = re.split(r"(<ratings>.*?</ratings>)", original, flags=re.DOTALL)
+    stripped = "".join(p if p.startswith("<ratings>") else _RATING_LINE.sub("", p) for p in parts)
     i = stripped.rindex(close_tag)
     head = stripped[:i].rstrip(" \t")
     content = head + ("" if head.endswith("\n") else "\n") + line + "\n" + stripped[i:]

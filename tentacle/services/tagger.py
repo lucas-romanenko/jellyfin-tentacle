@@ -160,16 +160,12 @@ def apply_tag_rules(
     return matched_tags
 
 
-def _imdb_rating(row, media_type: str, db) -> Optional[float]:
-    """The title's IMDb score (services/ratings.py): a rule's "rating" is the
-    one every Tentacle client shows. All scores are read once per session."""
-    if db is None:
-        from sqlalchemy.orm import object_session
-        try:
-            db = object_session(row)
-        except Exception:
-            db = None
-    if db is None or not getattr(row, "tmdb_id", None):
+def imdb_score(db, media_type: str, tmdb_id) -> Optional[float]:
+    """A title's IMDb score (services/ratings.py), None when not known yet: a
+    tag rule's "rating" is the one every Tentacle client shows, for every
+    caller alike (sync, Radarr/Sonarr, the nightly pass). All scores are read
+    once per session."""
+    if db is None or not tmdb_id:
         return None
     scores = db.info.get("tagger_imdb_scores")
     if scores is None:
@@ -177,7 +173,17 @@ def _imdb_rating(row, media_type: str, db) -> Optional[float]:
         scores = {(k, t): r for k, t, r in db.query(ImdbRating.media_type, ImdbRating.tmdb_id,
                                                     ImdbRating.rating) if t and r}
         db.info["tagger_imdb_scores"] = scores
-    return scores.get((media_type, row.tmdb_id))
+    return scores.get((media_type, tmdb_id))
+
+
+def _imdb_rating(row, media_type: str, db) -> Optional[float]:
+    if db is None:
+        from sqlalchemy.orm import object_session
+        try:
+            db = object_session(row)
+        except Exception:
+            db = None
+    return imdb_score(db, media_type, getattr(row, "tmdb_id", None))
 
 
 def rule_metadata(row, media_type: str, db=None) -> dict:

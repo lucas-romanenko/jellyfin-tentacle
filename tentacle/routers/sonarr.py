@@ -92,7 +92,7 @@ def get_scan_status():
 def write_nfos(db: Session = Depends(get_db)):
     """Force rewrite NFO files for all Sonarr series in the DB"""
     from pathlib import Path
-    from services.tagger import apply_tag_rules, get_list_tags_for_tmdb_id
+    from services.tagger import apply_tag_rules, imdb_score, get_list_tags_for_tmdb_id
 
     sonarr_series_path = media_files.SONARR_MEDIA_ROOT
     logger.info(f"[NFO] Writing series NFOs using base path: {sonarr_series_path}")
@@ -123,7 +123,7 @@ def write_nfos(db: Session = Depends(get_db)):
 
             metadata = {
                 "genres": db_series.genres or [],
-                "rating": db_series.rating or 0,
+                "rating": imdb_score(db, "series", db_series.tmdb_id),
                 "year": db_series.year,
                 "runtime": 0,
             }

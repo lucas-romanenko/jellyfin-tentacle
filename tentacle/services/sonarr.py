@@ -24,7 +24,7 @@ from services.tmdb import TMDBService
 from services.nfo import write_series_nfo, refresh_arr_nfo
 from services import media_files
 from services.media_files import is_vod_arr_path
-from services.tagger import apply_tag_rules, get_list_tags_for_tmdb_id, detect_source_tag_from_studios
+from services.tagger import apply_tag_rules, imdb_score, get_list_tags_for_tmdb_id, detect_source_tag_from_studios
 from services.exceptions import SonarrConnectionError
 from services.logstream import emit_library_event
 from services.arr_add import (
@@ -1188,7 +1188,7 @@ def _scan_sonarr_library(db: Session) -> dict:
 
             metadata = {
                 "genres": db_series.genres or [],
-                "rating": db_series.rating or 0,
+                "rating": imdb_score(db, "series", db_series.tmdb_id),
                 "year": db_series.year,
                 "runtime": 0,
                 "tags": tags,

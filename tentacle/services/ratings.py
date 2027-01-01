@@ -199,21 +199,18 @@ def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime) 
     return "written" if "written" in actions else "again"
 
 
-# Enough of the item for an ItemUpdate body that keeps everything else
-_UPDATE_FIELDS = ("Tags,Genres,Studios,People,ProviderIds,Overview,OriginalTitle,Taglines,DateCreated,"
-                  "CustomRating,ProductionLocations")
-
-
-def update_item_score(jf, item: dict, expected: str) -> str:
-    """A title with no .nfo Tentacle wrote: CommunityRating set through
-    ItemUpdate (Jellyfin's fetchers only fill an empty one, so it stays)."""
-    from services.jellyfin import _item_update_payload
-    full = ((jf.get("/Items", ids=item["Id"], fields=_UPDATE_FIELDS, enableUserData="false",
-                    enableImages="false") or {}).get("Items") or [None])[0]
-    if not full:
-        return "failed"
-    jf.post(f"/Items/{item['Id']}", _item_update_payload(full, CommunityRating=float(expected)))
-    return "updated"
+def update_item_score(svc, item: dict, expected: str) -> str:
+    """A title with no .nfo Tentacle can change: CommunityRating set through
+    ItemUpdate (services/jellyfin.set_item_community_rating; Jellyfin's
+    fetchers only fill an empty one, so it stays)."""
+    if svc is None:
+        return "no_user"
+    from services.jellyfin import JellyfinUnavailable
+    try:
+        ok = svc.set_item_community_rating(item["Id"], float(expected))
+    except JellyfinUnavailable:
+        ok = False
+    return "updated" if ok else "failed"
 
 
 def _newest(items: list) -> str:
@@ -222,8 +219,10 @@ def _newest(items: list) -> str:
 
 def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: float = BATCH_PAUSE,
              fetch_limit: int = FETCH_PER_PASS, apply_limit: int = APPLY_PER_PASS,
-             rt_limit: int = RT_PER_PASS) -> dict:
-    """One pass over the titles Tentacle manages. Counts by action."""
+             rt_limit: int = RT_PER_PASS, svc=None) -> dict:
+    """One pass over Jellyfin's films and shows. `svc` (a JellyfinService
+    with the admin user) sets the score on titles with no .nfo Tentacle can
+    change. Counts by action."""
     now = now or datetime.utcnow()
     nfos = _nfo_paths(db)
     titles = {}
@@ -257,10 +256,10 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
                 counts["apply_due"] = counts.get("apply_due", 0) + 1
                 continue
             try:
-                if managed:
-                    action = apply_score(jf, items, nfos[key], expected, now)
-                else:
-                    action = update_item_score(jf, items[0], expected)
+                action = apply_score(jf, items, nfos[key], expected, now) if managed else "no_nfo"
+                if action == "no_nfo":      # no .nfo of ours on disk: straight into Jellyfin
+                    acts = [update_item_score(svc, it, expected) for it in items if _shown(it) != expected]
+                    action = next((a for a in ("failed", "no_user") if a in acts), "updated")
             except requests.RequestException as e:
                 logger.debug(f"[Ratings] {key}: {e}")
                 action = "failed"
@@ -301,23 +300,33 @@ def scores_for(db, media_type: str, tmdb_id) -> dict:
 
 def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
                   fetch=fetch_imdb) -> dict:
-    """scores_for(), and for a title Tentacle has never asked IMDb about
-    (Discover: not in the library) IMDb asked once now and kept, so its
-    modal shows the IMDb score too. IMDb down = no score, never an error."""
+    """scores_for(), and for a title Tentacle hasn't asked IMDb about this
+    week (Discover: not in the library, so the pass never sees it) IMDb
+    asked now and kept, so its modal shows the IMDb score too. IMDb down =
+    the score kept before, never an error."""
     found = scores_for(db, media_type, tmdb_id)
-    if found["imdb_rating"] or not _IMDB_ID.match(imdb_id or ""):
+    if not _IMDB_ID.match(imdb_id or ""):
         return found
-    if db.query(ImdbRating).filter(ImdbRating.imdb_id == imdb_id).first():
-        return found        # asked before; the weekly pass keeps it fresh
+    row = db.query(ImdbRating).filter(ImdbRating.imdb_id == imdb_id).first()
+    now = datetime.utcnow()
+    if row is not None and (row.fetched_at or datetime.min) > now - timedelta(days=REFETCH_DAYS):
+        return found        # asked this week
+    if row is None and found["imdb_rating"]:
+        return found        # the pass keeps it fresh
     try:
         score = fetch([imdb_id])
     except Exception:
         return found
     if imdb_id not in score:
         return found
-    db.add(ImdbRating(imdb_id=imdb_id, media_type=media_type, tmdb_id=tmdb_id,
-                      rating=score[imdb_id], fetched_at=datetime.utcnow()))
-    db.commit()
+    try:
+        if row is None:
+            row = ImdbRating(imdb_id=imdb_id, media_type=media_type, tmdb_id=tmdb_id)
+            db.add(row)
+        row.rating, row.fetched_at = score[imdb_id], now
+        db.commit()
+    except Exception:       # stored at the same moment by another request
+        db.rollback()
     return {**found, "imdb_rating": score[imdb_id] or None}
 
 
@@ -355,7 +364,11 @@ def run_scheduled():
         jf = jellyfin_for(db)
         if jf is None:
             return
-        counts = run_pass(db, jf)
+        from models.database import get_setting
+        from services.jellyfin import JellyfinService
+        user = get_setting(db, "jellyfin_user_id", "")
+        svc = JellyfinService(jf.url, jf.key, user) if user else None
+        counts = run_pass(db, jf, svc=svc)
         if counts.get("written") or counts.get("updated") or counts.get("rt_asked"):
             logger.info(f"[Ratings] IMDb/Rotten Tomatoes pass: {counts}")
     except Exception as e:

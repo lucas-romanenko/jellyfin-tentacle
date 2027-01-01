@@ -951,7 +951,7 @@ def rematch_movie(db: Session, tmdb_id: int, new_tmdb_id: int, user_name: str = 
 def _rematch_movie(db: Session, tmdb_id: int, new_tmdb_id: int, user_name: Optional[str]) -> dict:
     from services.media_files import delete_movie_files
     from services.nfo import vod_folder_name, write_movie_nfo
-    from services.tagger import apply_tag_rules, get_list_tags_for_tmdb_id
+    from services.tagger import apply_tag_rules, imdb_score, get_list_tags_for_tmdb_id
 
     if new_tmdb_id == tmdb_id:
         raise WrongMatchError(400, "That is the film it is already matched to")
@@ -983,12 +983,12 @@ def _rematch_movie(db: Session, tmdb_id: int, new_tmdb_id: int, user_name: Optio
         raise WrongMatchError(404, "TMDB has no movie with that id")
 
     old_meta = {"tmdb_id": row.tmdb_id, "title": row.title, "year": row.year, "genres": row.genres or [],
-                "rating": row.rating, "runtime": row.runtime}
+                "rating": imdb_score(db, "movie", row.tmdb_id), "runtime": row.runtime}
     source = row.source
     stale = set(get_list_tags_for_tmdb_id(row.tmdb_id, "movie", db)) \
         | set(apply_tag_rules(old_meta, "movie", source, row.source_tag, db))
     tags = [t for t in (row.tags or []) if t not in stale]
-    new_meta = dict(new, tags=tags)
+    new_meta = dict(new, tags=tags, rating=imdb_score(db, "movie", new_tmdb_id))
     for t in list(get_list_tags_for_tmdb_id(new_tmdb_id, "movie", db)) \
             + list(apply_tag_rules(new_meta, "movie", source, row.source_tag, db)):
         if t not in tags:
