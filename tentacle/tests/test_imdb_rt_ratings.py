@@ -68,8 +68,8 @@ class FakeJF:
 
 class FakeSvc:
     """JellyfinService.set_item_community_rating stand-in."""
-    def __init__(self, jf, ok=True):
-        self.jf, self.ok, self.calls = jf, ok, []
+    def __init__(self, jf, ok=True, user_id="u1"):
+        self.jf, self.ok, self.calls, self.user_id = jf, ok, [], user_id
 
     def set_item_community_rating(self, item_id, value):
         self.calls.append((item_id, value))
@@ -426,6 +426,24 @@ class Pass(unittest.TestCase):
         self.assertEqual(jf.posts, [])      # never a raw POST: the service's cascade guard does it
         self._run(jf, now=NOW + timedelta(days=2), svc=svc)
         self.assertEqual(len(svc.calls), 2)     # it stays: nothing more to do
+
+    def test_reads_jellyfin_as_the_user_like_the_clients(self):
+        # Live, 1 Jan 2027: right after a refresh Jellyfin's no-user /Items
+        # list still gave a show's old score from another in-memory copy
+        # while every user-scoped call (what the clients ask) gave the new
+        # one; read without the user, the pass would "fix" it every day
+        class StaleWithoutUser(FakeJF):
+            def get(self, path, **params):
+                out = super().get(path, **params)
+                if params.get("userId") != "u1":
+                    out = dict(out, Items=[dict(i, CommunityRating=6.1) for i in out["Items"]])
+                return out
+        jf = StaleWithoutUser([_item("F", tmdb="99", imdb="tt2", community=6.9, critic=80)])
+        svc = FakeSvc(jf)
+        counts = self._run(jf, svc=svc)
+        self.assertEqual(svc.calls, [])
+        self.assertEqual(jf.posts, [])
+        self.assertFalse(counts.get("updated") or counts.get("written"))
 
     def test_no_admin_user_nothing_written(self):
         jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1)])
