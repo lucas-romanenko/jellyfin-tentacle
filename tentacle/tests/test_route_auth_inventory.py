@@ -50,6 +50,8 @@ ALLOW = {
     ("GET", "/api/youtube/ping"): "liveness",
     ("HEAD", "/api/live/stream/{channel_id}"): "tuner probe",
     ("GET", "/api/live/multiview/{session_id}/stream.ts"): "multi-view picture for a player; the session id is the secret",
+    ("GET", "/api/live/multiview/{session_id}/hls/{audio}/index.m3u8"): "multi-view picture as HLS (web app); the session id is the secret",
+    ("GET", "/api/live/multiview/{session_id}/hls/{audio}/{name}"): "its HLS segments; the session id is the secret",
     ("GET", "/api/live/multiview/{session_id}/web.mp4"): "the same picture for a browser (fMP4); the session id is the secret",
     ("GET", "/api/vod/{kind}/{token_file}"): ".strm playback; signed token (services.vod_tokens)",
     ("HEAD", "/api/vod/{kind}/{token_file}"): ".strm probe; signed token",
