@@ -14,7 +14,9 @@ Covers:
 * the pass: wrong CommunityRating → .nfo + Default refresh, once a day at
   most while Jellyfin hasn't read it; right one → nothing; films with no
   Rotten Tomatoes get one fill-only refresh, not again for 30 days; shows
-  never; titles Tentacle doesn't manage are left; caps per pass.
+  never; a title Tentacle didn't write gets the score through ItemUpdate;
+  caps per pass; the newest titles go first in every queue, so a title
+  that just came in has its score one pass later, ahead of a backlog.
 """
 import logging
 import unittest
@@ -49,19 +51,27 @@ class FakeJF:
 
     def get(self, path, **params):
         assert path == "/Items"
+        if "ids" in params:
+            return {"Items": [dict(it, Genres=["Drama"]) for it in self.items if it["Id"] == params["ids"]]}
         start, limit = int(params["StartIndex"]), int(params["Limit"])
         return {"Items": self.items[start:start + limit], "TotalRecordCount": len(self.items)}
 
     def post(self, path, body=None, **params):
+        if body is not None:
+            self.posts.append((path, body))
+            for it in self.items:
+                if path == f"/Items/{it['Id']}":
+                    it["CommunityRating"] = body["CommunityRating"]
+            return
         self.posts.append((path, params["MetadataRefreshMode"]))
 
 
-def _item(id_, type_="Movie", tmdb="1", imdb="tt0000001", community=None, critic=None):
+def _item(id_, type_="Movie", tmdb="1", imdb="tt0000001", community=None, critic=None, created=""):
     ids = {"Tmdb": tmdb}
     if imdb:
         ids["Imdb"] = imdb
     return {"Id": id_, "Type": type_, "Name": id_, "ProviderIds": ids,
-            "CommunityRating": community, "CriticRating": critic}
+            "CommunityRating": community, "CriticRating": critic, "DateCreated": created}
 
 
 class NfoRating(unittest.TestCase):
@@ -227,18 +237,47 @@ class Pass(unittest.TestCase):
         self._run(jf, now=NOW + timedelta(days=31))
         self.assertEqual(len(jf.posts), 2)
 
-    def test_unmanaged_titles_left_and_caps(self):
+    def test_caps(self):
         nfos = [self._nfo(f"m{i}") for i in range(3)]
         for i, p in enumerate(nfos):
             self._movie(10 + i, p)
         self.db.commit()
-        items = [_item(f"M{i}", tmdb=str(10 + i), imdb="tt1", community=7.0) for i in range(3)]
-        items.append(_item("YT", tmdb="99", imdb="tt1", community=7.0))
-        jf = FakeJF(items)
+        jf = FakeJF([_item(f"M{i}", tmdb=str(10 + i), imdb="tt1", community=7.0) for i in range(3)])
         counts = self._run(jf, apply_limit=2)
         self.assertEqual(counts.get("written"), 2)
         self.assertEqual(counts.get("apply_due"), 1)
-        self.assertNotIn(("/Items/YT/Refresh", "Default"), jf.posts)
+
+    def test_title_tentacle_didnt_write_gets_score_through_item_update(self):
+        jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1, critic=80),
+                     _item("G", tmdb="98", imdb=None, community=5.5)])
+        counts = self._run(jf)
+        self.assertEqual(counts.get("updated"), 2)
+        (path, body), (path2, body2) = jf.posts
+        self.assertEqual((path, body["CommunityRating"], body["Genres"], body["CriticRating"]),
+                         ("/Items/F", 6.9, ["Drama"], 80))
+        self.assertEqual((path2, body2["CommunityRating"]), ("/Items/G", 0.0))
+        self._run(jf, now=NOW + timedelta(days=2))
+        self.assertEqual(len(jf.posts), 2)     # it stays: nothing more to do
+
+    def test_newest_title_jumps_the_backlog(self):
+        """A backlog of old titles and one that came in a minute ago: the new
+        one is asked of IMDb first and fixed in the very next pass."""
+        nfos = [self._nfo(f"old{i}") for i in range(3)] + [self._nfo("new")]
+        for i, p in enumerate(nfos):
+            self._movie(20 + i, p)
+        self.db.commit()
+        self.scores.update({f"tt9{i}": 7.0 for i in range(4)})
+        old = [_item(f"O{i}", tmdb=str(20 + i), imdb=f"tt9{i}", community=6.0,
+                     created=f"2024-01-0{i + 1}T00:00:00Z") for i in range(3)]
+        new = _item("N", tmdb="23", imdb="tt93", community=None, created="2026-12-30T11:59:00Z")
+        jf = FakeJF(old + [new])
+        asked = []
+        counts = R.run_pass(self.db, jf, now=NOW, pause=0, apply_limit=1, rt_limit=0,
+                            fetch=lambda ids: asked.append(list(ids)) or {i: self.scores.get(i) for i in ids})
+        self.assertEqual(asked[0][0], "tt93")
+        self.assertEqual(counts.get("written"), 1)
+        self.assertEqual(jf.posts, [("/Items/N/Refresh", "Default")])
+        self.assertIn("<rating>7.0</rating>", nfos[3].read_text())
 
 
 
