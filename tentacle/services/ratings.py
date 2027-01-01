@@ -147,12 +147,17 @@ def refresh_scores(db, ids: list, now: datetime, limit: int = FETCH_PER_PASS,
 
 # ── Jellyfin ────────────────────────────────────────────────────────────────
 
-def list_items(jf) -> list:
-    """Jellyfin's movies and series with a TMDB id: [(kind, tmdb_id, item)]."""
+def list_items(jf, user_id: str = "") -> list:
+    """Jellyfin's movies and series with a TMDB id: [(kind, tmdb_id, item)].
+    Asked as the user when there is one, like the clients: right after a
+    refresh Jellyfin's no-user list can still give a title's old score from
+    another in-memory copy (seen live on 10.11.8) while every user-scoped
+    call gives the new one."""
     out = []
     start = 0
+    scope = {"userId": user_id} if user_id else {}
     while True:
-        page = jf.get("/Items", IncludeItemTypes="Movie,Series", Recursive="true",
+        page = jf.get("/Items", IncludeItemTypes="Movie,Series", Recursive="true", **scope,
                       Fields="ProviderIds,DateCreated", EnableImages="false", EnableUserData="false",
                       Limit=PAGE, StartIndex=start) or {}
         items = page.get("Items") or []
@@ -265,7 +270,7 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
     now = now or datetime.utcnow()
     nfos = _nfo_paths(db)
     titles = {}
-    for kind, tmdb_id, it in list_items(jf):
+    for kind, tmdb_id, it in list_items(jf, getattr(svc, "user_id", "") or ""):
         # A title Tentacle wrote is one title however many copies it has;
         # any other item stands alone
         key = (kind, tmdb_id) if (kind, tmdb_id) in nfos else (kind, tmdb_id, it.get("Id"))
