@@ -123,7 +123,7 @@ def write_nfos(db: Session = Depends(get_db)):
 
             metadata = {
                 "genres": db_series.genres or [],
-                "rating": imdb_score(db, "series", db_series.tmdb_id),
+                "rating": imdb_score(db, "series", db_series.tmdb_id, db_series.rating),
                 "year": db_series.year,
                 "runtime": 0,
             }

@@ -510,7 +510,7 @@ def _scan_radarr_library(db: Session) -> dict:
 
             metadata = {
                 "genres": db_movie.genres or [],
-                "rating": imdb_score(db, "movie", db_movie.tmdb_id),
+                "rating": imdb_score(db, "movie", db_movie.tmdb_id, db_movie.rating),
                 "year": db_movie.year,
                 "runtime": db_movie.runtime or 0,
                 "tags": tags,

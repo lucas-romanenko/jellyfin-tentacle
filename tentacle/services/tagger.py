@@ -160,20 +160,22 @@ def apply_tag_rules(
     return matched_tags
 
 
-def imdb_score(db, media_type: str, tmdb_id) -> Optional[float]:
-    """A title's IMDb score (services/ratings.py), None when not known yet: a
-    tag rule's "rating" is the one every Tentacle client shows, for every
-    caller alike (sync, Radarr/Sonarr, the nightly pass). All scores are read
-    once per session."""
+def imdb_score(db, media_type: str, tmdb_id, fallback=None) -> Optional[float]:
+    """A title's IMDb score (services/ratings.py) for a tag rule's "rating",
+    the one every Tentacle client shows, for every caller alike (sync,
+    Radarr/Sonarr, the nightly pass). Until IMDb has a score for it (the
+    table fills over the first hours, some titles never get one) `fallback`,
+    the TMDB score the rule used before, so no rule tag comes off or goes on
+    just because the score isn't known yet. All scores read once per session."""
     if db is None or not tmdb_id:
-        return None
+        return fallback
     scores = db.info.get("tagger_imdb_scores")
     if scores is None:
         from models.database import ImdbRating
         scores = {(k, t): r for k, t, r in db.query(ImdbRating.media_type, ImdbRating.tmdb_id,
                                                     ImdbRating.rating) if t and r}
         db.info["tagger_imdb_scores"] = scores
-    return scores.get((media_type, tmdb_id))
+    return scores.get((media_type, tmdb_id)) or fallback
 
 
 def _imdb_rating(row, media_type: str, db) -> Optional[float]:
@@ -183,7 +185,7 @@ def _imdb_rating(row, media_type: str, db) -> Optional[float]:
             db = object_session(row)
         except Exception:
             db = None
-    return imdb_score(db, media_type, getattr(row, "tmdb_id", None))
+    return imdb_score(db, media_type, getattr(row, "tmdb_id", None), getattr(row, "rating", None))
 
 
 def rule_metadata(row, media_type: str, db=None) -> dict:

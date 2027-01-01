@@ -2022,6 +2022,8 @@ var Details = {
         if (html) {
             container.innerHTML = html;
             container.style.display = '';
+            // MDBList's row has IMDb and Rotten Tomatoes itself: not twice
+            this.container.querySelectorAll('.moonfin-score').forEach(function(el) { el.remove(); });
         }
     },
 

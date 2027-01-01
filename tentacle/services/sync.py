@@ -3162,7 +3162,7 @@ def _sync_movies(
 
         # Apply tag rules
         metadata["tags"] = tags
-        rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "movie", tmdb_id)}, "movie",
+        rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "movie", tmdb_id, metadata.get("rating"))}, "movie",
                                     f"provider_{provider.id}", source_tag, db)
         for rt in rule_tags:
             if rt not in tags:
@@ -4419,7 +4419,7 @@ def _sync_series(
 
             # Apply tag rules
             metadata["tags"] = tags
-            rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "series", tmdb_id)}, "series",
+            rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "series", tmdb_id, metadata.get("rating"))}, "series",
                                         f"provider_{provider.id}", cat.source_tag, db)
             for rt in rule_tags:
                 if rt not in tags:

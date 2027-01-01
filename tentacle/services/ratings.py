@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Optional
 
 import requests
+from sqlalchemy.exc import IntegrityError
 
 from models.database import ImdbRating, Movie, Series, SessionLocal
 from services.nfo import rating_value, set_nfo_rating
@@ -72,10 +73,15 @@ def fetch_imdb(ids: list) -> dict:
         return {}
     query = "{ " + " ".join(f'{i}: title(id: "{i}") {{ ratingsSummary {{ aggregateRating }} }}'
                             for i in ids) + " }"
-    data = (_imdb_gql(query) or {}).get("data") or {}
+    answer = _imdb_gql(query) or {}
+    data = answer.get("data") or {}
+    # A title that errored comes back null with an `errors` entry naming it:
+    # unknown, asked again next pass, never stored as "no score"
+    failed = {e["path"][0] for e in answer.get("errors") or []
+              if isinstance(e, dict) and isinstance(e.get("path"), list) and e["path"]}
     out = {}
     for i in ids:
-        if i not in data:
+        if i not in data or (data[i] is None and i in failed):
             continue
         score = ((data.get(i) or {}).get("ratingsSummary") or {}).get("aggregateRating")
         try:
@@ -104,14 +110,20 @@ def refresh_scores(db, ids: list, now: datetime, limit: int = FETCH_PER_PASS,
         except (requests.RequestException, ValueError) as e:
             logger.debug(f"[Ratings] IMDb lookup failed: {e}")
             break
-        for i, score in scores.items():
-            row = rows.get(i)
-            if row is None:
-                row = rows[i] = ImdbRating(imdb_id=i)
-                db.add(row)
-            row.rating, row.fetched_at = score, now
-            stored += 1
-        db.commit()
+        try:
+            for i, score in scores.items():
+                row = rows.get(i)
+                if row is None:
+                    row = rows[i] = ImdbRating(imdb_id=i)
+                    db.add(row)
+                row.rating, row.fetched_at = score, now
+            db.commit()
+            stored += len(scores)
+        except IntegrityError:
+            # A Discover modal stored one of these ids meanwhile: the next
+            # pass asks this batch again
+            db.rollback()
+            rows = {r.imdb_id: r for r in db.query(ImdbRating).all()}
     return stored
 
 
@@ -213,6 +225,12 @@ def update_item_score(svc, item: dict, expected: str) -> str:
     return "updated" if ok else "failed"
 
 
+# Jellyfin item id → when setting its score last failed (user can't see it,
+# Jellyfin refused): not tried again for a day, so failures can't hold up
+# the titles behind them
+_FAILED = {}
+
+
 def _newest(items: list) -> str:
     return max((it.get("DateCreated") or "") for it in items)
 
@@ -252,12 +270,20 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
             if row is not None and it.get("CriticRating"):
                 row.rt_score = int(it["CriticRating"])
         if any(_shown(it) != expected for it in items):
+            if all(_FAILED.get(it["Id"], datetime.min) > now - timedelta(days=1) for it in items):
+                counts["failed_wait"] = counts.get("failed_wait", 0) + 1
+                continue
             if applied >= apply_limit:
                 counts["apply_due"] = counts.get("apply_due", 0) + 1
                 continue
             try:
                 action = apply_score(jf, items, nfos[key], expected, now) if managed else "no_nfo"
-                if action == "no_nfo":      # no .nfo of ours on disk: straight into Jellyfin
+                # No .nfo of ours on disk: straight into Jellyfin. Titles
+                # Tentacle doesn't manage too, and 0 when IMDb has no score:
+                # every client labels CommunityRating IMDb, so a TMDB score
+                # left there would be shown as IMDb's (Lucas, 30 Dec: IMDb and
+                # Rotten Tomatoes only, everywhere; the clients hide 0)
+                if action == "no_nfo":
                     acts = [update_item_score(svc, it, expected) for it in items if _shown(it) != expected]
                     action = next((a for a in ("failed", "no_user") if a in acts), "updated")
             except requests.RequestException as e:
@@ -265,8 +291,9 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
                 action = "failed"
             if action:
                 counts[action] = counts.get(action, 0) + 1
-                if action in ("written", "again", "updated"):
-                    applied += 1
+                applied += 1        # failures too: a title that keeps failing can't flood a pass
+                if action in ("failed", "no_user"):
+                    _FAILED.update((it["Id"], now) for it in items)
             continue
         if key[0] == "movie" and row is not None and not row.rt_score:
             if (row.rt_tried_at or datetime.min) < now - timedelta(days=RT_RETRY_DAYS):
@@ -351,9 +378,12 @@ def attach_scores(db, items: list) -> list:
     """Add imdb_rating and rt_score (None when unknown) to page items that
     carry media_type and tmdb_id."""
     found = scores_map(db, [(i.get("media_type") or "movie", i.get("tmdb_id")) for i in items])
-    none = {"imdb_rating": None, "rt_score": None}
     for i in items:
-        i.update(found.get((i.get("media_type") or "movie", i.get("tmdb_id")), none))
+        got = found.get((i.get("media_type") or "movie", i.get("tmdb_id"))) or {}
+        for k in ("imdb_rating", "rt_score"):
+            # a score already on the item (a Radarr lookup's) stays
+            if i.get(k) is None:
+                i[k] = got.get(k)
     return items
 
 

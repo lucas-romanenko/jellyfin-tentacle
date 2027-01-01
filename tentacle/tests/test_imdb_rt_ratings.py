@@ -133,6 +133,31 @@ class NfoRating(unittest.TestCase):
         self.assertIn(block, p.read_text())
         self.assertIn("<rating>8.0</rating>", p.read_text())
 
+    def test_rewrite_keeps_score_next_to_a_ratings_block(self):
+        from services.nfo import kept_rating
+        d = temp_dir(self)
+        p = Path(d) / "movie.nfo"
+        p.write_text("<movie>\n  <ratings>\n    <rating name=\"imdb\">\n      <value>7.8</value>\n"
+                     "      <votes>9</votes>\n    </rating>\n  </ratings>\n  <rating>7.8</rating>\n</movie>\n")
+        self.assertEqual(kept_rating(p, {}), "7.8")
+
+    def test_file_changed_while_editing_is_left_for_next_pass(self):
+        from unittest import mock
+        d = temp_dir(self)
+        p = Path(d) / "movie.nfo"
+        p.write_text("<movie>\n  <rating>7.6</rating>\n</movie>\n")
+        real = Path.read_text
+        calls = []
+        def read(self_, *a, **k):
+            calls.append(1)
+            if len(calls) == 2:      # sync wrote new tags in between
+                real_text = "<movie>\n  <rating>7.6</rating>\n  <tag>New</tag>\n</movie>\n"
+                Path.write_text(self_, real_text)
+            return real(self_, *a, **k)
+        with mock.patch.object(Path, "read_text", read):
+            self.assertEqual(set_nfo_rating(p, 8.0), "skipped")
+        self.assertIn("<tag>New</tag>", p.read_text())
+
     def test_rating_values(self):
         self.assertEqual(rating_line(None).strip(), "<rating>0</rating>")
         self.assertEqual(rating_line(0).strip(), "<rating>0</rating>")
@@ -162,6 +187,26 @@ class ImdbLookup(unittest.TestCase):
         self.assertEqual(out, {"tt1": 7.8, "tt2": None, "tt3": None})
         self.assertNotIn("bad", sent[0])
 
+    def test_title_that_errored_is_unknown_not_scoreless(self):
+        import routers.lists as L
+        orig = L._imdb_gql
+        L._imdb_gql = lambda q, v=None: {"data": {"tt1": None, "tt2": None},
+                                         "errors": [{"message": "x", "path": ["tt1", "ratingsSummary"]}]}
+        try:
+            self.assertEqual(R.fetch_imdb(["tt1", "tt2"]), {"tt2": None})
+        finally:
+            L._imdb_gql = orig
+
+    def test_id_stored_meanwhile_doesnt_stop_the_pass(self):
+        other = sessionmaker(bind=self.db.get_bind())()
+        def fetch(ids):
+            other.add(mdb.ImdbRating(imdb_id="tt1", rating=5.0, fetched_at=NOW))
+            other.commit()
+            return {i: 7.0 for i in ids}
+        self.assertEqual(R.refresh_scores(self.db, ["tt1", "tt2"], NOW, fetch=fetch, pause=0), 0)
+        self.assertEqual(R.refresh_scores(self.db, ["tt2"], NOW, fetch=lambda ids: {i: 7.0 for i in ids},
+                                          pause=0), 1)
+
     def test_failed_call_stores_nothing_and_weekly_refetch(self):
         def down(ids):
             raise requests.ConnectionError("down")
@@ -182,6 +227,7 @@ class Pass(unittest.TestCase):
         mdb.Base.metadata.create_all(engine)
         self.db = sessionmaker(bind=engine)()
         self.dir = Path(temp_dir(self))
+        R._FAILED.clear()
         self.scores = {"tt1": 8.0, "tt2": 6.9, "tt3": None}
 
     def _nfo(self, name, tag="movie", rating="7.6"):
@@ -285,6 +331,16 @@ class Pass(unittest.TestCase):
         jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1)])
         self.assertEqual(self._run(jf).get("no_user"), 1)
         self.assertEqual(jf.posts, [])
+
+    def test_failing_title_waits_a_day_and_counts_against_the_cap(self):
+        jf = FakeJF([_item(f"F{i}", tmdb=str(90 + i), imdb="tt2", community=6.1) for i in range(3)])
+        svc = FakeSvc(jf, ok=False)
+        self.assertEqual(self._run(jf, svc=svc, apply_limit=2).get("failed"), 2)
+        self.assertEqual(len(svc.calls), 2)
+        counts = self._run(jf, svc=svc, apply_limit=2)
+        self.assertEqual((counts.get("failed_wait"), counts.get("failed")), (2, 1))
+        self._run(jf, now=NOW + timedelta(days=2), svc=svc, apply_limit=5)
+        self.assertEqual(len(svc.calls), 6)
 
     def test_managed_title_without_nfo_on_disk_goes_through_item_update(self):
         self._movie(1, self.dir / "gone.nfo")
@@ -423,7 +479,16 @@ class PagesScores(unittest.TestCase):
         self.db.add(row)
         self.db.commit()
         self.assertEqual(tagger.rule_metadata(row, "movie")["rating"], 8.0)
-        self.assertIsNone(tagger.rule_metadata(mdb.Movie(tmdb_id=1, rating=6.0), "movie")["rating"])
+        # no IMDb score known yet: the TMDB score the rule used before
+        self.assertEqual(tagger.rule_metadata(mdb.Movie(tmdb_id=1, rating=6.0), "movie")["rating"], 6.0)
+        self.assertEqual(tagger.imdb_score(self.db, "movie", 3, 5.5), 5.5)     # IMDb has none
+        self.assertEqual(tagger.imdb_score(self.db, "movie", 9, 7.2), 7.2)     # not asked yet
+
+    def test_attach_scores_keeps_a_lookups_own(self):
+        items = [{"tmdb_id": 42, "media_type": "movie", "imdb_rating": 7.9, "rt_score": 91},
+                 {"tmdb_id": 1, "media_type": "movie", "imdb_rating": None}]
+        R.attach_scores(self.db, items)
+        self.assertEqual([(i["imdb_rating"], i["rt_score"]) for i in items], [(7.9, 91), (8.0, 94)])
 
 
 class PageLabels(unittest.TestCase):

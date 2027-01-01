@@ -97,7 +97,9 @@ def kept_rating(nfo_path: Path, metadata: dict):
         old = Path(nfo_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, TypeError):
         return None
-    if re.search(r"^[ \t]*<votes>", old, re.MULTILINE):
+    # A <ratings> block (Radarr's, Sonarr's) has its own <votes>: not TMDB's
+    top = re.sub(r"<ratings>.*?</ratings>", "", old, flags=re.DOTALL)
+    if re.search(r"^[ \t]*<votes>", top, re.MULTILINE):
         return None
     return nfo_rating(old)
 
@@ -127,8 +129,12 @@ def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
     if content == original:
         return "same"
     try:
+        # Changed since it was read (sync rewrote it with new tags): left for
+        # the next pass rather than written back with the old tags
+        if nfo_path.read_text(encoding="utf-8") != original:
+            return "skipped"
         nfo_path.write_text(content, encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return "skipped"
     return "written"
 
