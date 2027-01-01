@@ -10,6 +10,21 @@ dashboard is a vanilla-JS single-page app (`static/index.html`,
 `static/js/app.js`, `static/js/pages.js`, `static/js/music.js`); one
 container. All routes: [server-api.md](server-api.md).
 
+**The web app at the one address** (`services/web_app.py`, called by
+`main.py` `serve_frontend`): when a Tentacle web app build is present
+(`$TENTACLE_WEB_APP_DIR`, else `webapp/` next to `main.py`, i.e.
+`/app/webapp` in the image; git-ignored), `/` is the app (the Flutter
+build of jellyfin-tentacle-app, its `index.html` with a small script
+injected that sends old dashboard links `/#page` on to `/settings/#page`
+and registers `/sw.js`), its files are served no-cache, and `/config.json`
+tells it the Jellyfin address (`jellyfin_public_url`, else `jellyfin_url`;
+`pluginMode` true, nothing secret). The dashboard lives at `/settings/`
+(`/settings` → 307); any other unknown path → 307 `/settings/`. Flutter's
+own `flutter_service_worker.js` is never served: `sw.js` is the one worker
+(it keeps the app page and the dashboard page apart, `shellKey`). Without
+a build every path is the dashboard as before, and `/settings/` works on
+every install, so links to it are safe. Tests: `tests/test_web_app.py`.
+
 ```
 main.py                 app, lifespan, scheduler (sync_schedule, default "0 3 * * *"), routers
 models/database.py      every model + seed defaults (NON_EMPTY_DEFAULTS)
