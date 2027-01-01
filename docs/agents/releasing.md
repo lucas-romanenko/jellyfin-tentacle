@@ -25,6 +25,16 @@ releases", Lucas's server, private). The GitHub UI can't create one.
   deploy key (secret `MANIFEST_DEPLOY_KEY` of environment `plugin-manifest`,
   which only `plugin-v*` tags may use), which also runs Tests on it.
 
+## The web app in the image
+
+`COPY . .` takes `tentacle/webapp/` into the image when it holds a build of
+the Tentacle web app (jellyfin-tentacle-app, `flutter build web --wasm`,
+its `build/web`); the folder is git-ignored, so CI's images don't have it
+yet and serve the dashboard at `/` as before (`services/web_app.py`). A
+pinned app commit built in Docker Publish comes once the app repo is on
+GitHub and the maintainer says yes; until then a build with the app is
+made by copying `build/web` into `tentacle/webapp/` before `docker build`.
+
 ## Release notes (what a session prepares)
 
 User-visible changes by area, issue numbers in brackets, upgrade notes,

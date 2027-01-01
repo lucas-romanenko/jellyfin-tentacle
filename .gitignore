@@ -33,3 +33,6 @@ site/
 # Stray solution file at repo root (not tracked)
 jellyfin-tentacle.sln
 
+
+# The Tentacle web app build (services/web_app.py): put here by the release, never committed
+tentacle/webapp/

@@ -12,9 +12,13 @@
  *     a page may start one). When the browser has all of it, it is stored
  *     here as the page would (OPFS, else the 'tentacle-offline-files' cache)
  *     and its record in IndexedDB marked saved, page open or not.
+ *   - With the web app at / (services/web_app.py) the dashboard is at
+ *     /settings/: each page is cached under its own key, and the web app's
+ *     files (wasm, scripts, assets) network-first, so it starts offline too
+ *     without ever mixing two builds.
  * Bump CACHE to force all clients to re-fetch the shell after a deploy.
  */
-const CACHE = 'tentacle-shell-v9';
+const CACHE = 'tentacle-shell-v10';
 const SHELL = [
   '/',
   // The Offline page's download worker (static/js/offline.js); the page's
@@ -32,15 +36,28 @@ const SHELL = [
 async function precache() {
   const c = await caches.open(CACHE);
   await c.addAll(SHELL).catch(() => {});
-  try {
-    const res = await fetch('/', { cache: 'no-store' });
-    if (!res.ok) return;
-    const html = await res.clone().text();
-    await c.put('/', res);
-    const urls = new Set([...html.matchAll(/(?:src|href)="(\/static\/[^"]+)"/g)].map((m) => m[1]));
-    await Promise.all([...urls].map((u) => c.add(u).catch(() => {})));
-  } catch (e) { /* offline while installing: the shell list is there */ }
+  for (const page of ['/', '/settings/']) {
+    try {
+      const res = await fetch(page, { cache: 'no-store' });
+      if (!res.ok || res.redirected) continue;
+      const html = await res.clone().text();
+      await c.put(page, res);
+      const urls = new Set([...html.matchAll(/(?:src|href)="(\/static\/[^"]+)"/g)].map((m) => m[1]));
+      await Promise.all([...urls].map((u) => c.add(u).catch(() => {})));
+    } catch (e) { /* offline while installing: the shell list is there */ }
+  }
 }
+
+// The page a navigation is cached under: the dashboard's at /settings/, the
+// web app's (or, without one, the dashboard's) at /.
+function shellKey(pathname) {
+  return pathname === '/settings' || pathname.startsWith('/settings/') ? '/settings/' : '/';
+}
+
+// The web app build's files (services/web_app.py). Their names never change
+// between builds, so they go network-first: a new build is always fetched,
+// the cached copy only when there is no network.
+const APP_FILE = /^\/(?:(?:assets|canvaskit|icons|fonts|vendor)\/.+|[\w.-]+\.(?:js|mjs|wasm)|(?:manifest|version|config)\.json|favicon\.png)$/;
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -75,14 +92,32 @@ self.addEventListener('fetch', (event) => {
 
   // App-shell navigations: network-first, fall back to cached shell offline.
   if (req.mode === 'navigate') {
+    const key = shellKey(url.pathname);
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('/', copy)).catch(() => {});
+          if (res.ok && !res.redirected) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(key, copy)).catch(() => {});
+          }
           return res;
         })
-        .catch(() => caches.match('/').then((r) => r || caches.match(req)))
+        .catch(() => caches.match(key).then((r) => r || caches.match('/')))
+    );
+    return;
+  }
+
+  if (APP_FILE.test(url.pathname)) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((r) => r || Response.error()))
     );
     return;
   }
