@@ -1731,7 +1731,11 @@ User docs: `docs/features/live-tv.md`.
   `_DENIED_GRACE` (180 s) of unbroken refusal (#646: an IP block, Cloudflare
   or flood protection refuses everything for a minute or two), then it ends.
   A re-dial counts as a reconnect only once it delivers, and as a
-  recovery (backoff and budget reset) only once it delivered past 10 s.
+  recovery (backoff and budget reset) only once it delivered past 10 s, or
+  was joined (below) and brought new programme: 1 s of it at least, and half
+  as much as the silence before it (`_ReplaySplicer.brought()`, by decode
+  times). Two channels cutting each other on one account deliver for 8-10 s
+  a turn with nothing missing; that no longer ends a viewer's stream.
 - Many panels start every raw connection with their buffer (~20 s already
   sent, byte for byte). `_ReplaySplicer` (#368) joins a re-dialled
   connection right after the last byte sent: it holds the connection until
