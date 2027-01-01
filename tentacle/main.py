@@ -1532,14 +1532,10 @@ def _index_html() -> str:
 
 @app.get("/{full_path:path}")
 async def serve_frontend(full_path: str):
-    return HTMLResponse(
-        _index_html(),
-        headers={
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        }
-    )
+    # The dashboard, or with a web app build present the web app at / and
+    # the dashboard at /settings/ (services/web_app.py).
+    from services import web_app
+    return web_app.respond(full_path, _index_html)
 
 
 @app.exception_handler(TMDBConnectionError)
