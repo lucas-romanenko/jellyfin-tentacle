@@ -51,6 +51,7 @@ its files, `/config.json` (`forcedServerUrl`, `pluginMode`), other paths →
 | GET | `/api/auth/managed-users` | admin | auth.py:get_managed_users |
 | GET | `/api/auth/me` | user | auth.py:get_me |
 | POST | `/api/auth/set-admin` | admin | auth.py:set_user_admin |
+| POST | `/api/auth/app-session` | none (a Jellyfin token in the JSON body, checked with Jellyfin) | auth.py:app_session |
 | GET | `/api/auth/users` | none | auth.py:get_jellyfin_users |
 | POST | `/api/auth/quick-connect` | none | auth.py:quick_connect_start |
 | GET | `/api/auth/quick-connect/{handle}` | none | auth.py:quick_connect_poll |

@@ -466,6 +466,10 @@ class LoginRequest(BaseModel):
     password: str = ""
 
 
+class AppSessionRequest(BaseModel):
+    token: str
+
+
 # ─── Endpoints ───────────────────────────────────────────────────────────────
 
 @router.get("/users")
@@ -665,6 +669,41 @@ def _finish_sign_in(data: dict, response: Response, request: Request, db: Sessio
         "profile_image_tag": user.profile_image_tag,
     }
 
+
+
+@router.post("/app-session")
+def app_session(body: AppSessionRequest, response: Response, request: Request,
+                  db: Session = Depends(get_db)):
+    """A Jellyfin access token the app already holds -> a Tentacle session.
+
+    The web app (and the phone app's settings pages) sign in to Jellyfin once;
+    this gives the same browser Tentacle's cookie, so the settings pages open
+    signed in. Jellyfin answering /Users/Me for the token is the proof, asked
+    fresh (no cache), then it is the same sign-in as a password. The token
+    comes in a JSON body, never the address (it would be in the access log),
+    and only as application/json: a form post from another site can't send
+    that without CORS allowing it, so no one can sign a browser in as
+    someone else.
+    """
+    if "application/json" not in (request.headers.get("content-type") or "").lower():
+        raise HTTPException(415, "Send the token as JSON")
+    token = (body.token or "").strip()
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        r = requests.get(f"{_jf_url(db)}/Users/Me", headers=jf_headers(token), timeout=10)
+    except requests.RequestException as e:
+        raise HTTPException(502, f"Could not reach Jellyfin ({type(e).__name__})")
+    if r.status_code in (401, 403):
+        raise HTTPException(401, "Not authenticated")
+    if r.status_code == 503:
+        raise HTTPException(503, "Jellyfin is starting up, try again in a moment")
+    if not r.ok:
+        raise HTTPException(502, f"Jellyfin answered HTTP {r.status_code}")
+    profile = r.json() or {}
+    if not profile.get("Id") or (profile.get("Policy") or {}).get("IsDisabled") is True:
+        raise HTTPException(401, "Not authenticated")
+    return _finish_sign_in({"User": profile}, response, request, db)
 
 
 # ─── Quick Connect: sign in with a code ──────────────────────────────────────
