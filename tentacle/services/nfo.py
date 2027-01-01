@@ -86,17 +86,48 @@ def nfo_rating(text: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
-def kept_rating(nfo_path: Path, metadata: dict):
-    """The IMDb score a rewritten NFO carries: the one in `metadata`, else
-    the one services/ratings.py put into the file before (an NFO from before
-    IMDb scores has TMDB's <votes> next to its TMDB <rating>: not kept), so
-    rewriting an NFO never takes the score away until the next pass."""
+def known_imdb_score(metadata: dict, media_type: str) -> Optional[float]:
+    """The IMDb score services/ratings.py already stored for this title (by
+    imdb_id, else media_type + tmdb_id): the score, 0.0 when IMDb has none,
+    None when it was never asked or the database can't be read."""
+    try:
+        from models.database import ImdbRating, SessionLocal
+        db = SessionLocal()
+        try:
+            q = db.query(ImdbRating.rating, ImdbRating.fetched_at)
+            row = None
+            if metadata.get("imdb_id"):
+                row = q.filter(ImdbRating.imdb_id == metadata["imdb_id"]).first()
+            if row is None and metadata.get("tmdb_id"):
+                row = q.filter(ImdbRating.media_type == media_type,
+                               ImdbRating.tmdb_id == metadata["tmdb_id"]).first()
+        finally:
+            db.close()
+    except Exception:
+        return None
+    if row is None or row.fetched_at is None:
+        return None
+    return row.rating or 0.0
+
+
+def kept_rating(nfo_path: Path, metadata: dict, media_type: str = "movie"):
+    """The IMDb score a (re)written NFO carries: the one in `metadata`, else
+    the one Tentacle stored for the title, else the one services/ratings.py
+    put into the file before (not from an NFO of another title, nor from one
+    before IMDb scores, which has TMDB's <votes> next to its TMDB <rating>),
+    so writing an NFO never takes the score away until the next pass."""
     if metadata.get("imdb_rating") is not None:
         return metadata["imdb_rating"]
+    known = known_imdb_score(metadata, media_type)
+    if known is not None:
+        return known
     try:
         old = Path(nfo_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, TypeError):
         return None
+    was = re.search(r"<tmdbid>\s*(\d+)\s*</tmdbid>", old)
+    if was and metadata.get("tmdb_id") and was.group(1) != str(metadata["tmdb_id"]):
+        return None         # a rematch into the same folder: the old film's score
     # A <ratings> block (Radarr's, Sonarr's) has its own <votes>: not TMDB's
     top = re.sub(r"<ratings>.*?</ratings>", "", old, flags=re.DOTALL)
     if re.search(r"^[ \t]*<votes>", top, re.MULTILINE):
@@ -333,7 +364,7 @@ def write_series_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
-        lines.append(rating_line(kept_rating(nfo_path, metadata)))
+        lines.append(rating_line(kept_rating(nfo_path, metadata, "series")))
         lines.append('</tvshow>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')

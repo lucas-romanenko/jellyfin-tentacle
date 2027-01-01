@@ -163,19 +163,23 @@ def apply_tag_rules(
 def imdb_score(db, media_type: str, tmdb_id, fallback=None) -> Optional[float]:
     """A title's IMDb score (services/ratings.py) for a tag rule's "rating",
     the one every Tentacle client shows, for every caller alike (sync,
-    Radarr/Sonarr, the nightly pass). Until IMDb has a score for it (the
-    table fills over the first hours, some titles never get one) `fallback`,
-    the TMDB score the rule used before, so no rule tag comes off or goes on
-    just because the score isn't known yet. All scores read once per session."""
+    Radarr/Sonarr, the nightly pass). Until IMDb has been asked about it (the
+    table fills over the first hours) `fallback`, the TMDB score the rule
+    used before, so no rule tag comes off or goes on just because it hasn't
+    been asked yet; once asked, IMDb's answer, None when it has no score (as
+    Jellyfin's CommunityRating 0 for native rules). Read once per session."""
     if db is None or not tmdb_id:
         return fallback
     scores = db.info.get("tagger_imdb_scores")
     if scores is None:
         from models.database import ImdbRating
-        scores = {(k, t): r for k, t, r in db.query(ImdbRating.media_type, ImdbRating.tmdb_id,
-                                                    ImdbRating.rating) if t and r}
+        scores = {(k, t): r for k, t, r, f in db.query(ImdbRating.media_type, ImdbRating.tmdb_id,
+                                                       ImdbRating.rating, ImdbRating.fetched_at)
+                  if t and f}
         db.info["tagger_imdb_scores"] = scores
-    return scores.get((media_type, tmdb_id)) or fallback
+    if (media_type, tmdb_id) not in scores:
+        return fallback
+    return scores[(media_type, tmdb_id)] or None
 
 
 def _imdb_rating(row, media_type: str, db) -> Optional[float]:

@@ -196,6 +196,24 @@ class ImdbLookup(unittest.TestCase):
             self.assertEqual(R.fetch_imdb(["tt1", "tt2"]), {"tt2": None})
         finally:
             L._imdb_gql = orig
+            R._ERRORED.clear()
+
+    def test_errored_id_asked_again_tomorrow_not_every_pass(self):
+        import routers.lists as L
+        orig = L._imdb_gql
+        asked = []
+        L._imdb_gql = lambda q, v=None: asked.append(q) or {
+            "data": {"tt7": None}, "errors": [{"path": ["tt7"]}]}
+        R._ERRORED.clear()
+        try:
+            R.refresh_scores(self.db, ["tt7"], datetime.utcnow(), pause=0)
+            R.refresh_scores(self.db, ["tt7"], datetime.utcnow(), pause=0)
+            self.assertEqual(len(asked), 1)
+            R.refresh_scores(self.db, ["tt7"], datetime.utcnow() + timedelta(days=2), pause=0)
+            self.assertEqual(len(asked), 2)
+        finally:
+            L._imdb_gql = orig
+            R._ERRORED.clear()
 
     def test_id_stored_meanwhile_doesnt_stop_the_pass(self):
         other = sessionmaker(bind=self.db.get_bind())()
@@ -228,6 +246,8 @@ class Pass(unittest.TestCase):
         self.db = sessionmaker(bind=engine)()
         self.dir = Path(temp_dir(self))
         R._FAILED.clear()
+        R._ERRORED.clear()
+        self.addCleanup(R._ERRORED.clear)
         self.scores = {"tt1": 8.0, "tt2": 6.9, "tt3": None}
 
     def _nfo(self, name, tag="movie", rating="7.6"):
@@ -271,8 +291,27 @@ class Pass(unittest.TestCase):
         old = (NOW - timedelta(days=2) - datetime(1970, 1, 1)).total_seconds()
         os.utime(a, (old, old))
         jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6, critic=94)])
-        self.assertEqual(self._run(jf).get("again"), 1)
-        self.assertEqual(jf.posts, [("/Items/A/Refresh", "Default")])
+        svc = FakeSvc(jf)
+        # the .nfo has said 8.0 for two days and Jellyfin doesn't take it
+        # (locked metadata): set through ItemUpdate
+        self.assertEqual(self._run(jf, svc=svc).get("updated"), 1)
+        self.assertEqual((jf.posts, svc.calls), ([], [("A", 8.0)]))
+
+    def test_copy_without_our_nfo_fixed_a_day_later(self):
+        a = self._nfo("a")
+        self._movie(1, a)
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6),
+                     _item("B4K", tmdb="1", imdb="tt1", community=7.6)])
+        svc = FakeSvc(jf)
+        self._run(jf, svc=svc)
+        import os
+        written = (NOW - datetime(1970, 1, 1)).total_seconds()
+        os.utime(a, (written, written))           # the .nfo was written at NOW, not the wall clock
+        jf.items[0]["CommunityRating"] = 8.0      # Jellyfin read our .nfo; the 4K copy has none
+        self.assertEqual(self._run(jf, svc=svc).get("updated"), None)
+        self.assertEqual(self._run(jf, now=NOW + timedelta(days=2), svc=svc).get("updated"), 1)
+        self.assertEqual(svc.calls, [("B4K", 8.0)])
 
     def test_no_imdb_score_or_id_writes_zero(self):
         a, b = self._nfo("a"), self._nfo("b")
@@ -456,12 +495,17 @@ class PagesScores(unittest.TestCase):
         self.assertEqual(self.db.query(mdb.ImdbRating).filter_by(imdb_id="tt1").one().rating, 7.6)
 
     def test_discover_detail_imdb_down_or_no_id(self):
+        R._DETAIL_TRIED.clear()
+        calls = []
         def down(ids):
+            calls.append(ids)
             raise requests.ConnectionError("down")
         self.assertEqual(R.detail_scores(self.db, "movie", 6, "tt6", fetch=down),
                          {"imdb_rating": None, "rt_score": None})
         self.assertEqual(R.detail_scores(self.db, "movie", 6, None, fetch=down),
                          {"imdb_rating": None, "rt_score": None})
+        R.detail_scores(self.db, "movie", 6, "tt6", fetch=down)
+        self.assertEqual(len(calls), 1)      # failed a moment ago: not waited on again
 
     def test_radarr_lookup_scores(self):
         from routers.discover import _arr_scores
@@ -481,7 +525,7 @@ class PagesScores(unittest.TestCase):
         self.assertEqual(tagger.rule_metadata(row, "movie")["rating"], 8.0)
         # no IMDb score known yet: the TMDB score the rule used before
         self.assertEqual(tagger.rule_metadata(mdb.Movie(tmdb_id=1, rating=6.0), "movie")["rating"], 6.0)
-        self.assertEqual(tagger.imdb_score(self.db, "movie", 3, 5.5), 5.5)     # IMDb has none
+        self.assertIsNone(tagger.imdb_score(self.db, "movie", 3, 5.5))     # asked, IMDb has none
         self.assertEqual(tagger.imdb_score(self.db, "movie", 9, 7.2), 7.2)     # not asked yet
 
     def test_attach_scores_keeps_a_lookups_own(self):

@@ -32,7 +32,6 @@ ahead of any backlog. Runs from main.py's scheduler every PASS_MINUTES;
 never in tests.
 """
 import logging
-import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -63,6 +62,11 @@ _IMDB_ID = re.compile(r"^tt\d{1,10}$")
 
 # ── IMDb ────────────────────────────────────────────────────────────────────
 
+# IMDb id → when IMDb last answered it with an error (a merged or removed
+# id): not asked again for a day, so such ids can't hold up the others
+_ERRORED = {}
+
+
 def fetch_imdb(ids: list) -> dict:
     """{imdb_id: score or None} for the ids IMDb answered for; an id missing
     from the answer (IMDb down, a refused batch) is not in the result.
@@ -74,6 +78,7 @@ def fetch_imdb(ids: list) -> dict:
     query = "{ " + " ".join(f'{i}: title(id: "{i}") {{ ratingsSummary {{ aggregateRating }} }}'
                             for i in ids) + " }"
     answer = _imdb_gql(query) or {}
+    now = datetime.utcnow()
     data = answer.get("data") or {}
     # A title that errored comes back null with an `errors` entry naming it:
     # unknown, asked again next pass, never stored as "no score"
@@ -82,6 +87,8 @@ def fetch_imdb(ids: list) -> dict:
     out = {}
     for i in ids:
         if i not in data or (data[i] is None and i in failed):
+            if i in failed:
+                _ERRORED[i] = now   # asked again tomorrow, not every pass
             continue
         score = ((data.get(i) or {}).get("ratingsSummary") or {}).get("aggregateRating")
         try:
@@ -98,7 +105,8 @@ def refresh_scores(db, ids: list, now: datetime, limit: int = FETCH_PER_PASS,
     rows = {r.imdb_id: r for r in db.query(ImdbRating).all()}
     stale = now - timedelta(days=REFETCH_DAYS)
     due = [i for i in dict.fromkeys(ids)
-           if i not in rows or (rows[i].fetched_at or datetime.min) < stale]
+           if (i not in rows or (rows[i].fetched_at or datetime.min) < stale)
+           and _ERRORED.get(i, datetime.min) < now - timedelta(days=1)]
     due.sort(key=lambda i: (i in rows, rows[i].fetched_at if i in rows else datetime.min))
     stored = 0
     for n in range(0, min(len(due), limit), BATCH):
@@ -196,19 +204,19 @@ def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime) 
     if not nfos:
         return "no_nfo"
     if "written" not in actions:
-        # Written before and Jellyfin hasn't read it yet: once a day, with
-        # the files touched so Jellyfin sees them changed
+        # Written before and Jellyfin still shows another score: wait a day
+        # for the refresh, then the caller sets it through ItemUpdate (the
+        # item's metadata is locked, or a copy has no .nfo of ours)
         try:
             newest = max(n.stat().st_mtime for n in nfos)
-            if datetime.fromtimestamp(newest, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
-                return None
-            for n in nfos:
-                os.utime(n)
         except OSError:
             return "no_nfo"
+        if datetime.fromtimestamp(newest, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
+            return None
+        return "no_nfo"
     for it in items:
         _refresh(jf, it["Id"])
-    return "written" if "written" in actions else "again"
+    return "written"
 
 
 def update_item_score(svc, item: dict, expected: str) -> str:
@@ -266,9 +274,9 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
         managed = len(key) == 2
         if row is not None and (row.media_type, row.tmdb_id) != key[:2] and (managed or not row.media_type):
             row.media_type, row.tmdb_id = key[:2]
-        for it in items:                  # Rotten Tomatoes as Jellyfin has it, for Tentacle's pages
-            if row is not None and it.get("CriticRating"):
-                row.rt_score = int(it["CriticRating"])
+        if row is not None:               # Rotten Tomatoes as Jellyfin has it, for Tentacle's pages
+            critic = [int(it["CriticRating"]) for it in items if it.get("CriticRating")]
+            row.rt_score = max(critic) if critic else None
         if any(_shown(it) != expected for it in items):
             if all(_FAILED.get(it["Id"], datetime.min) > now - timedelta(days=1) for it in items):
                 counts["failed_wait"] = counts.get("failed_wait", 0) + 1
@@ -325,6 +333,9 @@ def scores_for(db, media_type: str, tmdb_id) -> dict:
     return {"imdb_rating": rating, "rt_score": rt}
 
 
+_DETAIL_TRIED = {}
+
+
 def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
                   fetch=fetch_imdb) -> dict:
     """scores_for(), and for a title Tentacle hasn't asked IMDb about this
@@ -340,9 +351,12 @@ def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
         return found        # asked this week
     if row is None and found["imdb_rating"]:
         return found        # the pass keeps it fresh
+    if _DETAIL_TRIED.get(imdb_id, datetime.min) > now - timedelta(minutes=10):
+        return found        # IMDb failed for it a moment ago: no 20 s wait again
     try:
         score = fetch([imdb_id])
     except Exception:
+        _DETAIL_TRIED[imdb_id] = now
         return found
     if imdb_id not in score:
         return found
