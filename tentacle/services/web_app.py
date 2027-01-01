@@ -74,7 +74,8 @@ def config(settings: Callable[[str], str]) -> dict:
     """What the app reads at start: the one Jellyfin it signs in to."""
     jellyfin = (settings("jellyfin_public_url") or "").strip().rstrip("/") \
         or (settings("jellyfin_url") or "").strip().rstrip("/")
-    out = {"schemaVersion": 1, "brandingName": "Tentacle", "pluginMode": True}
+    out = {"schemaVersion": 1, "brandingName": "Tentacle", "pluginMode": True,
+           "tentacleSettings": "/settings/"}
     if jellyfin:
         out["forcedServerUrl"] = jellyfin
     return out

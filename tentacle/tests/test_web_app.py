@@ -80,6 +80,7 @@ class WithBuild(unittest.TestCase):
         body = r.json()
         self.assertEqual("https://watch.example.com", body["forcedServerUrl"])
         self.assertTrue(body["pluginMode"])
+        self.assertEqual("/settings/", body["tentacleSettings"])
         self.assertNotIn("secret-key-123", r.text)
         self.assertNotIn("stale", r.text, "the build's own config.json is not what is served")
 

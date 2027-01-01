@@ -18,7 +18,7 @@ build of jellyfin-tentacle-app, its `index.html` with a small script
 injected that sends old dashboard links `/#page` on to `/settings/#page`
 and registers `/sw.js`), its files are served no-cache, and `/config.json`
 tells it the Jellyfin address (`jellyfin_public_url`, else `jellyfin_url`;
-`pluginMode` true, nothing secret). The dashboard lives at `/settings/`
+`pluginMode` true, `tentacleSettings` `/settings/`, nothing secret). The dashboard lives at `/settings/`
 (`/settings` → 307); any other unknown path → 307 `/settings/`. Flutter's
 own `flutter_service_worker.js` is never served: `sw.js` is the one worker
 (it keeps the app page and the dashboard page apart, `shellKey`). Without
@@ -99,7 +99,12 @@ services/               the work: sync (VOD engine), tmdb, nfo, cleaner, tagger,
   random handle, Jellyfin's secret stays in memory, 10 min, 200 at most),
   polled at `GET /api/auth/quick-connect/{handle}` until someone approves
   it (sidebar → Sign in a TV), then `/Users/AuthenticateWithQuickConnect`
-  and the same `_finish_sign_in` as a password. Only Jellyfin's 401 reads "Invalid username
+  and the same `_finish_sign_in` as a password. Sign in with the
+  Jellyfin token an app already holds (the web app at the one address, so
+  the settings pages open signed in): `POST /api/auth/app-session`
+  `{"token"}` (JSON only, 415 otherwise, so another site's form can't sign
+  a browser in; never in the address), Jellyfin's `/Users/Me` asked fresh,
+  401 for a refused token or a disabled account, then `_finish_sign_in`. Only Jellyfin's 401 reads "Invalid username
   or password"; its 503 (starting up) is a 503 "starting up", any other
   status a 502 naming it. Session: HMAC-signed cookie
   `tentacle_session` (30 days, HttpOnly), secret in the `session_secret`
