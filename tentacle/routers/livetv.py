@@ -287,6 +287,7 @@ _SPLICE_FRAMES_MAX = 16384              # frames remembered for it (~3.5 min of 
 # sound track sent is kept for it (4 min at 128 kb/s, 50 s at 640).
 _SPLICE_SOUND_BYTES = 4 * 1024 * 1024
 _SPLICE_SOUND_BACK = 5 * 90000          # a step back of more than this is another clock, not a PES at a join
+_SPLICE_STEP = 2 * 90000                # two frames of one PID further apart than this: the clock leapt
 _TS_WRAP = 1 << 33                      # PTS/DTS/PCR base are 33-bit, 90 kHz
 
 
@@ -387,6 +388,8 @@ class _ReplaySplicer:
         self._sound: dict = {}          # sound PID -> [its last ES bytes sent, the time of its PES sent last]
         self._map = None                # a joined connection's clock offset and per-PID state
         self._proving = self._tried = False
+        self._joined = False            # this connection goes on where the stream stopped (proven)
+        self._brought: dict = {}        # PID -> [its last decode time, the programme sent since the join]
 
     def sent(self, data: bytes) -> None:
         """Whole packets that went out, in order."""
@@ -407,6 +410,12 @@ class _ReplaySplicer:
                 self._order.append((base + i, key))
                 pid, t, h, at = info
                 self._frame_pids.add(pid)
+                if self._joined:
+                    went = self._brought.setdefault(pid, [t, 0])
+                    step = (t - went[0]) % _TS_WRAP
+                    if step < _SPLICE_STEP:     # else the clock leapt: not programme
+                        went[1] += step
+                    went[0] = t
                 prev = last.get(pid)
                 if prev in frames:
                     frames[prev] = (True, frames[prev][1])
@@ -466,6 +475,12 @@ class _ReplaySplicer:
         self._checked = 0               # held packets found equal to the ones sent there
         self._since, self._outage = now, outage
         self._map, self._proving, self._tried = None, False, False
+        self._joined, self._brought = False, {}
+
+    def brought(self) -> float:
+        """Seconds of new programme sent from this connection since it was
+        joined; 0 for one that was not (nothing shows it goes on)."""
+        return max((went[1] for went in self._brought.values()), default=0) / 90000
 
     def feed(self, piece: bytes, now: float) -> bytes:
         """The connection's next bytes; returns what goes out now."""
@@ -525,7 +540,7 @@ class _ReplaySplicer:
             self._carried = 0.0
             logger.info(f"[LiveTV] Raw stream for channel {self.channel_id}: rejoined where it "
                         f"stopped, {self._join / 1e6:.1f} MB the provider sent again skipped")
-            self._hold = None
+            self._hold, self._joined = None, True
             return out
         if now - self._since > _SPLICE_HOLD_SECONDS:
             return self._release(f"no join point within {_SPLICE_HOLD_SECONDS:.0f}s")
@@ -593,7 +608,7 @@ class _ReplaySplicer:
         return b""
 
     def _join_frames(self) -> bytes:
-        held, self._hold, self._proving = bytes(self._hold), None, False
+        held, self._hold, self._proving, self._joined = bytes(self._hold), None, False, True
         # The frame each PID had open when the last connection broke may be
         # torn: its copy here is dropped only if its ES bytes are the ones that went out.
         # (Sound is judged so all the way: _mapped, _settle.)
@@ -823,6 +838,12 @@ _RAW_MARK_EVERY = 5.0
 # A connection that delivered this long is a stream that works (#335): it
 # ends a raw re-dial's outage, and tells provider health (#652).
 _HEALTHY_AFTER = 10.0
+# A raw re-dial joined where the stream had stopped may also end an outage
+# sooner: once it brought this much new programme, and at least half as much
+# as the silence before it took. Two channels that cut each other on one
+# account bring everything that was missed but deliver for a little under
+# _HEALTHY_AFTER each time, and a viewer's stream ended with nothing missing.
+_JOINED_HEALTHY_AFTER = 1.0
 # A raw stream goes out in ~128 KB pieces (fewer, larger writes for every
 # client), but not its start: the provider's opening burst is passed on as it
 # comes until this much has gone out, so Jellyfin's tuner, probe and ffmpeg
@@ -6925,9 +6946,11 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
             redialled = False   # this connection came from a re-dial, not yet delivering
             splicer = _ReplaySplicer(channel_id, health)   # #368: a re-dial's replay goes out once
             sent_bytes = 0      # batching starts after _FAST_START_BYTES: the first picture waits for nothing
+            sent_at = loop.time()   # when something last went out
             try:
                 while True:
                     opened_at = loop.time()
+                    silence = None  # how long nothing had gone out when this connection's first bytes did
                     _status_set(channel_id, "streaming")
                     reason = "the provider closed the stream"
                     conn_ct = raw_resp.headers.get("content-type", "")
@@ -6988,7 +7011,10 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
                                 if align:
                                     splicer.sent(out)
                                 sent_bytes += len(out)
+                                if silence is None:
+                                    silence = loop.time() - sent_at
                                 yield out
+                                sent_at = loop.time()
                     except httpx.HTTPError as e:
                         reason = str(e) or type(e).__name__
                     pending += splicer.abort()
@@ -7004,11 +7030,16 @@ async def _stream_proxy_inner(channel_id: int, user_agent: str, stream_url: str,
                     if cut:
                         if align:
                             splicer.sent(pending[:cut])
+                        if silence is None:
+                            silence = loop.time() - sent_at
                         yield pending[:cut]
-                    # A recovery only if it delivered past HEALTHY_AFTER: an error
-                    # page, nothing, or a packet and then silence until the close
-                    # is still a failure, or a viewer's budget would never run out.
-                    if last_piece is not None and last_piece - opened_at >= HEALTHY_AFTER:
+                        sent_at = loop.time()
+                    # A recovery only if it delivered past HEALTHY_AFTER, or was
+                    # joined and brought the programme on: an error page, nothing,
+                    # or a packet and then silence until the close is still a
+                    # failure, or a viewer's budget would never run out.
+                    if ((last_piece is not None and last_piece - opened_at >= HEALTHY_AFTER)
+                            or splicer.brought() >= max(_JOINED_HEALTHY_AFTER, (silence or 0.0) / 2)):
                         failing_since, slept, backoff, backoff_cap = None, 0.0, 1.0, _BACKOFF_CAP
                         denied_at = None
                     if dropped_at is None:      # else: the outage never ended
