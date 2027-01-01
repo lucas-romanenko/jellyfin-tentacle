@@ -331,7 +331,7 @@
 
     // Build metadata
     var year = item.ProductionYear || '';
-    var rating = item.CommunityRating ? item.CommunityRating.toFixed(1) : '';
+    var scores = typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [];
     var officialRating = item.OfficialRating || '';
     var runtime = '';
     if (item.RunTimeTicks) {
@@ -368,7 +368,7 @@
     // Info line (year, rating, age rating, runtime)
     var infoParts = [];
     if (year) infoParts.push(escapeHtml(String(year)));
-    if (rating) infoParts.push('<span class="mh-hero-rating"><span class="mh-star">★</span> ' + escapeHtml(rating) + '</span>');
+    scores.forEach(function (p) { infoParts.push('<span class="mh-hero-rating">' + escapeHtml(p.label + ' ' + p.value) + '</span>'); });
     if (officialRating) infoParts.push('<span class="mh-hero-age-rating">' + escapeHtml(officialRating) + '</span>');
     if (runtime) infoParts.push(escapeHtml(runtime));
 
@@ -824,7 +824,7 @@
 
     // Metadata line
     var year = item.ProductionYear || '';
-    var rating = item.CommunityRating ? '<span class="mh-card-meta-rating">★ ' + item.CommunityRating.toFixed(1) + '</span>' : '';
+    var rating = (typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : []).map(function (p) { return '<span class="mh-card-meta-rating">' + escapeHtml(p.label + ' ' + p.value) + '</span>'; }).join(' <span class="mh-card-meta-dot">·</span> ');
     var officialRating = item.OfficialRating ? '<span class="mh-card-meta-cert">' + escapeHtml(item.OfficialRating) + '</span>' : '';
     var recording = recordingMeta(item);
     if (recording) year = '';

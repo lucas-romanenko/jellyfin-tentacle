@@ -481,6 +481,7 @@ def get_discover(
         })
 
     _watch_links(db, request, sections, user)
+    _attach_scores(db, [it for sec in sections for it in sec.get("items") or []])
     if tmdb_down:
         return {"sections": sections, "warning": TMDB_UNREACHABLE}
     return {"sections": sections}
@@ -549,6 +550,8 @@ def _get_missing_from_lists(db: Session, known_ids: dict, type_filter: str, user
             "year": clean_year or "",
             "overview": "",
             "rating": 0,
+            "imdb_rating": None,
+            "rt_score": None,
             "poster_path": item.poster_path,
             "backdrop_path": None,
             "media_type": item.media_type or "movie",
@@ -615,6 +618,14 @@ def get_discover_detail(
     else:
         db_item = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
         details["in_library"] = bool(db_item)
+
+    try:
+        from services.ratings import detail_scores
+        details.update(detail_scores(db, "series" if media_type == "series" else "movie",
+                                     tmdb_id, details.get("imdb_id")))
+    except Exception as e:
+        logger.warning(f"[Discover] IMDb/Rotten Tomatoes scores for {media_type} {tmdb_id}: {e}")
+        details.update({"imdb_rating": None, "rt_score": None})
 
     # Resolve a Jellyfin item id so an owned title can actually be opened and
     # played. VOD (.strm) rows essentially never have jellyfin_item_id set, so
@@ -795,6 +806,7 @@ def get_discover_detail_tvdb(
         "runtime": lookup.get("runtime", 0),
         "rating": round(lookup.get("ratings", {}).get("value", 0), 1),
         "vote_count": lookup.get("ratings", {}).get("votes", 0),
+        **_arr_scores(lookup, "series"),
         "genres": genres,
         "poster_path": poster,
         "backdrop_path": backdrop,
@@ -807,6 +819,21 @@ def get_discover_detail_tvdb(
         "can_delete": False,
         "source": "sonarr",
     }
+
+
+def _arr_scores(lookup: dict, media_type: str) -> dict:
+    """IMDb and Rotten Tomatoes scores from a Radarr lookup's ratings
+    ({"imdb": {"value"}, "rottenTomatoes": {"value"}}); Sonarr has only one
+    unnamed score, so a show gets none here. 0 or missing = None."""
+    ratings = lookup.get("ratings") or {}
+    def value(name):
+        try:
+            v = float((ratings.get(name) or {}).get("value") or 0)
+        except (TypeError, ValueError, AttributeError):
+            return None
+        return v if v > 0 else None
+    imdb, rt = (value("imdb"), value("rottenTomatoes")) if media_type == "movie" else (None, None)
+    return {"imdb_rating": round(imdb, 1) if imdb else None, "rt_score": int(round(rt)) if rt else None}
 
 
 def _sonarr_lookup_to_items(results: list) -> list:
@@ -827,6 +854,7 @@ def _sonarr_lookup_to_items(results: list) -> list:
             "year": str(s.get("year", "")),
             "overview": s.get("overview", ""),
             "rating": round(s.get("ratings", {}).get("value", 0), 1),
+            **_arr_scores(s, "series"),
             "poster_path": poster,
             "backdrop_path": backdrop,
             "media_type": "series",
@@ -856,6 +884,7 @@ def _radarr_lookup_to_items(results: list) -> list:
             "year": str(m.get("year", "")),
             "overview": m.get("overview", ""),
             "rating": round(m.get("ratings", {}).get("value", 0), 1),
+            **_arr_scores(m, "movie"),
             "poster_path": poster,
             "backdrop_path": backdrop,
             "media_type": "movie",
@@ -1141,7 +1170,19 @@ def search_discover(
 
     out = {"items": items}
     _watch_links(db, request, [out])
+    _attach_scores(db, items)
     return out
+
+
+def _attach_scores(db, items: list) -> None:
+    """IMDb and Rotten Tomatoes scores Tentacle already has on Discover and
+    search cards (movies and shows only; none = the card shows none)."""
+    from services.ratings import attach_scores
+    try:
+        attach_scores(db, [it for it in items if isinstance(it, dict)
+                           and it.get("media_type") in ("movie", "series")])
+    except Exception as e:
+        logger.debug(f"[Discover] scores: {e}")
 
 
 # ── New on Streaming Services ──────────────────────────────────────────────

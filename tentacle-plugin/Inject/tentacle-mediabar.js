@@ -318,15 +318,8 @@
                 genresEl.textContent = '';
             }
 
-            // Basic ratings (TMDB + critic)
-            var ratingParts = [];
-            if (item.CommunityRating) {
-                ratingParts.push('\u2605 ' + item.CommunityRating.toFixed(1));
-            }
-            if (item.CriticRating) {
-                ratingParts.push('\uD83C\uDF45 ' + item.CriticRating + '%');
-            }
-            ratingsEl.textContent = ratingParts.join('  \u2022  ');
+            // IMDb and Rotten Tomatoes (tentacle-mdblist.js, loaded before us)
+            ratingsEl.textContent = typeof TentacleScores !== 'undefined' ? TentacleScores.text(item, '  \u2022  ') : '';
 
             // MDBList ratings (if available — tentacle-mdblist.js loads before us)
             if (typeof MdbList !== 'undefined' && MdbList.isEnabled && MdbList.isEnabled()) {
@@ -336,7 +329,17 @@
                     if (self.currentIndex !== currentIdx) return;
                     if (mdbRatings && mdbRatings.length > 0) {
                         var mdbHtml = MdbList.buildRatingsHtml(mdbRatings, 'compact');
-                        if (mdbHtml) ratingsEl.innerHTML = mdbHtml;
+                        if (mdbHtml) {
+                            // Tentacle's score for what MDBList has none of stays
+                            var drawn = {};
+                            mdbRatings.forEach(function (r) {
+                                if (r && r.source && MdbList.formatRating(r)) drawn[String(r.source).toLowerCase()] = true;
+                            });
+                            var rest = (typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [])
+                                .filter(function (p) { return !drawn[p.key]; })
+                                .map(function (p) { return '<span class="moonfin-mdblist-rating-compact">' + MdbList.esc(p.label + ' ' + p.value) + '</span>'; });
+                            ratingsEl.innerHTML = mdbHtml + rest.join('');
+                        }
                     }
                 }).catch(function () {});
             }

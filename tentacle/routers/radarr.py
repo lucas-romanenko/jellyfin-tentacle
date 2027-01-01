@@ -134,7 +134,7 @@ def write_nfos(db: Session = Depends(get_db)):
     """Force rewrite NFO files for all Radarr movies in the DB"""
     global _nfo_running
     from pathlib import Path
-    from services.tagger import apply_tag_rules, get_list_tags_for_tmdb_id
+    from services.tagger import apply_tag_rules, imdb_score, get_list_tags_for_tmdb_id
 
     if _nfo_running:
         raise HTTPException(400, "NFO write already running")
@@ -169,7 +169,7 @@ def write_nfos(db: Session = Depends(get_db)):
 
                 metadata = {
                     "genres": db_movie.genres or [],
-                    "rating": db_movie.rating or 0,
+                    "rating": imdb_score(db, "movie", db_movie.tmdb_id, db_movie.rating),
                     "year": db_movie.year,
                     "runtime": db_movie.runtime or 0,
                 }

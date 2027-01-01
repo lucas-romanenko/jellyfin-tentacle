@@ -31,7 +31,7 @@ from services.m3u_parser import episode_from_title, container_from_url
 from services.duplicates import delete_vod_files, convert_record_to_downloaded
 from services.media_files import delete_movie_files, delete_series_files, _delete_subtitles, MEDIA_SUFFIXES
 from services.one_series import season_dir_for, season_folders, stream_file_of
-from services.tagger import compute_tags, get_list_tags_for_tmdb_id, apply_tag_rules
+from services.tagger import compute_tags, get_list_tags_for_tmdb_id, apply_tag_rules, imdb_score
 from services.exceptions import (ProviderConnectionError, ProviderDataError, ProviderRefusedError,
                                  SyncCancelledError, SyncError, TMDBConnectionError)
 from services.xtream_client import RequestGuard, pacing_is_virtual, quote_cred, retry_after_seconds
@@ -3162,7 +3162,8 @@ def _sync_movies(
 
         # Apply tag rules
         metadata["tags"] = tags
-        rule_tags = apply_tag_rules(metadata, "movie", f"provider_{provider.id}", source_tag, db)
+        rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "movie", tmdb_id, metadata.get("rating"))}, "movie",
+                                    f"provider_{provider.id}", source_tag, db)
         for rt in rule_tags:
             if rt not in tags:
                 tags.append(rt)
@@ -4418,7 +4419,8 @@ def _sync_series(
 
             # Apply tag rules
             metadata["tags"] = tags
-            rule_tags = apply_tag_rules(metadata, "series", f"provider_{provider.id}", cat.source_tag, db)
+            rule_tags = apply_tag_rules({**metadata, "rating": imdb_score(db, "series", tmdb_id, metadata.get("rating"))}, "series",
+                                        f"provider_{provider.id}", cat.source_tag, db)
             for rt in rule_tags:
                 if rt not in tags:
                     tags.append(rt)

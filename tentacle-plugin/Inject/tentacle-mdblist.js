@@ -1,3 +1,28 @@
+// The two scores every Tentacle client shows (Tentacle server's ratings pass):
+// Jellyfin's CommunityRating is the IMDb score and its CriticRating the
+// Rotten Tomatoes score, on films and shows (the only items the pass sets).
+// Nothing else is shown. 0 or missing = left out; any other item (episode,
+// season, recording, album, collection) shows none: its CommunityRating
+// is someone else's score.
+var TentacleScores = {
+    parts: function(item) {
+        var out = [];
+        if (!item || (item.Type !== 'Movie' && item.Type !== 'Series')) return out;
+        var imdb = Number(item.CommunityRating);
+        var rt = Number(item.CriticRating);
+        if (imdb > 0) out.push({ key: 'imdb', label: 'IMDb', value: imdb.toFixed(1) });
+        if (rt > 0) out.push({ key: 'tomatoes', label: 'Rotten Tomatoes', value: Math.round(rt) + '%' });
+        return out;
+    },
+    text: function(item, sep) {
+        return this.parts(item).map(function(p) { return p.label + ' ' + p.value; }).join(sep || ' \u00b7 ');
+    },
+    // The same for a Tentacle answer (Discover, search): imdb_rating, rt_score
+    tentacleText: function(d, sep) {
+        return this.text({ Type: 'Movie', CommunityRating: d && d.imdb_rating, CriticRating: d && d.rt_score }, sep);
+    }
+};
+
 var MdbList = {
     _cache: {},
     _cacheTtlMs: 30 * 60 * 1000,
@@ -201,6 +226,8 @@ var MdbList = {
             if (!rating || !rating.source) continue;
 
             var source = rating.source.toLowerCase();
+            // IMDb and Rotten Tomatoes only, as everywhere in Tentacle
+            if (source !== 'imdb' && source !== 'tomatoes') continue;
             var formatted = this.formatRating(rating);
             if (!formatted) continue;
 

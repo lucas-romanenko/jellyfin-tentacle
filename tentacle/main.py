@@ -1056,6 +1056,12 @@ def setup_scheduler(db):
     scheduler.add_job(_trailers.run_scheduled, IntervalTrigger(minutes=_trailers.PASS_MINUTES,
                                                                start_date=datetime.now() + timedelta(seconds=600)),
                       id="trailer_check", replace_existing=True, max_instances=1, coalesce=True)
+    # IMDb and Rotten Tomatoes scores (services/ratings.py): the .nfo rating
+    # is IMDb's, not TMDB's; a few hundred titles per pass.
+    from services import ratings as _ratings
+    scheduler.add_job(_ratings.run_scheduled, IntervalTrigger(minutes=_ratings.PASS_MINUTES,
+                                                              start_date=datetime.now() + timedelta(seconds=660)),
+                      id="ratings_check", replace_existing=True, max_instances=1, coalesce=True)
     # The welcome's "You now have access to N movies, N TV shows and N live TV
     # channels" for everyone it is still due for, kept counted (services/welcome.py).
     # Backup & restore (services/backup.py, #870): the setup (categories,

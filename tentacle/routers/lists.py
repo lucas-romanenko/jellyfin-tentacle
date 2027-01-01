@@ -222,12 +222,12 @@ _IMDB_GQL_HEADERS = {
 }
 
 
-def _imdb_gql(query: str, variables: Optional[dict] = None) -> dict:
+def _imdb_gql(query: str, variables: Optional[dict] = None, timeout: float = 20) -> dict:
     body = {"query": query}
     if variables:
         body["variables"] = variables
     r = requests.post("https://graphql.imdb.com/", json=body,
-                      headers=_IMDB_GQL_HEADERS, timeout=20)
+                      headers=_IMDB_GQL_HEADERS, timeout=timeout)
     r.raise_for_status()
     return r.json() or {}
 

@@ -127,10 +127,13 @@ def get_library_items(
         items += [("movie", *r) for r in movies_q.order_by(Movie.date_added.desc())
                   .with_entities(Movie.id, Movie.tmdb_id, getattr(Movie, by)).all()]
     if not media_type or media_type == "series":
-        # No rating: this page shows none for a series, so it sorts as 0
-        items += [("series", *r[:2], None if by == "rating" else r[2])
-                  for r in series_q.order_by(Series.date_added.desc())
+        items += [("series", *r) for r in series_q.order_by(Series.date_added.desc())
                   .with_entities(Series.id, Series.tmdb_id, getattr(Series, by)).all()]
+    if by == "rating":
+        # The rating the pages show is IMDb's (services/ratings.py), not TMDB's
+        from services.ratings import scores_map
+        scores = scores_map(db, [(i[0], i[2]) for i in items])
+        items = [(k, i, t, (scores.get((k, t)) or {}).get("imdb_rating")) for k, i, t, _ in items]
 
     # Sort
     if by == "title":
@@ -173,7 +176,9 @@ def get_library_items(
 
     total = len(items)
     from services import watch_links
-    paginated = watch_links.linker(db, request, user).attach(_library_page(db, items[offset:offset + limit]))
+    from services.ratings import attach_scores
+    paginated = watch_links.linker(db, request, user).attach(
+        attach_scores(db, _library_page(db, items[offset:offset + limit])))
 
     return {"total": total, "items": paginated, "source_breakdown": breakdown}
 
@@ -282,6 +287,9 @@ def _get_list_items(list_id: int, search: Optional[str], sort: Optional[str],
                 "in_library": False,
             })
 
+    from services.ratings import attach_scores
+    attach_scores(db, items)
+
     # Search filter
     if search:
         search_lower = search.lower()
@@ -299,7 +307,7 @@ def _get_list_items(list_id: int, search: Optional[str], sort: Optional[str],
     elif sort == "title_desc":
         items.sort(key=lambda x: (x.get("title") or "").lower(), reverse=True)
     elif sort == "rating":
-        items.sort(key=lambda x: x.get("rating") or 0, reverse=True)
+        items.sort(key=lambda x: x.get("imdb_rating") or 0, reverse=True)
     elif sort == "year_desc":
         items.sort(key=lambda x: x.get("year") or "", reverse=True)
     elif sort == "year_asc":
@@ -377,6 +385,8 @@ def get_item_detail(
     # strm_managed: False when the user has opted this title out of .strm
     # writing/repair (it stays in the catalog; the sync just leaves its files
     # alone). Only meaningful for provider-sourced titles.
+    from services.ratings import scores_for
+    result.update(scores_for(db, media_type, tmdb_id))
     result["strm_managed"] = not bool(item.strm_disabled)
     # On the duplicates rule's prefer-download list (#872)
     result["prefer_download"] = bool(item.prefer_download)
@@ -927,7 +937,8 @@ def get_tmdb_detail(
         details = tmdb.get_movie_details(tmdb_id)
     if not details:
         raise HTTPException(404, "Not found on TMDB")
-    return details
+    from services.ratings import scores_for
+    return {**details, **scores_for(db, "series" if media_type == "series" else "movie", tmdb_id)}
 
 
 @router.get("/following")

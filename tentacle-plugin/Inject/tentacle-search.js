@@ -612,12 +612,11 @@
           statusBadge = '<div class="ts-card-badge ts-badge-status ts-badge-requested">' + (item.media_type === 'series' ? 'In Sonarr' : 'In Radarr') + '</div>';
         }
 
-        var ratingHtml = item.rating
-          ? '<span class="ts-card-meta-rating">\u2605 ' + esc(String(item.rating)) + '</span>'
-          : '';
+        var scores = typeof TentacleScores !== 'undefined' ? TentacleScores.tentacleText(item) : '';
+        var ratingHtml = scores ? '<span class="ts-card-meta-rating">' + esc(scores) + '</span>' : '';
         var year = parseInt(item.year, 10);   // "0" = unknown, as TVDB-only shows send it
         var yearHtml = year > 0 ? String(year) : '\u2014';
-        var sep = item.rating ? ' \u00b7 ' : '';
+        var sep = scores ? ' \u00b7 ' : '';
 
         return '<div class="ts-card" data-tmdb="' + escAttr(item.tmdb_id || 0) + '" data-tvdb="' + escAttr(item.tvdb_id || 0) + '" data-type="' + escAttr(item.media_type || 'movie') + '">' +
           '<div class="ts-card-poster">' + posterHtml + typeBadge + statusBadge + '</div>' +

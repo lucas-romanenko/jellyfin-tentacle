@@ -25,7 +25,7 @@ def _db():
 FIELDS = ("tmdb_id", "title", "year", "poster_path", "genres", "source", "source_tag", "tags", "date_added")
 KEYS = {"title_asc": (lambda i: (i["title"] or "").lower(), False),
         "title_desc": (lambda i: (i["title"] or "").lower(), True),
-        "rating": (lambda i: i.get("rating") or 0, True),
+        "rating": (lambda i: i.get("imdb_rating") or 0, True),
         "year_desc": (lambda i: i["year"] or "", True),
         "year_asc": (lambda i: i["year"] or "", False),
         None: (lambda i: i["date_added"], True)}
@@ -34,7 +34,7 @@ KEYS = {"title_asc": (lambda i: (i["title"] or "").lower(), False),
 class LibraryPage(unittest.TestCase):
 
     def setUp(self):
-        from models.database import Movie, Series
+        from models.database import ImdbRating, Movie, Series
         self.db = _db()
         self.addCleanup(self.db.close)
         r, day = random.Random(3), datetime(2026, 1, 1)
@@ -45,6 +45,11 @@ class LibraryPage(unittest.TestCase):
                     year=r.choice(["1999", "2020", None]), rating=r.choice([None, 5.5, 7.0]), genres=["Drama"],
                     source=r.choice(["provider_1", "radarr", "sonarr"]), source_tag=r.choice(["Netflix", "HBO", None]),
                     tags=["x"], date_added=day + timedelta(days=r.randrange(30))))
+                # The page sorts and shows by IMDb's score (services/ratings.py)
+                imdb, rt = r.choice([None, 6.1, 8.2]), r.choice([None, 94])
+                if imdb or rt:
+                    self.db.add(ImdbRating(imdb_id=f"tt{kind[0]}{n}", media_type=kind, tmdb_id=1000 + n,
+                                           rating=imdb, rt_score=rt))
         self.db.commit()
         self.movie, self.series = Movie, Series
 
@@ -56,6 +61,7 @@ class LibraryPage(unittest.TestCase):
             return library.get_library_items(db=self.db, user=SimpleNamespace(id=1, is_admin=True), request=None, **k)
 
     def expected(self, sort, media_type=None, search=None):
+        from models.database import ImdbRating
         items = []
         for model, kind in ((self.movie, "movie"), (self.series, "series")):
             if media_type in (None, kind):
@@ -63,6 +69,11 @@ class LibraryPage(unittest.TestCase):
                     if search is None or search.lower() in m.title.lower():
                         i = {f: getattr(m, f) for f in FIELDS} | {"media_type": kind}
                         i.update({"rating": m.rating} if kind == "movie" else {"following": m.sonarr_monitored or False})
+                        row = self.db.query(ImdbRating).filter_by(media_type=kind, tmdb_id=m.tmdb_id).first()
+                        i["imdb_rating"] = row.rating if row else None
+                        i["rt_score"] = (row.rt_score if row and kind == "movie" else None)
+                        if not (i["imdb_rating"] or i["rt_score"]):
+                            i["imdb_rating"] = i["rt_score"] = None
                         items.append(i)
         key, back = KEYS[sort]
         return sorted(items, key=key, reverse=back)

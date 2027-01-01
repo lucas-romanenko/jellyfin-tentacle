@@ -59,6 +59,117 @@ def trailer_line(key) -> str:
     return f"  <trailer>{_x(TRAILER_PREFIX + str(key))}</trailer>"
 
 
+def rating_value(imdb_rating) -> str:
+    """The <rating> text for an IMDb score: "7.8", or "0" when there is none."""
+    try:
+        value = round(float(imdb_rating), 1)
+    except (TypeError, ValueError):
+        return "0"
+    return f"{value:.1f}" if 0 < value <= 10 else "0"
+
+
+def rating_line(imdb_rating) -> str:
+    """The NFO's <rating>, which Jellyfin reads as CommunityRating, and every
+    Tentacle client shows as the IMDb score. Always written: with no IMDb
+    score it is 0 (the clients hide 0), because an empty CommunityRating is
+    filled by Jellyfin's TMDB fetcher with TMDB's own score, which would then
+    be labelled IMDb. services/ratings.py puts the score in later."""
+    return f"  <rating>{rating_value(imdb_rating)}</rating>"
+
+
+_RATING_LINE = re.compile(r"^[ \t]*<(rating|votes)>[^<]*</\1>[ \t]*(?:\r?\n|$)", re.MULTILINE)
+
+
+def nfo_rating(text: str) -> Optional[str]:
+    """The NFO's top-level <rating> text, or None."""
+    m = re.search(r"^[ \t]*<rating>([^<]*)</rating>", text, re.MULTILINE)
+    return m.group(1).strip() if m else None
+
+
+def known_imdb_score(metadata: dict, media_type: str) -> Optional[float]:
+    """The IMDb score services/ratings.py already stored for this title (by
+    imdb_id, else media_type + tmdb_id): the score, 0.0 when IMDb has none,
+    None when it was never asked or the database can't be read."""
+    try:
+        from models.database import ImdbRating, SessionLocal
+        db = SessionLocal()
+        try:
+            q = db.query(ImdbRating.rating, ImdbRating.fetched_at)
+            row = None
+            if metadata.get("imdb_id"):
+                row = q.filter(ImdbRating.imdb_id == metadata["imdb_id"]).first()
+            if row is None and metadata.get("tmdb_id"):
+                row = q.filter(ImdbRating.media_type == media_type,
+                               ImdbRating.tmdb_id == metadata["tmdb_id"]).first()
+        finally:
+            db.close()
+    except Exception:
+        return None
+    if row is None or row.fetched_at is None:
+        return None
+    return row.rating or 0.0
+
+
+def kept_rating(nfo_path: Path, metadata: dict, media_type: str = "movie"):
+    """The IMDb score a (re)written NFO carries: the one in `metadata`, else
+    the one Tentacle stored for the title, else the one services/ratings.py
+    put into the file before (not from an NFO of another title, nor from one
+    before IMDb scores, which has TMDB's <votes> next to its TMDB <rating>),
+    so writing an NFO never takes the score away until the next pass."""
+    if metadata.get("imdb_rating") is not None:
+        return metadata["imdb_rating"]
+    known = known_imdb_score(metadata, media_type)
+    if known is not None:
+        return known
+    try:
+        old = Path(nfo_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, TypeError):
+        return None
+    was = re.search(r"<tmdbid>\s*(\d+)\s*</tmdbid>", old)
+    if was and metadata.get("tmdb_id") and was.group(1) != str(metadata["tmdb_id"]):
+        return None         # a rematch into the same folder: the old film's score
+    # A <ratings> block (Radarr's, Sonarr's) has its own <votes>: not TMDB's
+    top = re.sub(r"<ratings>.*?</ratings>", "", old, flags=re.DOTALL)
+    if re.search(r"^[ \t]*<votes>", top, re.MULTILINE):
+        return None
+    return nfo_rating(old)
+
+
+def set_nfo_rating(nfo_path: Path, imdb_rating) -> str:
+    """Make an existing NFO's <rating> the IMDb score (or 0), changing
+    nothing else but dropping the top-level <votes> (TMDB's vote count). The line goes
+    last, after any <ratings> block Radarr/Sonarr or Jellyfin wrote, so it is
+    the one Jellyfin keeps. "written", "same" when it already says that,
+    "skipped" when the file isn't one Tentacle can change (no </movie> or
+    </tvshow>, unreadable)."""
+    try:
+        original = nfo_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "skipped"
+    close_tag = next((t for t in ("</movie>", "</tvshow>") if t in original), None)
+    if close_tag is None:
+        return "skipped"
+    line = rating_line(imdb_rating)
+    # Top-level lines only: a <ratings> block (Radarr's, Sonarr's) keeps its
+    # own <votes>
+    parts = re.split(r"(<ratings>.*?</ratings>)", original, flags=re.DOTALL)
+    stripped = "".join(p if p.startswith("<ratings>") else _RATING_LINE.sub("", p) for p in parts)
+    i = stripped.rindex(close_tag)
+    head = stripped[:i].rstrip(" \t")
+    content = head + ("" if head.endswith("\n") else "\n") + line + "\n" + stripped[i:]
+    if content == original:
+        return "same"
+    try:
+        # Changed since it was read (sync rewrote it with new tags): left for
+        # the next pass rather than written back with the old tags
+        if nfo_path.read_text(encoding="utf-8") != original:
+            return "skipped"
+        nfo_path.write_text(content, encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "skipped"
+    return "written"
+
+
 def add_nfo_trailer(nfo_path: Path, key: str) -> str:
     """Put a trailer into an existing NFO that has none (#933), keeping
     everything else as it is. "written"; "has" when it already names a
@@ -113,11 +224,6 @@ def write_movie_nfo(
 
         if metadata.get("imdb_id"):
             lines.append(f'  <imdbid>{metadata["imdb_id"]}</imdbid>')
-
-        # Ratings
-        if metadata.get("rating"):
-            lines.append(f'  <rating>{metadata["rating"]}</rating>')
-            lines.append(f'  <votes>{metadata.get("vote_count", 0)}</votes>')
 
         # Content
         if metadata.get("overview"):
@@ -178,6 +284,8 @@ def write_movie_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
+        # The IMDb score (never TMDB's), last as set_nfo_rating keeps it
+        lines.append(rating_line(kept_rating(nfo_path, metadata)))
         lines.append('</movie>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')
@@ -211,10 +319,6 @@ def write_series_nfo(
             # TheTVDB metadata plugin, if installed, can use it).
             lines.append(f'  <tvdbid>{metadata["tvdb_id"]}</tvdbid>')
             lines.append(f'  <uniqueid type="tvdb">{metadata["tvdb_id"]}</uniqueid>')
-
-        if metadata.get("rating"):
-            lines.append(f'  <rating>{metadata["rating"]}</rating>')
-            lines.append(f'  <votes>{metadata.get("vote_count", 0)}</votes>')
 
         if metadata.get("overview"):
             lines.append(f'  <plot>{_x(metadata["overview"])}</plot>')
@@ -260,6 +364,7 @@ def write_series_nfo(
             # The TMDB trailer in the household's or the title's own language (#933)
             lines.append(trailer_line(metadata["nfo_trailer"]))
 
+        lines.append(rating_line(kept_rating(nfo_path, metadata, "series")))
         lines.append('</tvshow>')
 
         nfo_path.write_text('\n'.join(lines), encoding='utf-8')

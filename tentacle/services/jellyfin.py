@@ -886,6 +886,17 @@ class JellyfinService:
 
         return self._post_item_update(item, _item_update_payload(item, Tags=tags), "set tags on")
 
+    def set_item_community_rating(self, item_id: str, value: float) -> bool:
+        """Set CommunityRating (the IMDb score every Tentacle client shows,
+        services/ratings.py) on an item with no .nfo Tentacle wrote. Read
+        whole, user-scoped, so the update keeps every other field, and on a
+        series through the cascade guard that keeps its episodes' ratings."""
+        item = self.get_item_strict(item_id)
+        if not item:
+            return False
+        return self._post_item_update(item, _item_update_payload(item, CommunityRating=value),
+                                      "set the IMDb score on")
+
     def set_item_owned_tags(self, item_id: str, desired: List[str], owned: set,
                             add_only: bool = False) -> str:
         """Bring Tentacle's tags on one item in line with `desired`, computed

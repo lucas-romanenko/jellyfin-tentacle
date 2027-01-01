@@ -294,3 +294,11 @@
         gap: 8px;
     }
 }
+
+/* Ratings are IMDb and Rotten Tomatoes only, drawn by Tentacle (TentacleScores
+   in tentacle-mdblist.js). Jellyfin web's own star and tomato can't tell an
+   episode's TMDB score from a title's IMDb score, so they are hidden. */
+.starRatingContainer,
+.mediaInfoCriticRating {
+    display: none !important;
+}

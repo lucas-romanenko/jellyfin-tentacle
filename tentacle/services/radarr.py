@@ -18,7 +18,7 @@ from services.tmdb import TMDBService
 from services.nfo import write_movie_nfo, make_folder_name, refresh_arr_nfo
 from services import media_files
 from services.media_files import arr_parent, is_vod_arr_path
-from services.tagger import apply_tag_rules, get_list_tags_for_tmdb_id, detect_source_tag_from_studios
+from services.tagger import apply_tag_rules, imdb_score, get_list_tags_for_tmdb_id, detect_source_tag_from_studios
 from services.exceptions import RadarrConnectionError
 from services.logstream import emit_library_event
 
@@ -510,7 +510,7 @@ def _scan_radarr_library(db: Session) -> dict:
 
             metadata = {
                 "genres": db_movie.genres or [],
-                "rating": db_movie.rating or 0,
+                "rating": imdb_score(db, "movie", db_movie.tmdb_id, db_movie.rating),
                 "year": db_movie.year,
                 "runtime": db_movie.runtime or 0,
                 "tags": tags,

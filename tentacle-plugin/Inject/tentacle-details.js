@@ -494,18 +494,6 @@ var Details = {
                     });
                 }
 
-                // TMDB episode ratings
-                if (typeof Tmdb !== 'undefined' && Tmdb.isEnabled() && item.Type === 'Episode') {
-                    Tmdb.fetchRatingForEpisode(item).then(function(rating) {
-                        if (rating && self.currentItem && self.currentItem.Id === item.Id) {
-                            self.renderTmdbEpisodeRating(rating);
-                        }
-                    });
-                    if (item.SeriesId && episodes.length > 0) {
-                        self.fetchTmdbRatingsForEpisodeList(item, episodes);
-                    }
-                }
-
                 setTimeout(function() {
                     var firstBtn = panel.querySelector('.moonfin-btn');
                     if (firstBtn) firstBtn.focus();
@@ -779,9 +767,7 @@ var Details = {
         
         var rating = item.OfficialRating || '';
         
-        var communityRating = item.CommunityRating ? item.CommunityRating.toFixed(1) : '';
-        
-        var criticRating = item.CriticRating;
+        var scores = typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [];
         
         var genres = (item.Genres || []).join(', ');
         
@@ -809,7 +795,7 @@ var Details = {
         if (year) infoItems.push('<span class="moonfin-info-item">' + year + '</span>');
         if (rating) infoItems.push('<span class="moonfin-info-pill">' + this.esc(rating) + '</span>');
         if (runtime && item.Type !== 'Series') infoItems.push('<span class="moonfin-info-item">' + this.esc(runtime) + '</span>');
-        if (communityRating) infoItems.push('<span class="moonfin-info-item moonfin-star-rating"><svg viewBox="0 -960 960 960" fill="currentColor" width="16" height="16"><path d="m354-287 126-76 126 77-33-144 111-96-146-13-58-136-58 135-146 13 111 97-33 143ZM233-120l65-281L80-590l288-25 112-265 112 265 288 25-218 189 65 281-247-149-247 149Z"/></svg> ' + communityRating + '</span>');
+        scores.forEach(function(p) { infoItems.push('<span class="moonfin-info-item moonfin-score" data-score="' + p.key + '">' + self.esc(p.label + ' ' + p.value) + '</span>'); });
         if (isSeries && seasonCount > 0) {
             infoItems.push('<span class="moonfin-info-item">' + seasonCount + ' Season' + (seasonCount !== 1 ? 's' : '') + '</span>');
         }
@@ -2036,59 +2022,15 @@ var Details = {
         if (html) {
             container.innerHTML = html;
             container.style.display = '';
-        }
-    },
-
-    renderTmdbEpisodeRating: function(rating) {
-        var container = this.container.querySelector('#moonfin-details-mdblist');
-        if (!container) return;
-        if (typeof Tmdb === 'undefined') return;
-
-        var html = Tmdb.buildRatingHtml(rating);
-        if (html) {
-            container.insertAdjacentHTML('beforeend', html);
-            container.style.display = '';
-        }
-    },
-
-    fetchTmdbRatingsForEpisodeList: function(item, episodes) {
-        var self = this;
-        if (!item.SeriesId || typeof Tmdb === 'undefined') return;
-
-        Tmdb.resolveSeriesTmdbId(item.SeriesId).then(function(tmdbId) {
-            if (!tmdbId) return;
-            var season = item.ParentIndexNumber;
-            if (season == null) return;
-
-            Tmdb.fetchSeasonRatings(tmdbId, season).then(function(tmdbEpisodes) {
-                if (!tmdbEpisodes || tmdbEpisodes.length === 0) return;
-                if (!self.currentItem || self.currentItem.Id !== item.Id) return;
-
-                var ratingMap = {};
-                for (var i = 0; i < tmdbEpisodes.length; i++) {
-                    if (tmdbEpisodes[i].episodeNumber != null) {
-                        ratingMap[tmdbEpisodes[i].episodeNumber] = tmdbEpisodes[i];
-                    }
+            // A score MDBList's row draws itself is not shown twice; the
+            // other one (MDBList has no score for it) stays
+            (ratings || []).forEach(function(r) {
+                var source = r && r.source ? String(r.source).toLowerCase() : '';
+                if ((source === 'imdb' || source === 'tomatoes') && MdbList.formatRating(r)) {
+                    this.container.querySelectorAll('.moonfin-score[data-score="' + source + '"]').forEach(function(el) { el.remove(); });
                 }
-
-                var epCards = self.container.querySelectorAll('.moonfin-episode-card');
-                for (var j = 0; j < epCards.length; j++) {
-                    var epId = epCards[j].getAttribute('data-item-id');
-                    for (var k = 0; k < episodes.length; k++) {
-                        if (episodes[k].Id === epId && episodes[k].IndexNumber != null) {
-                            var tmdbRating = ratingMap[episodes[k].IndexNumber];
-                            if (tmdbRating) {
-                                var infoEl = epCards[j].querySelector('.moonfin-episode-info');
-                                if (infoEl) {
-                                    infoEl.insertAdjacentHTML('beforeend', Tmdb.buildCompactRatingHtml(tmdbRating));
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-        });
+            }, this);
+        }
     },
 
     handleAction: function(action, item) {
@@ -3679,50 +3621,7 @@ var Details = {
         this.applyBackdropSettings();
         this.setupSeasonPanelListeners(panel, item, episodes);
 
-        if (typeof Tmdb !== 'undefined' && Tmdb.isEnabled() && item.SeriesId) {
-            this.fetchTmdbRatingsForSeasonView(item, episodes);
-        }
     },
-
-    fetchTmdbRatingsForSeasonView: function(item, episodes) {
-        var self = this;
-        if (typeof Tmdb === 'undefined') return;
-        Tmdb.resolveSeriesTmdbId(item.SeriesId).then(function(tmdbId) {
-            if (!tmdbId) return;
-            var season = item.IndexNumber;
-            if (season == null) return;
-
-            Tmdb.fetchSeasonRatings(tmdbId, season).then(function(tmdbEpisodes) {
-                if (!tmdbEpisodes || tmdbEpisodes.length === 0) return;
-                if (!self.currentItem || self.currentItem.Id !== item.Id) return;
-
-                var ratingMap = {};
-                for (var i = 0; i < tmdbEpisodes.length; i++) {
-                    if (tmdbEpisodes[i].episodeNumber != null) {
-                        ratingMap[tmdbEpisodes[i].episodeNumber] = tmdbEpisodes[i];
-                    }
-                }
-
-                var epCards = self.container.querySelectorAll('.moonfin-season-ep');
-                for (var j = 0; j < epCards.length; j++) {
-                    var epId = epCards[j].getAttribute('data-item-id');
-                    for (var k = 0; k < episodes.length; k++) {
-                        if (episodes[k].Id === epId && episodes[k].IndexNumber != null) {
-                            var tmdbRating = ratingMap[episodes[k].IndexNumber];
-                            if (tmdbRating) {
-                                var metaEl = epCards[j].querySelector('.moonfin-season-ep-meta');
-                                if (metaEl) {
-                                    metaEl.insertAdjacentHTML('afterbegin', Tmdb.buildCompactRatingHtml(tmdbRating));
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-        });
-    },
-
 
     setupSeasonPanelListeners: function(panel, item, episodes) {
         var self = this;
