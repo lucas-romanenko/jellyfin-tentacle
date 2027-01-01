@@ -12,13 +12,14 @@ import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from models.database import LiveChannel, SessionLocal, TentacleUser, get_db
 from routers.auth import get_user_from_request
 from services import multiview as MV
+from services import web_hls as HLS
 from services import web_stream as WS
 
 logger = logging.getLogger(__name__)
@@ -294,3 +295,126 @@ async def _leave(resp) -> None:
             await shared.unsubscribe(resp._q)
         except Exception as e:
             logger.info(f"[Preview] unsubscribe: {e}")
+
+
+# ── For iPhones (the Tentacle web app in Safari): HLS (services/web_hls.py) ──
+
+_HLS_HEADERS = {"Cache-Control": "no-cache, no-store"}
+_starting: dict = {}
+
+
+def _starting_lock(key: str) -> asyncio.Lock:
+    lock = _starting.get(key)
+    if lock is None:
+        lock = _starting[key] = asyncio.Lock()
+    return lock
+
+
+async def _playlist_of(job) -> Response:
+    text = await HLS.first_playlist(job)
+    if text is None:
+        await HLS.stop(job.key)
+        raise HTTPException(503, "The picture didn't start")
+    return Response(text, media_type="application/vnd.apple.mpegurl", headers=_HLS_HEADERS)
+
+
+def _segment_of(job, name: str) -> FileResponse:
+    path = job.segment_path(name) if job is not None else None
+    if path is None:
+        raise HTTPException(404, "No such segment")
+    return FileResponse(path, media_type="video/mp2t", headers=_HLS_HEADERS)
+
+
+def _mv_key(session_id: str, audio: int) -> str:
+    return f"mv:{session_id}:{int(audio)}"
+
+
+@router.get("/api/live/multiview/{session_id}/hls/{audio}/index.m3u8")
+async def multiview_hls(session_id: str, audio: int):
+    """The picture as HLS with only tile `audio`'s sound. Open like
+    stream.ts: the id is the secret. Runs while it is asked for."""
+    s = MV.get(session_id)
+    if s is None:
+        raise HTTPException(404, "This multi-view has ended")
+    ffmpeg = MV._ffmpeg()
+    if not ffmpeg:
+        raise HTTPException(503, "Multi-view needs ffmpeg on the Tentacle server.")
+    audio = max(0, min(int(audio), len(s.tiles) - 1))
+    key = _mv_key(session_id, audio)
+    async with _starting_lock(key):
+        job = HLS.get(key)
+        if job is None:
+            # Another sound heard = this one no longer: one picture per multi-view
+            for other in range(MV.MAX_TILES):
+                if other != audio:
+                    await HLS.stop(_mv_key(session_id, other))
+            job = await HLS.start(HLS.Job(key, session_id, s.read(),
+                                          lambda d: HLS.multiview_args(ffmpeg, audio, d)))
+    return await _playlist_of(job)
+
+
+@router.get("/api/live/multiview/{session_id}/hls/{audio}/{name}")
+async def multiview_hls_segment(session_id: str, audio: int, name: str):
+    if MV.get(session_id) is None:
+        raise HTTPException(404, "This multi-view has ended")
+    return _segment_of(HLS.get(_mv_key(session_id, audio)), name)
+
+
+def _preview_key(user: TentacleUser) -> str:
+    # One preview per person: a new channel replaces the last one.
+    return f"preview:{_uid(user) or user.id}"
+
+
+@router.get("/api/live/preview/{item_id}/hls/index.m3u8")
+async def preview_hls(item_id: str, user: TentacleUser = Depends(get_user_from_request),
+                      db: Session = Depends(get_db)):
+    """The guide's muted preview as HLS, for iPhones. Joins the channel like
+    stream.mp4 (same rules); gives it back when stopped or no longer asked for."""
+    from routers import livetv as LT
+    ffmpeg = MV._ffmpeg()
+    if not ffmpeg:
+        raise HTTPException(503, "Previews need ffmpeg on the Tentacle server.")
+    key = _preview_key(user)
+    item = item_id.replace("-", "").lower()
+    async with _starting_lock(key):
+        job = HLS.get(key)
+        if job is None or job.owner != item:
+            cid, name, _key, _item = _picks(db, user, StartBody(item_ids=[item_id]), count=False)[0]
+            if job is not None:
+                await HLS.stop(key)
+            shared = LT._shared_streams.get(cid)
+            if shared is None or shared._closed:
+                answer = await LT.live_preview(previewing=False, user=user, db=db)
+                if not answer.get("previews"):
+                    raise HTTPException(409, "No connection is free for a preview right now")
+            try:
+                resp = await LT.stream_proxy(cid, db)
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(503, f"{name} didn't open: {e}")
+            body = getattr(resp, "body_iterator", None)
+            if body is None or (getattr(resp, "headers", {}) or {}).get("x-tentacle-reason"):
+                await _leave(resp)
+                raise HTTPException(503, f"{name} isn't coming through right now")
+            job = await HLS.start(HLS.Job(key, item, body, lambda d: HLS.preview_args(ffmpeg, d),
+                                          done=lambda: _leave(resp)))
+    return await _playlist_of(job)
+
+
+@router.get("/api/live/preview/{item_id}/hls/{name}")
+async def preview_hls_segment(item_id: str, name: str, user: TentacleUser = Depends(get_user_from_request)):
+    job = HLS.get(_preview_key(user))
+    if job is None or job.owner != item_id.replace("-", "").lower():
+        raise HTTPException(404, "This preview has ended")
+    return _segment_of(job, name)
+
+
+@router.delete("/api/live/preview/{item_id}/hls")
+async def preview_hls_stop(item_id: str, user: TentacleUser = Depends(get_user_from_request)):
+    """Stops this person's preview of `item_id` now (the channel is given back)."""
+    key = _preview_key(user)
+    job = HLS.get(key)
+    if job is not None and job.owner == item_id.replace("-", "").lower():
+        await HLS.stop(key)
+    return {"ok": True}
