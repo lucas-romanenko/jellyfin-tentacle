@@ -66,6 +66,19 @@ class FakeJF:
         self.posts.append((path, params["MetadataRefreshMode"]))
 
 
+class FakeSvc:
+    """JellyfinService.set_item_community_rating stand-in."""
+    def __init__(self, jf, ok=True):
+        self.jf, self.ok, self.calls = jf, ok, []
+
+    def set_item_community_rating(self, item_id, value):
+        self.calls.append((item_id, value))
+        for it in self.jf.items:
+            if it["Id"] == item_id and self.ok:
+                it["CommunityRating"] = value
+        return self.ok
+
+
 def _item(id_, type_="Movie", tmdb="1", imdb="tt0000001", community=None, critic=None, created=""):
     ids = {"Tmdb": tmdb}
     if imdb:
@@ -109,6 +122,16 @@ class NfoRating(unittest.TestCase):
         other.write_text("<episodedetails><rating>5</rating></episodedetails>")
         self.assertEqual(set_nfo_rating(other, 8.0), "skipped")
         self.assertEqual(other.read_text(), "<episodedetails><rating>5</rating></episodedetails>")
+
+    def test_ratings_block_keeps_its_votes(self):
+        d = temp_dir(self)
+        p = Path(d) / "movie.nfo"
+        block = ("  <ratings>\n    <rating name=\"imdb\" max=\"10\" default=\"true\">\n"
+                 "      <value>8.0</value>\n      <votes>500</votes>\n    </rating>\n  </ratings>\n")
+        p.write_text("<movie>\n  <title>X</title>\n" + block + "</movie>\n")
+        self.assertEqual(set_nfo_rating(p, 8.0), "written")
+        self.assertIn(block, p.read_text())
+        self.assertIn("<rating>8.0</rating>", p.read_text())
 
     def test_rating_values(self):
         self.assertEqual(rating_line(None).strip(), "<rating>0</rating>")
@@ -250,14 +273,29 @@ class Pass(unittest.TestCase):
     def test_title_tentacle_didnt_write_gets_score_through_item_update(self):
         jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1, critic=80),
                      _item("G", tmdb="98", imdb=None, community=5.5)])
-        counts = self._run(jf)
+        svc = FakeSvc(jf)
+        counts = self._run(jf, svc=svc)
         self.assertEqual(counts.get("updated"), 2)
-        (path, body), (path2, body2) = jf.posts
-        self.assertEqual((path, body["CommunityRating"], body["Genres"], body["CriticRating"]),
-                         ("/Items/F", 6.9, ["Drama"], 80))
-        self.assertEqual((path2, body2["CommunityRating"]), ("/Items/G", 0.0))
-        self._run(jf, now=NOW + timedelta(days=2))
-        self.assertEqual(len(jf.posts), 2)     # it stays: nothing more to do
+        self.assertEqual(svc.calls, [("F", 6.9), ("G", 0.0)])
+        self.assertEqual(jf.posts, [])      # never a raw POST: the service's cascade guard does it
+        self._run(jf, now=NOW + timedelta(days=2), svc=svc)
+        self.assertEqual(len(svc.calls), 2)     # it stays: nothing more to do
+
+    def test_no_admin_user_nothing_written(self):
+        jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1)])
+        self.assertEqual(self._run(jf).get("no_user"), 1)
+        self.assertEqual(jf.posts, [])
+
+    def test_managed_title_without_nfo_on_disk_goes_through_item_update(self):
+        self._movie(1, self.dir / "gone.nfo")
+        self.db.add(mdb.Movie(tmdb_id=2, title="2", source="radarr", nfo_path=None))
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6),
+                     _item("B", tmdb="2", imdb="tt2", community=6.0)])
+        svc = FakeSvc(jf)
+        counts = self._run(jf, svc=svc)
+        self.assertEqual(counts.get("updated"), 2)
+        self.assertEqual(sorted(svc.calls), [("A", 8.0), ("B", 6.9)])
 
     def test_newest_title_jumps_the_backlog(self):
         """A backlog of old titles and one that came in a minute ago: the new
@@ -318,9 +356,12 @@ class PagesScores(unittest.TestCase):
         mdb.Base.metadata.create_all(engine)
         self.db = sessionmaker(bind=engine)()
         self.db.add_all([
-            mdb.ImdbRating(imdb_id="tt1", media_type="movie", tmdb_id=1, rating=8.0, rt_score=94),
-            mdb.ImdbRating(imdb_id="tt2", media_type="series", tmdb_id=1, rating=7.1, rt_score=50),
-            mdb.ImdbRating(imdb_id="tt3", media_type="movie", tmdb_id=3, rating=0.0),
+            mdb.ImdbRating(imdb_id="tt1", media_type="movie", tmdb_id=1, rating=8.0, rt_score=94,
+                           fetched_at=datetime.utcnow()),
+            mdb.ImdbRating(imdb_id="tt2", media_type="series", tmdb_id=1, rating=7.1, rt_score=50,
+                           fetched_at=datetime.utcnow()),
+            mdb.ImdbRating(imdb_id="tt3", media_type="movie", tmdb_id=3, rating=0.0,
+                           fetched_at=datetime.utcnow()),
         ])
         self.db.commit()
 
@@ -349,6 +390,14 @@ class PagesScores(unittest.TestCase):
         self.assertEqual(asked, ["tt5"])
         self.assertEqual(R.detail_scores(self.db, "movie", 1, "tt1", fetch=fetch)["imdb_rating"], 8.0)
         self.assertEqual(asked, ["tt5"])
+
+    def test_discover_detail_refetched_after_a_week(self):
+        row = self.db.query(mdb.ImdbRating).filter_by(imdb_id="tt1").one()
+        row.fetched_at = datetime.utcnow() - timedelta(days=8)
+        self.db.commit()
+        out = R.detail_scores(self.db, "movie", 1, "tt1", fetch=lambda ids: {i: 7.6 for i in ids})
+        self.assertEqual(out["imdb_rating"], 7.6)
+        self.assertEqual(self.db.query(mdb.ImdbRating).filter_by(imdb_id="tt1").one().rating, 7.6)
 
     def test_discover_detail_imdb_down_or_no_id(self):
         def down(ids):
@@ -424,3 +473,25 @@ console.log(JSON.stringify([
         from tests.inject_js import INJECT
         css = (INJECT / "tentacle-mdblist.css").read_text()
         self.assertRegex(css, r"\.starRatingContainer,\s*\.mediaInfoCriticRating\s*\{\s*display:\s*none")
+
+
+class ServiceItemUpdate(unittest.TestCase):
+    """set_item_community_rating: the whole single item read, the update
+    through _post_item_update (the guard that keeps a series' episode ratings)."""
+    def test_full_item_through_cascade_guard(self):
+        from unittest import mock
+        from services.jellyfin import JellyfinService
+        svc = JellyfinService("http://jf", "k", "u")
+        full = {"Id": "S", "Type": "Series", "Name": "S", "ForcedSortName": "S 01",
+                "OfficialRating": "TV-14", "CommunityRating": 6.1, "Tags": ["x"]}
+        with mock.patch.object(svc, "get_item_strict", return_value=full) as get, \
+                mock.patch.object(svc, "_post_item_update", return_value=True) as post:
+            self.assertTrue(svc.set_item_community_rating("S", 6.9))
+        get.assert_called_once_with("S")
+        item, body, _ = post.call_args[0]
+        self.assertIs(item, full)
+        self.assertEqual((body["CommunityRating"], body["ForcedSortName"], body["Tags"]), (6.9, "S 01", ["x"]))
+        with mock.patch.object(svc, "get_item_strict", return_value=None), \
+                mock.patch.object(svc, "_post_item_update") as post:
+            self.assertFalse(svc.set_item_community_rating("S", 6.9))
+        post.assert_not_called()
