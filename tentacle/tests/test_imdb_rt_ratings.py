@@ -176,7 +176,7 @@ class ImdbLookup(unittest.TestCase):
         import routers.lists as L
         orig = L._imdb_gql
         sent = []
-        L._imdb_gql = lambda q, v=None: sent.append(q) or {"data": {
+        L._imdb_gql = lambda q, v=None, timeout=20: sent.append(q) or {"data": {
             "tt1": {"ratingsSummary": {"aggregateRating": 7.8}},
             "tt2": {"ratingsSummary": {"aggregateRating": None}},
             "tt3": None}}
@@ -190,7 +190,7 @@ class ImdbLookup(unittest.TestCase):
     def test_title_that_errored_is_unknown_not_scoreless(self):
         import routers.lists as L
         orig = L._imdb_gql
-        L._imdb_gql = lambda q, v=None: {"data": {"tt1": None, "tt2": None},
+        L._imdb_gql = lambda q, v=None, timeout=20: {"data": {"tt1": None, "tt2": None},
                                          "errors": [{"message": "x", "path": ["tt1", "ratingsSummary"]}]}
         try:
             self.assertEqual(R.fetch_imdb(["tt1", "tt2"]), {"tt2": None})
@@ -198,11 +198,29 @@ class ImdbLookup(unittest.TestCase):
             L._imdb_gql = orig
             R._ERRORED.clear()
 
+    def test_error_naming_no_title_leaves_nulls_unknown(self):
+        import routers.lists as L
+        orig = L._imdb_gql
+        L._imdb_gql = lambda q, v=None, timeout=20: {
+            "data": {"tt1": None, "tt2": {"ratingsSummary": {"aggregateRating": 7.1}}},
+            "errors": [{"message": "Rate exceeded"}]}
+        try:
+            self.assertEqual(R.fetch_imdb(["tt1", "tt2"]), {"tt2": 7.1})
+        finally:
+            L._imdb_gql = orig
+
+    def test_discover_row_linked_to_another_title_keeps_its_score(self):
+        self.db.add(mdb.ImdbRating(imdb_id="tt5", rating=7.3, fetched_at=datetime.utcnow(),
+                                   media_type="movie", tmdb_id=111))
+        self.db.commit()
+        got = R.detail_scores(self.db, "movie", 222, "tt5", fetch=lambda ids: self.fail("asked IMDb"))
+        self.assertEqual(got["imdb_rating"], 7.3)
+
     def test_errored_id_asked_again_tomorrow_not_every_pass(self):
         import routers.lists as L
         orig = L._imdb_gql
         asked = []
-        L._imdb_gql = lambda q, v=None: asked.append(q) or {
+        L._imdb_gql = lambda q, v=None, timeout=20: asked.append(q) or {
             "data": {"tt7": None}, "errors": [{"path": ["tt7"]}]}
         R._ERRORED.clear()
         try:
@@ -247,6 +265,7 @@ class Pass(unittest.TestCase):
         self.dir = Path(temp_dir(self))
         R._FAILED.clear()
         R._ERRORED.clear()
+        R._WAITING.clear()
         self.addCleanup(R._ERRORED.clear)
         self.scores = {"tt1": 8.0, "tt2": 6.9, "tt3": None}
 
@@ -287,15 +306,26 @@ class Pass(unittest.TestCase):
         a = self._nfo("a", rating="8.0")
         self._movie(1, a)
         self.db.commit()
-        import os
-        old = (NOW - timedelta(days=2) - datetime(1970, 1, 1)).total_seconds()
-        os.utime(a, (old, old))
         jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6, critic=94)])
         svc = FakeSvc(jf)
-        # the .nfo has said 8.0 for two days and Jellyfin doesn't take it
-        # (locked metadata): set through ItemUpdate
-        self.assertEqual(self._run(jf, svc=svc).get("updated"), 1)
+        # the .nfo says 8.0 and Jellyfin doesn't take it (locked metadata):
+        # a day's wait, then set through ItemUpdate
+        self.assertIsNone(self._run(jf, svc=svc).get("updated"))
+        self.assertEqual(self._run(jf, now=NOW + timedelta(days=2), svc=svc).get("updated"), 1)
         self.assertEqual((jf.posts, svc.calls), ([], [("A", 8.0)]))
+
+    def test_nfo_touched_by_other_writes_still_reaches_item_update(self):
+        import os
+        a = self._nfo("a", rating="8.0")
+        self._movie(1, a)
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=7.6)])
+        svc = FakeSvc(jf)
+        self._run(jf, svc=svc)
+        later = NOW + timedelta(days=2)
+        t = (later - datetime(1970, 1, 1)).total_seconds()
+        os.utime(a, (t, t))               # a tag update touched the file just now
+        self.assertEqual(self._run(jf, now=later, svc=svc).get("updated"), 1)
 
     def test_copy_without_our_nfo_fixed_a_day_later(self):
         a = self._nfo("a")
@@ -305,9 +335,6 @@ class Pass(unittest.TestCase):
                      _item("B4K", tmdb="1", imdb="tt1", community=7.6)])
         svc = FakeSvc(jf)
         self._run(jf, svc=svc)
-        import os
-        written = (NOW - datetime(1970, 1, 1)).total_seconds()
-        os.utime(a, (written, written))           # the .nfo was written at NOW, not the wall clock
         jf.items[0]["CommunityRating"] = 8.0      # Jellyfin read our .nfo; the 4K copy has none
         self.assertEqual(self._run(jf, svc=svc).get("updated"), None)
         self.assertEqual(self._run(jf, now=NOW + timedelta(days=2), svc=svc).get("updated"), 1)
@@ -604,3 +631,21 @@ class ServiceItemUpdate(unittest.TestCase):
                 mock.patch.object(svc, "_post_item_update") as post:
             self.assertFalse(svc.set_item_community_rating("S", 6.9))
         post.assert_not_called()
+
+
+class ShowImdbId(unittest.TestCase):
+    """A Discover show not in the library has its IMDb id (TMDB's
+    external_ids), so its modal can ask IMDb for the score."""
+
+    def test_series_details_carry_imdb_id(self):
+        from services.tmdb import TMDBService
+        asked = []
+
+        class Fake(TMDBService):
+            def _request(self, endpoint, params=None):
+                asked.append(dict(params or {}))
+                return {"id": 1399, "name": "Show", "external_ids": {"imdb_id": "tt0944947"}}
+
+        got = Fake("token", temp_dir(self)).get_series_details(1399)
+        self.assertEqual(got["imdb_id"], "tt0944947")
+        self.assertIn("external_ids", asked[0]["append_to_response"])

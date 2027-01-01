@@ -601,11 +601,14 @@ class TMDBService:
         hit, cached = self._cache_lookup(cache_key, ttl_seconds=7 * 86400)
         if hit and cached is None:
             return None  # TMDB said 404 a moment ago
-        if hit and "seasons" in cached and not self._other_art_language(cached):
+        # "imdb_id": answers cached before it was asked for are fetched again
+        if hit and "seasons" in cached and "imdb_id" in cached and not self._other_art_language(cached):
             return cached
 
         self._tl.status = None
-        data = self._request(f"tv/{tmdb_id}", self._details_params())
+        params = self._details_params()
+        params["append_to_response"] += ",external_ids"
+        data = self._request(f"tv/{tmdb_id}", params)
         if not data:
             if getattr(self._tl, "status", None) == 404:
                 self._cache_set(cache_key, None, ttl_seconds=self.MISSING_DETAILS_TTL_SECONDS)
@@ -632,6 +635,7 @@ class TMDBService:
             "creators": [c["name"] for c in data.get("created_by", [])[:3]],
             "studios": [s["name"] for s in data.get("production_companies", [])[:3]],
             "media_type": "series",
+            "imdb_id": (data.get("external_ids") or {}).get("imdb_id"),
             "seasons": [
                 {
                     "season_number": s.get("season_number"),

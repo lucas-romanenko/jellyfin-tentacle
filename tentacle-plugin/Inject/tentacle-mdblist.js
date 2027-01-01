@@ -10,8 +10,8 @@ var TentacleScores = {
         if (!item || (item.Type !== 'Movie' && item.Type !== 'Series')) return out;
         var imdb = Number(item.CommunityRating);
         var rt = Number(item.CriticRating);
-        if (imdb > 0) out.push({ label: 'IMDb', value: imdb.toFixed(1) });
-        if (rt > 0) out.push({ label: 'Rotten Tomatoes', value: Math.round(rt) + '%' });
+        if (imdb > 0) out.push({ key: 'imdb', label: 'IMDb', value: imdb.toFixed(1) });
+        if (rt > 0) out.push({ key: 'tomatoes', label: 'Rotten Tomatoes', value: Math.round(rt) + '%' });
         return out;
     },
     text: function(item, sep) {

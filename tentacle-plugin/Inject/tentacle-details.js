@@ -795,7 +795,7 @@ var Details = {
         if (year) infoItems.push('<span class="moonfin-info-item">' + year + '</span>');
         if (rating) infoItems.push('<span class="moonfin-info-pill">' + this.esc(rating) + '</span>');
         if (runtime && item.Type !== 'Series') infoItems.push('<span class="moonfin-info-item">' + this.esc(runtime) + '</span>');
-        scores.forEach(function(p) { infoItems.push('<span class="moonfin-info-item moonfin-score">' + self.esc(p.label + ' ' + p.value) + '</span>'); });
+        scores.forEach(function(p) { infoItems.push('<span class="moonfin-info-item moonfin-score" data-score="' + p.key + '">' + self.esc(p.label + ' ' + p.value) + '</span>'); });
         if (isSeries && seasonCount > 0) {
             infoItems.push('<span class="moonfin-info-item">' + seasonCount + ' Season' + (seasonCount !== 1 ? 's' : '') + '</span>');
         }
@@ -2022,8 +2022,14 @@ var Details = {
         if (html) {
             container.innerHTML = html;
             container.style.display = '';
-            // MDBList's row has IMDb and Rotten Tomatoes itself: not twice
-            this.container.querySelectorAll('.moonfin-score').forEach(function(el) { el.remove(); });
+            // A score MDBList's row draws itself is not shown twice; the
+            // other one (MDBList has no score for it) stays
+            (ratings || []).forEach(function(r) {
+                var source = r && r.source ? String(r.source).toLowerCase() : '';
+                if ((source === 'imdb' || source === 'tomatoes') && MdbList.formatRating(r)) {
+                    this.container.querySelectorAll('.moonfin-score[data-score="' + source + '"]').forEach(function(el) { el.remove(); });
+                }
+            }, this);
         }
     },
 

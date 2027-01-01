@@ -21,7 +21,9 @@ before this it held TMDB's score. This pass keeps them right:
 
   - A title Tentacle didn't write (no .nfo of its own: a file Jellyfin
     found by itself) gets the score straight into Jellyfin through
-    ItemUpdate, which a later fill-only refresh keeps.
+    ItemUpdate. A later full refresh (the Rotten Tomatoes one below, at
+    most once a month) may put TMDB's score back; the next pass sets it
+    again within PASS_MINUTES.
 
 Each pass does at most FETCH_PER_PASS IMDb lookups, APPLY_PER_PASS fixes
 and RT_PER_PASS film refreshes, so Jellyfin and IMDb are never asked for
@@ -34,7 +36,7 @@ never in tests.
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -55,6 +57,7 @@ RT_PER_PASS = 17
 REFETCH_DAYS = 7
 REAPPLY_DAYS = 1
 RT_RETRY_DAYS = 30
+DETAIL_TIMEOUT = 3
 PAGE = 2000
 _KIND = {"Movie": "movie", "Series": "series"}
 _IMDB_ID = re.compile(r"^tt\d{1,10}$")
@@ -67,7 +70,7 @@ _IMDB_ID = re.compile(r"^tt\d{1,10}$")
 _ERRORED = {}
 
 
-def fetch_imdb(ids: list) -> dict:
+def fetch_imdb(ids: list, timeout: float = 20) -> dict:
     """{imdb_id: score or None} for the ids IMDb answered for; an id missing
     from the answer (IMDb down, a refused batch) is not in the result.
     Raises requests.RequestException when the call fails."""
@@ -77,16 +80,19 @@ def fetch_imdb(ids: list) -> dict:
         return {}
     query = "{ " + " ".join(f'{i}: title(id: "{i}") {{ ratingsSummary {{ aggregateRating }} }}'
                             for i in ids) + " }"
-    answer = _imdb_gql(query) or {}
+    answer = _imdb_gql(query, timeout=timeout) or {}
     now = datetime.utcnow()
     data = answer.get("data") or {}
     # A title that errored comes back null with an `errors` entry naming it:
     # unknown, asked again next pass, never stored as "no score"
-    failed = {e["path"][0] for e in answer.get("errors") or []
-              if isinstance(e, dict) and isinstance(e.get("path"), list) and e["path"]}
+    errors = [e for e in answer.get("errors") or [] if isinstance(e, dict)]
+    failed = {e["path"][0] for e in errors if isinstance(e.get("path"), list) and e["path"]}
+    # An error naming no title (a throttled or partly failed batch): every
+    # null title in it is unknown, not "no score"
+    unnamed = any(not (isinstance(e.get("path"), list) and e["path"]) for e in errors)
     out = {}
     for i in ids:
-        if i not in data or (data[i] is None and i in failed):
+        if i not in data or (data[i] is None and (i in failed or unnamed)):
             if i in failed:
                 _ERRORED[i] = now   # asked again tomorrow, not every pass
             continue
@@ -116,8 +122,10 @@ def refresh_scores(db, ids: list, now: datetime, limit: int = FETCH_PER_PASS,
         try:
             scores = fetch(batch)
         except (requests.RequestException, ValueError) as e:
-            logger.debug(f"[Ratings] IMDb lookup failed: {e}")
+            logger.warning(f"[Ratings] IMDb lookup failed: {e}")
             break
+        if not scores:
+            logger.warning(f"[Ratings] IMDb answered none of {len(batch)} titles")
         try:
             for i, score in scores.items():
                 row = rows.get(i)
@@ -195,7 +203,15 @@ def _nfo_paths(db) -> dict:
     return out
 
 
-def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime) -> Optional[str]:
+# (title, score) → when its .nfo was brought to that score, or first found
+# right while Jellyfin showed another: after REAPPLY_DAYS the score goes in
+# through ItemUpdate (locked metadata, a copy with no .nfo of ours). Kept
+# here, not as the file's mtime: other writes (tags, sync) touch the file.
+_WAITING = {}
+
+
+def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime,
+                key=None) -> Optional[str]:
     """Bring one title's .nfo files and Jellyfin items to `expected`. The
     action, None when there was nothing to do yet."""
     nfos = [Path(p) for p in nfo_paths or [] if p and Path(p).is_file()]
@@ -205,15 +221,10 @@ def apply_score(jf, items: list, nfo_paths: list, expected: str, now: datetime) 
         return "no_nfo"
     if "written" not in actions:
         # Written before and Jellyfin still shows another score: wait a day
-        # for the refresh, then the caller sets it through ItemUpdate (the
-        # item's metadata is locked, or a copy has no .nfo of ours)
-        try:
-            newest = max(n.stat().st_mtime for n in nfos)
-        except OSError:
-            return "no_nfo"
-        if datetime.fromtimestamp(newest, timezone.utc).replace(tzinfo=None) > now - timedelta(days=REAPPLY_DAYS):
-            return None
-        return "no_nfo"
+        # for the refresh, then the caller sets it through ItemUpdate
+        since = _WAITING.setdefault((key, expected), now)
+        return None if since > now - timedelta(days=REAPPLY_DAYS) else "no_nfo"
+    _WAITING[(key, expected)] = now
     for it in items:
         _refresh(jf, it["Id"])
     return "written"
@@ -285,7 +296,7 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
                 counts["apply_due"] = counts.get("apply_due", 0) + 1
                 continue
             try:
-                action = apply_score(jf, items, nfos[key], expected, now) if managed else "no_nfo"
+                action = apply_score(jf, items, nfos[key], expected, now, key) if managed else "no_nfo"
                 # No .nfo of ours on disk: straight into Jellyfin. Titles
                 # Tentacle doesn't manage too, and 0 when IMDb has no score:
                 # every client labels CommunityRating IMDb, so a TMDB score
@@ -337,7 +348,7 @@ _DETAIL_TRIED = {}
 
 
 def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
-                  fetch=fetch_imdb) -> dict:
+                  fetch=None) -> dict:
     """scores_for(), and for a title Tentacle hasn't asked IMDb about this
     week (Discover: not in the library, so the pass never sees it) IMDb
     asked now and kept, so its modal shows the IMDb score too. IMDb down =
@@ -348,13 +359,16 @@ def detail_scores(db, media_type: str, tmdb_id, imdb_id: Optional[str] = None,
     row = db.query(ImdbRating).filter(ImdbRating.imdb_id == imdb_id).first()
     now = datetime.utcnow()
     if row is not None and (row.fetched_at or datetime.min) > now - timedelta(days=REFETCH_DAYS):
-        return found        # asked this week
+        # asked this week (the row may be linked to another TMDB id: its
+        # score is still this IMDb title's)
+        return {**found, "imdb_rating": found["imdb_rating"] or (row.rating if row.rating and row.rating > 0 else None)}
     if row is None and found["imdb_rating"]:
         return found        # the pass keeps it fresh
     if _DETAIL_TRIED.get(imdb_id, datetime.min) > now - timedelta(minutes=10):
         return found        # IMDb failed for it a moment ago: no 20 s wait again
     try:
-        score = fetch([imdb_id])
+        # short: the plugin gives the whole modal 15 s
+        score = (fetch or (lambda ids: fetch_imdb(ids, timeout=DETAIL_TIMEOUT)))([imdb_id])
     except Exception:
         _DETAIL_TRIED[imdb_id] = now
         return found
