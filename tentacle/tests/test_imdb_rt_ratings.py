@@ -209,6 +209,18 @@ class ImdbLookup(unittest.TestCase):
         finally:
             L._imdb_gql = orig
 
+    def test_score_field_that_errored_is_unknown(self):
+        import routers.lists as L
+        orig = L._imdb_gql
+        L._imdb_gql = lambda q, v=None, timeout=20: {
+            "data": {"tt1": {"ratingsSummary": None}},
+            "errors": [{"path": ["tt1", "ratingsSummary"]}]}
+        try:
+            self.assertEqual(R.fetch_imdb(["tt1"]), {})
+        finally:
+            L._imdb_gql = orig
+            R._ERRORED.clear()
+
     def test_discover_row_linked_to_another_title_keeps_its_score(self):
         self.db.add(mdb.ImdbRating(imdb_id="tt5", rating=7.3, fetched_at=datetime.utcnow(),
                                    media_type="movie", tmdb_id=111))
@@ -371,6 +383,28 @@ class Pass(unittest.TestCase):
         self.assertEqual(len(jf.posts), 1)
         self._run(jf, now=NOW + timedelta(days=31))
         self.assertEqual(len(jf.posts), 2)
+
+    def test_id_imdb_only_errors_on_loses_the_tmdb_score(self):
+        """A merged or removed IMDb id: no score, never TMDB's left labelled IMDb."""
+        jf = FakeJF([_item("F", tmdb="99", imdb="tt4", community=6.4)])
+        svc = FakeSvc(jf)
+        def fetch(ids):
+            R._ERRORED.update((i, NOW) for i in ids)
+            return {}
+        R.run_pass(self.db, jf, now=NOW, fetch=fetch, pause=0, svc=svc)
+        self.assertEqual(svc.calls, [("F", 0.0)])
+
+    def test_imdb_id_on_two_managed_titles_keeps_its_link(self):
+        a, b = self._nfo("a"), self._nfo("b")
+        self._movie(1, a)
+        self._movie(2, b)
+        self.db.add(mdb.ImdbRating(imdb_id="tt1", rating=8.0, fetched_at=NOW, media_type="movie", tmdb_id=1))
+        self.db.commit()
+        jf = FakeJF([_item("A", tmdb="1", imdb="tt1", community=8.0, created="2024-01-01T00:00:00Z"),
+                     _item("B", tmdb="2", imdb="tt1", community=8.0, created="2026-01-01T00:00:00Z")])
+        self._run(jf)
+        row = self.db.query(mdb.ImdbRating).filter_by(imdb_id="tt1").one()
+        self.assertEqual((row.media_type, row.tmdb_id), ("movie", 1))
 
     def test_caps(self):
         nfos = [self._nfo(f"m{i}") for i in range(3)]

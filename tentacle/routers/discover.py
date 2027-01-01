@@ -623,7 +623,8 @@ def get_discover_detail(
         from services.ratings import detail_scores
         details.update(detail_scores(db, "series" if media_type == "series" else "movie",
                                      tmdb_id, details.get("imdb_id")))
-    except Exception:
+    except Exception as e:
+        logger.warning(f"[Discover] IMDb/Rotten Tomatoes scores for {media_type} {tmdb_id}: {e}")
         details.update({"imdb_rating": None, "rt_score": None})
 
     # Resolve a Jellyfin item id so an owned title can actually be opened and

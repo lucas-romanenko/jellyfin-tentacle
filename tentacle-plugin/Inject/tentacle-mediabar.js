@@ -329,7 +329,17 @@
                     if (self.currentIndex !== currentIdx) return;
                     if (mdbRatings && mdbRatings.length > 0) {
                         var mdbHtml = MdbList.buildRatingsHtml(mdbRatings, 'compact');
-                        if (mdbHtml) ratingsEl.innerHTML = mdbHtml;
+                        if (mdbHtml) {
+                            // Tentacle's score for what MDBList has none of stays
+                            var drawn = {};
+                            mdbRatings.forEach(function (r) {
+                                if (r && r.source && MdbList.formatRating(r)) drawn[String(r.source).toLowerCase()] = true;
+                            });
+                            var rest = (typeof TentacleScores !== 'undefined' ? TentacleScores.parts(item) : [])
+                                .filter(function (p) { return !drawn[p.key]; })
+                                .map(function (p) { return '<span class="moonfin-mdblist-rating-compact">' + MdbList.esc(p.label + ' ' + p.value) + '</span>'; });
+                            ratingsEl.innerHTML = mdbHtml + rest.join('');
+                        }
                     }
                 }).catch(function () {});
             }

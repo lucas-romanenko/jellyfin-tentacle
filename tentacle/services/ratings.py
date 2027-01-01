@@ -92,7 +92,9 @@ def fetch_imdb(ids: list, timeout: float = 20) -> dict:
     unnamed = any(not (isinstance(e.get("path"), list) and e["path"]) for e in errors)
     out = {}
     for i in ids:
-        if i not in data or (data[i] is None and (i in failed or unnamed)):
+        # Named in an error (the title or its score field failed), or a
+        # score missing beside an error naming no title: unknown
+        if i not in data or i in failed or (unnamed and not (data[i] or {}).get("ratingsSummary")):
             if i in failed:
                 _ERRORED[i] = now   # asked again tomorrow, not every pass
             continue
@@ -280,10 +282,16 @@ def run_pass(db, jf, now: Optional[datetime] = None, fetch=fetch_imdb, pause: fl
         ids = [i for i in (imdb_id(it) for it in items) if i]
         row = next((rows[i] for i in ids if i in rows), None)
         if ids and row is None:
-            continue                      # not asked yet: a later pass
+            if not all(i in _ERRORED for i in ids):
+                continue                  # not asked yet: a later pass
+            # IMDb answers only errors for it (a merged or removed id): no
+            # score, so TMDB's isn't left there labelled IMDb; asked again
+            # tomorrow
         expected = rating_value(row.rating if row else None)
         managed = len(key) == 2
-        if row is not None and (row.media_type, row.tmdb_id) != key[:2] and (managed or not row.media_type):
+        # One IMDb id on two managed titles: the link stays with the first
+        linked = (row.media_type, row.tmdb_id) if row is not None else None
+        if row is not None and linked != key[:2] and (not row.media_type or (managed and linked not in nfos)):
             row.media_type, row.tmdb_id = key[:2]
         if row is not None:               # Rotten Tomatoes as Jellyfin has it, for Tentacle's pages
             critic = [int(it["CriticRating"]) for it in items if it.get("CriticRating")]
@@ -427,7 +435,9 @@ def run_scheduled():
         user = get_setting(db, "jellyfin_user_id", "")
         svc = JellyfinService(jf.url, jf.key, user) if user else None
         counts = run_pass(db, jf, svc=svc)
-        if counts.get("written") or counts.get("updated") or counts.get("rt_asked"):
+        if counts.get("failed") or counts.get("no_user"):
+            logger.warning(f"[Ratings] IMDb/Rotten Tomatoes pass could not set every score: {counts}")
+        elif counts.get("written") or counts.get("updated") or counts.get("rt_asked"):
             logger.info(f"[Ratings] IMDb/Rotten Tomatoes pass: {counts}")
     except Exception as e:
         logger.warning(f"[Ratings] IMDb/Rotten Tomatoes pass failed: {e}")

@@ -751,8 +751,12 @@ def _identity_changes(db: Session, item: dict, new: dict, tags: list) -> dict:
     ids = {"Tmdb": str(new["tmdb_id"])}
     if new.get("imdb_id"):
         ids["Imdb"] = new["imdb_id"]
+    # CommunityRating is IMDb's score on every client: the stored one, 0
+    # (hidden) until the ratings pass has asked IMDb, never TMDB's
+    from services.nfo import known_imdb_score
+    imdb = known_imdb_score({"imdb_id": new.get("imdb_id"), "tmdb_id": new["tmdb_id"]}, "movie")
     changes = {"ProviderIds": ids, "ProductionYear": int(year) if year.isdigit() else None,
-               "PremiereDate": None, "CommunityRating": new.get("rating") or None,
+               "PremiereDate": None, "CommunityRating": imdb or 0,
                "CriticRating": None, "ForcedSortName": None,
                "Taglines": [new["tagline"]] if new.get("tagline") else []}
     by_field = {
