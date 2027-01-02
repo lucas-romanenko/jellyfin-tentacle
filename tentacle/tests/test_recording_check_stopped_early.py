@@ -69,6 +69,16 @@ class StoppedEarly(Base):
         self.assertIn(f"“{TITLE}” on TSN 1", msg)
         self.assertIn("14 min of 2 h 30 min", msg)
 
+    def test_a_live_title_is_known_by_its_file_name(self):
+        # Seen live, 31 Dec 2026: no colon in a file name, so Jellyfin's item for "Live: X" is "Live  X"
+        b = self.book()
+        b.title = "Live: 2027 IIHF World Junior Championship"
+        self.db.commit()
+        self.jf.add(A, "Live  2027 IIHF World Junior Championship", PADDED_END, minutes=14)
+        self.jf.answers[A] = (200, {"state": "ok", "duration": 874.5, "wall": 847.5})
+        self.run_pass(now=NOW)
+        self.assertEqual("Stopped after 14 min of 2 h 30 min", self.reason(b))
+
     def test_it_no_longer_counts_as_recorded_so_its_replay_is_booked(self):
         b = self.book()
         self.file(A, 847.5)
