@@ -1887,6 +1887,11 @@ User docs: `docs/features/live-tv.md`.
   does it under one lock, decides from Jellyfin's config whether the copy
   was saved (Jellyfin 10.11 can save it and answer 500), and keeps one
   provider per Path, deleting leftover copies (#274).
+- A Jellyfin guide refresh that can't read Tentacle's guide (an update or
+  restart at that moment) still completes: empty guide, timers gone (#1188).
+  `jellyfin_guide.refresh_if_lost`, in the five-minute guide check when nothing
+  was synced, asks what is on now on 40 channels and starts a refresh when a
+  guide seen whole before (`jellyfin_guide_seen`) has gone; 5 tries, 1-4 h apart.
 - `POST /api/live/refresh-guide` first runs the EPG sync inline when an
   enabled channel's guide id has no programmes, unless that can't help: a
   successful sync stores in `livetv_epg_synced_<pid>` a hash of what it read
