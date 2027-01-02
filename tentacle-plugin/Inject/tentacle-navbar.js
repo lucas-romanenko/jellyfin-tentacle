@@ -888,7 +888,9 @@
                 case 'library':
                     var libraryId = btn.dataset.libraryId;
                     var collectionType = btn.dataset.collectionType;
-                    if (libraryId) {
+                    if (libraryId && window.TentacleRecordings && window.TentacleRecordings.isLibrary(libraryId)) {
+                        window.location.hash = '#/livetv?tab=3';    // Jellyfin's Recordings library: the Recordings page
+                    } else if (libraryId) {
                         this.navigateTo(this.getLibraryUrl(libraryId, collectionType));
                     }
                     this.librariesExpanded = false;
