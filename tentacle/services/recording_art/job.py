@@ -403,13 +403,14 @@ def context(db: Session, item: dict, created: Optional[datetime] = None) -> dict
            "created": created, "created_known": known, "duration": ticks / 10_000_000 if ticks else 0.0,
            "size": int(sources[0].get("Size") or 0), "container": (item.get("Container") or sources[0].get("Container")
                                                                    or "").lower(),
-           "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None}
+           "start": None, "stop": None, "icon_url": None, "booking": None, "booking_state": None,
+           "booking_id": None}
     b = _booking_of(db, name, created, live=live, path=item.get("Path"), start=start)
     if b is not None:
         rule = db.get(RecordingRule, b.rule_id) if b.rule_id else None
         ctx.update(start=b.start, stop=b.stop, channel=b.channel_name or ctx["channel"],
                    sub_title=b.sub_title or ctx["sub_title"], description=b.description or ctx["description"],
-                   booking_state=b.state)
+                   booking_state=b.state, booking_id=b.id)
         if rule is not None:
             ctx["booking"] = {"kind": rule.kind, "league": rule.league, "team": rule.team, "why": b.why or ""}
     p = None
