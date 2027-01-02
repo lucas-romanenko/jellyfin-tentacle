@@ -385,8 +385,10 @@ user's id forwarded (`GetUserIdParam()`/`AppendUserId()` in
   `LiveStreams/Open` opens a Live TV channel for a device (the
   `Jellyfin-DeviceId` claim of the caller's token), it kills that device's
   transcodes of the live streams it opened before and closes those streams
-  (through `ISessionManager.CloseLiveStreamIfNeededAsync`, so a later stop
-  report doesn't close them twice); after Jellyfin answers it remembers the
+  (through `ISessionManager.CloseLiveStreamIfNeededAsync`, and a start,
+  progress or stop report that arrives after that loses its `LiveStreamId`:
+  Jellyfin would tie the stream to the session again and release a second
+  share on the stop, a running recording's); after Jellyfin answers it remembers the
   new `LiveStreamId`. A request naming a `liveStreamId` (Jellyfin Web's
   retry with other settings) reuses its stream and closes nothing. Why:
   Jellyfin opens the new stream first and closes the old one only when the
