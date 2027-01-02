@@ -157,7 +157,7 @@
 
   function phoneLayout() { return window.innerWidth < 700; }
 
-  // opts: { title, body (html), items: [{ label, hint, danger, run }], x, y, anchor, focus (which
+  // opts: { title, body (html), items: [{ label, hint, danger, run } or { label, header: true }], x, y, anchor, focus (which
   // item has the keyboard, else the first), hold (ms in which a danger item can't be pressed yet) }
   function openMenu(opts) {
     closeMenu();
@@ -168,6 +168,7 @@
       (opts.title ? '<div class="tmenu-title">' + esc(opts.title) + '</div>' : '') +
       (opts.body || '') +
       items.map(function (it, i) {
+        if (it.header) return '<div class="tmenu-group">' + esc(it.label) + '</div>';
         return '<button type="button" role="menuitem" class="tmenu-item' + (it.danger ? ' danger' : '') + '" data-i="' + i + '">' +
           '<span>' + esc(it.label) + '</span>' + (it.hint ? '<small>' + esc(it.hint) + '</small>' : '') + '</button>';
       }).join('') +
@@ -201,7 +202,7 @@
       var b = e.target.closest('.tmenu-item');
       if (b && document.activeElement !== b && e.movementX + e.movementY !== 0) b.focus({ preventScroll: true });
     });
-    var first = scrim.querySelectorAll('.tmenu-item')[opts.focus || 0];
+    var first = scrim.querySelectorAll('.tmenu-item')[opts.focus || 0];   // headers aren't items
     if (first) first.focus({ preventScroll: true });
     return scrim;
   }
@@ -328,6 +329,8 @@
     return window.ManagedMediaSource || window.MediaSource || null;
   }
 
+  var REPLAY_AHEAD = 90;
+
   function LivePicture(video, opts) {
     this.video = video;
     this.opts = opts || {};
@@ -380,6 +383,11 @@
           }
           var reader = r.body.getReader();
           var read = function () {
+            // A replay may come faster than it plays: read on only while
+            // less than REPLAY_AHEAD seconds wait to be played.
+            if (self.opts.replay && self.ahead() > REPLAY_AHEAD) {
+              return new Promise(function (r) { setTimeout(r, 1000); }).then(function () { if (!self.stopped) return read(); });
+            }
             return reader.read().then(function (x) {
               if (self.stopped) return;
               if (x.done) {
@@ -427,12 +435,26 @@
   LivePicture.prototype.keepLive = function () {
     var v = this.video, b = v.buffered;
     if (this.stopped || !b || !b.length) return;
+    if (this.opts.replay) {
+      // a replay plays every second of it: only its start is looked for
+      if (v.currentTime < b.start(0)) { try { v.currentTime = b.start(0); } catch (e) { } }
+      if (this.t0 == null && v.currentTime >= b.start(0)) this.t0 = b.start(0);
+      if (v.paused && !this.opts.paused) { var q = v.play(); if (q && q.catch) q.catch(function () { }); }
+      this.trim(false);
+      return;
+    }
     var end = b.end(b.length - 1);
     if (v.currentTime < b.start(b.length - 1) || end - v.currentTime > 4) {
       try { v.currentTime = Math.max(b.start(b.length - 1), end - 1); } catch (e) { }
     }
     if (v.paused && !this.opts.paused) { var p = v.play(); if (p && p.catch) p.catch(function () { }); }
     this.trim(false);
+  };
+
+  // Seconds buffered in front of what plays.
+  LivePicture.prototype.ahead = function () {
+    var v = this.video, b = v.buffered;
+    return b && b.length ? Math.max(0, b.end(b.length - 1) - v.currentTime) : 0;
   };
 
   LivePicture.prototype.trim = function (hard) {
@@ -587,6 +609,7 @@
     renderShell();
     loadNotice().then(showNotice);
     loadMarks();
+    loadCatchUp();
     var place = G.place && G.place.uid === uid && G.channels && !G.loadError ? G.place : null;
     G.place = null;
     if (place) {
@@ -1024,7 +1047,9 @@
       '<span class="tg-logo-wrap">' + logo + (pick >= 0 ? '<b class="tg-pickno">' + (pick + 1) + '</b>' : '') + '</span>' +
       '<div class="tg-chan-text">' +
         '<div class="tg-chan-name">' + esc(c.name) + '</div>' +
-        (c.number ? '<div class="tg-chan-num">' + esc(c.number) + '</div>' : '') +
+        (c.number || catchUpDays(c.id) ? '<div class="tg-chan-num">' + esc(c.number || '') +
+          (catchUpDays(c.id) ? '<span class="tg-cu" title="Can replay up to ' + catchUpDays(c.id) + ' day' +
+            (catchUpDays(c.id) === 1 ? '' : 's') + ' (open the channel’s menu)">\u21BA</span>' : '') + '</div>' : '') +
       '</div>' +
       '<button type="button" class="tg-star' + (c.fav ? ' on' : '') + '" data-action="star" aria-pressed="' + c.fav + '"' +
         ' title="' + (c.fav ? 'Remove from Favorites' : 'Add to Favorites') + '">' + (c.fav ? STAR_ON : STAR_OFF) + '</button>' +
@@ -1467,9 +1492,12 @@
   }
 
   // What the menu offers, in order (also what the details sheet shows).
-  function programmeChoices(p, info, manage, now) {
+  // `days`: how many days the channel's provider keeps (catch-up, 0 = none).
+  function programmeChoices(p, info, manage, now, days) {
     var onNow = p.s <= now && now < p.e, ended = p.e <= now;
-    var out = [onNow ? 'watch' : 'tune'];
+    var replay = canReplay(p, days || 0, now);
+    var out = ended && replay ? ['replay', 'tune'] : [onNow ? 'watch' : 'tune'];
+    if (onNow && replay) out.push('restart');
     if (manage && !ended) {
       out.push(info.TimerId ? 'cancel' : 'record');
       var episodes = info.IsSeries === true || info.IsMovie !== true;
@@ -1496,10 +1524,12 @@
   function programmeItems(c, p, info, manage) {
     var label = {
       watch: 'Watch now', tune: 'Tune to channel', record: 'Record this', recordSeries: 'Record every episode',
+      restart: 'Start from beginning', replay: 'Play from the start',
       cancel: 'Cancel this recording…', cancelSeries: 'Cancel series…', details: 'Details',
     };
-    return programmeChoices(p, info, manage, Date.now()).map(function (k) {
+    return programmeChoices(p, info, manage, Date.now(), catchUpDays(c.id)).map(function (k) {
       var it = { label: label[k] };
+      if (k === 'restart' || k === 'replay') it.run = function () { closeOverlayFor(c.id); openReplay(c.id, p); };
       if (k === 'watch' || k === 'tune') it.run = function () { closeOverlayFor(c.id); playChannel(c.id); };
       if (k === 'record') it.run = function () { record(p, false); };
       if (k === 'recordSeries') it.run = function () { record(p, true); };
@@ -1571,6 +1601,7 @@
       title: c.name, x: at.x, y: at.y, anchor: at.el,
       items: [
         { label: 'Watch now', run: function () { closeOverlayFor(c.id); playChannel(c.id); } },
+        catchUpDays(c.id) ? { label: 'Replay earlier programmes', run: function () { replayList(c.id, at); } } : null,
         { label: c.fav ? 'Remove from Favorites…' : 'Add to Favorites', run: function () { starClicked(c.id, at.el); } },
       ],
     });
@@ -2454,18 +2485,26 @@
   var ICON_RECENT = '<svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 00-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 112.05 4.95l-1.42 1.42A9 9 0 1013 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/></svg>';
   var ICON_GUIDE = '<svg viewBox="0 0 24 24"><path d="M3 4h18v2H3V4zm0 4h5v5H3V8zm7 0h11v2H10V8zm0 3h8v2h-8v-2zM3 15h5v5H3v-5zm7 0h11v2H10v-2zm0 3h8v2h-8v-2z"/></svg>';
 
-  // The two buttons in Jellyfin's player bar, only while a channel plays.
+  var ICON_RESTART = '<svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 11-6 6H4a8 8 0 108-8z"/></svg>';
+
+  // The buttons in Jellyfin's player bar, only while a channel plays: Recent
+  // channels, Guide, and Start from beginning on a channel with catch-up.
   function osdButtons() {
     var bar = document.querySelector('.videoOsdBottom .buttons');
     var live = onPlayerPage() && PL.item && PL.item.Type === 'TvChannel';
     var mine = bar && bar.querySelector('.tg-osd');
     if (!live) { if (mine) mine.remove(); return; }
-    if (!bar || mine) return;
+    if (Date.now() - CU.at > 60000) loadCatchUp();   // played from Home: the guide never loaded it
+    var cu = catchUpDays(PL.item.Id) ? '1' : '0';
+    if (!bar || (mine && mine.dataset.cu === cu)) return;
+    if (mine) mine.remove();
     var wrap = document.createElement('div');
     wrap.className = 'tg-osd';
+    wrap.dataset.cu = cu;
     wrap.innerHTML =
       '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light autoSize tg-osd-btn" data-osd="recent" title="Recent channels">' + ICON_RECENT + '</button>' +
-      '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light autoSize tg-osd-btn" data-osd="guide" title="Guide">' + ICON_GUIDE + '</button>';
+      '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light autoSize tg-osd-btn" data-osd="guide" title="Guide">' + ICON_GUIDE + '</button>' +
+      (catchUpDays(PL.item.Id) ? '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light autoSize tg-osd-btn" data-osd="restart" title="Start from beginning">' + ICON_RESTART + '</button>' : '');
     var before = bar.querySelector('.btnUserRating') || bar.querySelector('.btnSubtitles');
     if (before) bar.insertBefore(wrap, before); else bar.appendChild(wrap);
     wrap.addEventListener('click', function (e) {
@@ -2474,6 +2513,7 @@
       e.preventDefault();
       e.stopPropagation();
       if (b.dataset.osd === 'recent') { if (PL.open) closeRecents(); else openRecents(); }
+      else if (b.dataset.osd === 'restart') startOverFromPlayer();
       else openOverlay();
     });
   }
@@ -2530,6 +2570,351 @@
     var p = progAt(id, Date.now());
     G.cursor = { id: id, t: Date.now() };
     showInfo(id, p);
+  }
+
+  // ── Catch-up (#867): replay what a channel aired ──────────────────
+  // Channels whose provider keeps what they aired carry a ↺ mark. On them,
+  // the programme on now can start from its beginning (menu, and a button
+  // in the player while it plays live), a programme that aired plays from
+  // its start, and the channel's menu lists what it aired (from Tentacle:
+  // Jellyfin's guide forgets programmes once they've aired). Nothing to
+  // set: a channel with an archive has it. A replay plays in its own view
+  // (fragmented MP4 from Tentacle); panels address a replay by the minute,
+  // so seeking moves by minutes and reopens the replay there.
+
+  var CU = { days: {}, at: 0 };
+  var RP = { view: null, player: null, replay: null, channelId: '', base: 0, target: null,
+             seekTimer: null, tick: null, hideTimer: null, paused: false, pausedAt: 0, retries: 0, wake: null };
+  var CU_EDGE_MS = 60000;     // the newest minute is still being archived
+  var DAY_MS = 86400000;
+
+  function loadCatchUp() {
+    CU.at = Date.now();
+    return apiGet('TentacleDiscover/CatchUp/Channels').then(function (r) {
+      var d = {};
+      ((r && r.channels) || []).forEach(function (c) { if (c.item_id && c.days) d[normId(c.item_id)] = c.days; });
+      var before = JSON.stringify(CU.days);
+      CU.days = d;
+      if (JSON.stringify(d) !== before && G.active) redrawMounted();
+    }).catch(function () { });
+  }
+
+  function catchUpDays(channelId) { return CU.days[normId(channelId)] || 0; }
+
+  // Whether programme p (ms) can be replayed on a channel keeping `days`.
+  function canReplay(p, days, now) {
+    if (!days) return false;
+    return p.s <= now - CU_EDGE_MS && p.e > now - days * DAY_MS;
+  }
+
+  // Programmes grouped by day for the list: [{label, items}], newest first.
+  function replayDays(progs, now) {
+    var out = [], byDay = {};
+    var today = startOfDay(now);
+    (progs || []).forEach(function (p) {
+      var d = startOfDay(p.start * 1000);
+      if (!byDay[d]) {
+        var n = Math.round((today - d) / DAY_MS);
+        var label = n === 0 ? 'Today' : n === 1 ? 'Yesterday'
+          : new Date(d).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+        byDay[d] = { label: label, items: [] };
+        out.push(byDay[d]);
+      }
+      byDay[d].items.push(p);
+    });
+    return out;
+  }
+
+  // "Replay earlier programmes": what the channel aired, by day.
+  function replayList(channelId, at) {
+    var c = channelById(channelId);
+    if (!c) return;
+    apiGet('TentacleDiscover/CatchUp/Programmes', { itemId: c.id }).then(function (r) {
+      var now = Date.now();
+      var progs = ((r && r.programmes) || []).filter(function (p) { return p.start * 1000 <= now - CU_EDGE_MS; });
+      if (!progs.length) { toast('Nothing to replay yet'); return; }
+      var items = [];
+      replayDays(progs, now).forEach(function (day) {
+        items.push({ label: day.label, header: true });
+        day.items.forEach(function (p) {
+          items.push({
+            label: fmtTime(p.start * 1000) + '  ' + (p.title || c.name),
+            hint: p.now ? 'On now · from the beginning' : (p.sub_title || ''),
+            run: function () { openReplay(c.id, { s: p.start * 1000, e: p.end * 1000, name: p.title }); },
+          });
+        });
+      });
+      var m = openMenu({ title: 'Replay · ' + c.name, items: items, x: at && at.x, y: at && at.y, anchor: at && at.el });
+      if (m) m.classList.add('tmenu-replays');
+    }, function () { toast('The list couldn’t be read. Try again in a moment.'); });
+  }
+
+  // Leave Jellyfin's player (a live channel playing) before a replay opens.
+  function stopJellyfinPlayer() {
+    var a = window.ApiClient, ev = window.Events;
+    try { if (ev && a) ev.trigger(a, 'message', [{ MessageType: 'Playstate', Data: { Command: 'Stop' } }]); } catch (e) { }
+  }
+
+  // Replay programme p ({s, e, name} in ms) of channel channelId.
+  function openReplay(channelId, p) {
+    if (!LivePicture.supported()) { toast('This browser can’t play replays'); return; }
+    var c = channelById(channelId) || { id: channelId, name: '' };
+    closeMenu();
+    stopPreview();
+    var body = { item_id: normId(c.id), start: Math.round(p.s / 1000), end: Math.round(p.e / 1000), title: p.name || '' };
+    fetch(api().getUrl('TentacleDiscover/CatchUp'), {
+      method: 'POST', body: JSON.stringify(body), cache: 'no-store',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        if (!res.ok || !j || !j.id) throw new Error((j && j.detail) || '');
+        return j;
+      });
+    }).then(function (r) {
+      RP.replay = r;
+      RP.channelId = c.id;
+      RP.paused = false;
+      RP.retries = 0;
+      showReplay();
+      readReplay(r.at);
+    }, function (err) {
+      toast((err && err.message) || 'This programme can’t be replayed right now.');
+    });
+  }
+
+  function floorMinute(t) { return Math.floor(t / 60) * 60; }
+
+  // Where a read may start (s): inside the programme, the archive, and a minute behind live.
+  function clampAt(r, at, now) {
+    var newest = Math.floor(now / 1000) - CU_EDGE_MS / 1000;
+    at = Math.max(at, r.start, r.oldest + 60);
+    return floorMinute(Math.min(at, newest));
+  }
+
+  // The position in the replay (UTC s).
+  function replayPos() {
+    var pl = RP.player, v = pl && pl.video;
+    if (RP.paused && RP.pausedAt) return RP.pausedAt;
+    if (!v || pl.t0 == null) return RP.base;
+    return RP.base + Math.max(0, v.currentTime - pl.t0);
+  }
+
+  function readReplay(at) {
+    var r = RP.replay;
+    if (!r || !RP.view) return;
+    at = clampAt(r, at, Date.now());
+    RP.base = at;
+    RP.pausedAt = 0;
+    var video = RP.view.querySelector('.rp-video');
+    if (RP.player) { RP.player.stop(); RP.player = null; }
+    replayState('Starting…');
+    var player = RP.player = new LivePicture(video, {
+      mime: 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+      replay: true,
+      paused: RP.paused,
+      onEnd: function () { replayEnded(player); },
+    });
+    player.start(api().getUrl('TentacleDiscover/CatchUp/' + r.id + '/Web', { at: at })).then(function () {
+      if (RP.player !== player) return;
+      replayState('');
+      replayDraw();
+    }, function (err) {
+      if (RP.player !== player) return;
+      var msg = err && err.message && !/^HTTP|ended/.test(err.message) ? err.message : 'The replay didn’t start.';
+      replayState(msg, true);
+    });
+  }
+
+  // The read ended: the programme is over, or the provider or a recording
+  // took the connection, or the connection blipped (read again, twice).
+  function replayEnded(player) {
+    if (RP.player !== player || !RP.replay) return;
+    var r = RP.replay, pos = replayPos(), now = Date.now() / 1000;
+    var over = pos >= r.end + 60 * 10 || pos >= now - 90 && r.end <= now;
+    if (!over && RP.retries < 2) { RP.retries++; readReplay(pos); return; }
+    replayState(over ? 'The programme is over.' : 'The replay stopped. A recording may need the connection.', !over);
+  }
+
+  function showReplay() {
+    var el = RP.view;
+    if (!el) {
+      el = RP.view = document.createElement('div');
+      el.id = 'tentacleReplay';
+      el.innerHTML =
+        '<video class="rp-video" playsinline></video>' +
+        '<div class="mv-top"><button type="button" class="mv-back" data-rp="leave" title="Back (Esc)">' +
+          '<svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg><span>Back</span></button>' +
+          '<div><div class="mv-title rp-title"></div><div class="mv-hint rp-chan"></div></div></div>' +
+        '<div class="rp-bottom">' +
+          '<div class="rp-bar" data-rp="bar"><div class="rp-avail"></div><div class="rp-fill"></div><div class="rp-thumb"><span class="rp-now"></span></div></div>' +
+          '<div class="rp-row"><span class="rp-from"></span>' +
+            '<div class="rp-btns">' +
+              '<button type="button" class="rp-btn" data-rp="back" title="Back a minute (←)"><svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg><small>1 min</small></button>' +
+              '<button type="button" class="rp-btn rp-play" data-rp="pause" title="Pause (Space)"></button>' +
+              '<button type="button" class="rp-btn" data-rp="fwd" title="Forward a minute (→)"><svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg><small>1 min</small></button>' +
+              '<button type="button" class="tg-btn rp-live" data-rp="live">Watch live</button>' +
+            '</div><span class="rp-to"></span></div>' +
+        '</div>' +
+        '<div class="mv-state" role="status"></div>';
+      document.body.appendChild(el);
+      el.addEventListener('click', onReplayClick);
+      el.addEventListener('mousemove', replayWake);
+      el.addEventListener('touchstart', replayWake, { passive: true });
+    }
+    var r = RP.replay;
+    el.querySelector('.rp-title').textContent = r.title || '';
+    el.querySelector('.rp-chan').textContent = (r.channel || '') + ' · ' + fmtRange(r.start * 1000, r.end * 1000);
+    document.body.classList.add('tentacle-replay-active');
+    el.style.display = '';
+    clearInterval(RP.tick);
+    RP.tick = setInterval(replayDraw, 500);
+    replayWakeLock(true);
+    replayWake();
+    replayDraw();
+  }
+
+  function closeReplay() {
+    if (!RP.view) return;
+    if (RP.player) { RP.player.stop(); RP.player = null; }
+    clearInterval(RP.tick);
+    clearTimeout(RP.seekTimer);
+    RP.target = null;
+    RP.replay = null;
+    RP.view.style.display = 'none';
+    document.body.classList.remove('tentacle-replay-active');
+    replayWakeLock(false);
+  }
+
+  function replayWake() {
+    if (!RP.view) return;
+    RP.view.classList.remove('idle');
+    clearTimeout(RP.hideTimer);
+    RP.hideTimer = setTimeout(function () { if (RP.view && !RP.paused) RP.view.classList.add('idle'); }, 3500);
+  }
+
+  function replayWakeLock(on) {
+    if (!on) { if (RP.wake) { try { RP.wake.release(); } catch (e) { } RP.wake = null; } return; }
+    if (RP.wake || !navigator.wakeLock || document.hidden) return;
+    navigator.wakeLock.request('screen').then(function (w) {
+      if (!RP.replay) { w.release(); return; }
+      RP.wake = w;
+    }).catch(function () { });
+  }
+
+  function replayState(text, retry) {
+    var s = RP.view && RP.view.querySelector('.mv-state');
+    if (!s) return;
+    s.innerHTML = text ? '<div>' + esc(text) + '</div>' +
+      (retry ? '<div class="mv-state-btns"><button type="button" class="tg-btn" data-rp="retry">Try again</button>' +
+        '<button type="button" class="tg-link" data-rp="leave">Back</button></div>' : '') : '';
+    s.style.display = text ? '' : 'none';
+  }
+
+  // The bar: the programme from start to end, how far the archive goes
+  // (a programme still on), where it plays, and a seek being chosen.
+  function replayDraw() {
+    var r = RP.replay, el = RP.view;
+    if (!r || !el) return;
+    var now = Date.now() / 1000, len = Math.max(60, r.end - r.start);
+    var pos = RP.target != null ? RP.target : replayPos();
+    var frac = function (t) { return Math.max(0, Math.min(1, (t - r.start) / len)) * 100 + '%'; };
+    el.querySelector('.rp-fill').style.width = frac(pos);
+    el.querySelector('.rp-thumb').style.left = frac(pos);
+    el.querySelector('.rp-avail').style.width = frac(now - 60);
+    var label = el.querySelector('.rp-now'), f = (pos - r.start) / len;
+    label.textContent = fmtTime(pos * 1000);
+    label.classList.toggle('at-start', f < 0.08);
+    label.classList.toggle('at-end', f > 0.92);
+    el.querySelector('.rp-from').textContent = fmtTime(r.start * 1000);
+    el.querySelector('.rp-to').textContent = fmtTime(r.end * 1000);
+    el.querySelector('.rp-live').style.display = r.start <= now && now < r.end ? '' : 'none';
+    el.querySelector('.rp-play').innerHTML = RP.paused
+      ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+    el.classList.toggle('seeking', RP.target != null);
+  }
+
+  // A seek: presses add up (a minute each), shown on the bar; the replay
+  // reopens there once they stop.
+  function replaySeek(deltaSec, absolute) {
+    var r = RP.replay;
+    if (!r) return;
+    var from = RP.target != null ? RP.target : replayPos();
+    var to = absolute != null ? absolute : from + deltaSec;
+    RP.target = Math.max(r.start, Math.min(to, Math.min(r.end + 600, Date.now() / 1000 - 60)));
+    replayDraw();
+    replayWake();
+    clearTimeout(RP.seekTimer);
+    RP.seekTimer = setTimeout(function () {
+      var at = RP.target;
+      RP.target = null;
+      RP.retries = 0;
+      if (at != null) readReplay(at);
+    }, absolute != null ? 0 : 900);
+  }
+
+  function replayPause() {
+    var pl = RP.player;
+    if (!pl) return;
+    if (!RP.paused) {
+      RP.pausedAt = replayPos();
+      RP.paused = true;
+      pl.opts.paused = true;
+      try { pl.video.pause(); } catch (e) { }
+    } else {
+      RP.paused = false;
+      var at = RP.pausedAt;
+      // a long pause: the provider may have let the connection go; read again from there
+      if (pl.video.readyState < 3 || pl.ahead() < 2) { readReplay(at); }
+      else { pl.opts.paused = false; RP.pausedAt = 0; var q = pl.video.play(); if (q && q.catch) q.catch(function () { }); }
+    }
+    replayDraw();
+    replayWake();
+  }
+
+  function onReplayClick(e) {
+    var b = e.target.closest('[data-rp]');
+    replayWake();
+    if (!b) return;
+    var k = b.dataset.rp, r = RP.replay;
+    if (k === 'leave') closeReplay();
+    else if (k === 'retry' && r) { RP.retries = 0; readReplay(replayPos()); }
+    else if (k === 'back') replaySeek(-60);
+    else if (k === 'fwd') replaySeek(60);
+    else if (k === 'pause') replayPause();
+    else if (k === 'live' && r) { var id = RP.channelId; closeReplay(); playChannel(id); }
+    else if (k === 'bar' && r) {
+      var box = b.getBoundingClientRect();
+      var f = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+      replaySeek(0, r.start + f * (r.end - r.start));
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (!RP.view || RP.view.style.display === 'none' || !RP.replay || MENU.el) return;
+    var k = e.key;
+    if (k === 'Escape' || k === 'Backspace' || k === 'GoBack' || k === 'BrowserBack') closeReplay();
+    else if (k === 'ArrowLeft') replaySeek(-60);
+    else if (k === 'ArrowRight') replaySeek(60);
+    else if (k === ' ' || k === 'k' || k === 'MediaPlayPause' || k === 'Enter') replayPause();
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('hashchange', function () { if (RP.replay) closeReplay(); });
+
+  // In Jellyfin's player while a channel plays live: Start from beginning.
+  function startOverFromPlayer() {
+    var item = PL.item;
+    if (!item) return;
+    apiGet('LiveTv/Channels/' + item.Id, { UserId: api().getCurrentUserId() }).then(function (ch) {
+      var cp = ch && ch.CurrentProgram;
+      if (!cp || !cp.StartDate) { toast('What’s on now isn’t in the guide'); return; }
+      var p = { s: Date.parse(cp.StartDate), e: Date.parse(cp.EndDate), name: cp.Name };
+      if (!canReplay(p, catchUpDays(item.Id), Date.now())) { toast('It started less than a minute ago'); return; }
+      stopJellyfinPlayer();
+      setTimeout(function () { openReplay(item.Id, p); }, 300);
+    }).catch(function () { toast('What’s on now couldn’t be read'); });
   }
 
   // ── Live updates ──────────────────────────────────────────────────
@@ -2645,6 +3030,7 @@
     G.reload.busy = true;
     G.reload.at = Date.now();
     var uid = G.userId;
+    loadCatchUp();
     fetchChannels().then(function (list) {
       G.reload.busy = false;
       if (G.reload.again) { G.reload.again = false; scheduleReload(0); }
@@ -2932,6 +3318,8 @@
     // For the unit tests (tests/test_livetv_guide.py)
     openOverlay: openOverlay,
     internals: { apiPost: apiPost, daysWithData: daysWithData, mergeRecents: mergeRecents, programmeChoices: programmeChoices,
+      canReplay: canReplay, replayDays: replayDays, clampAt: clampAt, CU: CU, RP: RP, catchUpDays: catchUpDays,
+      openReplay: openReplay, closeReplay: closeReplay, replayPos: replayPos,
       LivePicture: LivePicture, MV: MV, PV: PV, PL: PL, diffChannels: diffChannels, onUserData: onUserData, G: G, computeDays: computeDays, isGuidePage: isGuidePage, progsHtml: progsHtml, chanCell: chanCell, fmtRange: fmtRange, keepPlace: keepPlace, restorePlace: restorePlace },
   };
 

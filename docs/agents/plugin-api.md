@@ -158,6 +158,11 @@ Gotchas:
 | PUT | `/TentacleDiscover/MultiView/{id}` | user | ChangeMultiView (swap / remove a channel) | yes |
 | POST | `/TentacleDiscover/MultiView/{id}/Keepalive` | user | KeepMultiView (every ~15 s while a channel plays full screen) | yes |
 | DELETE | `/TentacleDiscover/MultiView/{id}` | user | CloseMultiView | yes |
+| GET | `/TentacleDiscover/CatchUp/Channels` | user | GetCatchUpChannels (#867: the caller's channels with catch-up and their days) | yes |
+| GET | `/TentacleDiscover/CatchUp/Programmes?itemId=` | user | GetCatchUpProgrammes (what a channel aired that can be replayed) | yes |
+| POST | `/TentacleDiscover/CatchUp` | user | OpenCatchUp (`{item_id, start, end, title}` → `{id, start, end, oldest, at}`; 409 + `detail` when it isn't in the archive) | yes |
+| GET | `/TentacleDiscover/CatchUp/{id}/Stream?at=` | anonymous (replay id) | CatchUpStream (MPEG-TS for a player; `at` epoch s, floored to the minute; seek = a new read) | yes |
+| GET | `/TentacleDiscover/CatchUp/{id}/Web?at=` | anonymous (replay id) | CatchUpWeb (fragmented MP4 for Jellyfin Web's replay player) | web |
 | GET | `/TentacleDiscover/MultiView/{id}/Stream` | anonymous; the session id is the secret | MultiViewStream (the picture passed through, MPEG-TS) | yes |
 | GET | `/TentacleDiscover/MultiView/{id}/Web?audio=N` | anonymous; the session id is the secret | MultiViewWeb (`web.mp4`: fragmented MP4 with tile N's sound, for Jellyfin Web) | no (web) |
 | GET | `/TentacleDiscover/LivePreview/{itemId}/Stream` | user | LivePreviewStream (`/api/live/preview/{id}/stream.mp4`, caller's token passed on: the web guide's muted preview) | no (web) |

@@ -222,6 +222,11 @@ its files, `/config.json` (`forcedServerUrl`, `pluginMode`), other paths →
 | PUT | `/api/live/multiview/{session_id}` | owner | multiview.py:multiview_change (other channels: kept ones stay open, removed ones go first) |
 | POST | `/api/live/multiview/{session_id}/keepalive` | owner | multiview.py:multiview_keepalive (while a channel plays full screen; answers the session, a tile whose stream ended has `live` false) |
 | DELETE | `/api/live/multiview/{session_id}` | owner | multiview.py:multiview_close (every connection given back) |
+| GET | `/api/live/catchup/channels` | signed in | catchup.py:catchup_channels (#867: their lineup's channels whose provider keeps what they aired: `[{item_id, key, days}]`) |
+| GET | `/api/live/catchup/programmes?item_id=` | signed in | catchup.py:catchup_programmes (what one of their channels aired inside its archive, newest first, from Tentacle's guide; `now` on the one on now) |
+| POST | `/api/live/catchup` | signed in | catchup.py:open_replay (`{item_id, start, end, title}` epoch s or ms: a replay `{id, start, end, oldest, at}`; 404 not their channel, 409 not in the archive) |
+| GET | `/api/live/catchup/{rid}/stream.ts?at=` | public (replay id) | catchup.py:replay_ts (the replay as MPEG-TS from `at`, floored to the minute; one "vod" lease: a recording takes it; a new read of the same replay ends the one before) |
+| GET | `/api/live/catchup/{rid}/web.mp4?at=` | public (replay id) | catchup.py:replay_web (the same as fMP4 for a browser: picture copied, first sound track as AAC) |
 | GET | `/api/live/multiview/{session_id}/stream.ts` | none; the session id is the secret | multiview.py:multiview_stream (the 1080p picture, one AAC track per tile in tile order) |
 | GET | `/api/live/multiview/{session_id}/web.mp4?audio=N` | none; the session id is the secret | multiview.py:multiview_web (for browsers: the same picture copied into fragmented MP4 with tile N's sound only; services/web_stream.py) |
 | GET | `/api/live/multiview/{session_id}/hls/{audio}/index.m3u8` (+ `/{segment}`) | none; the session id is the secret | multiview.py:multiview_hls (for iPhones: the picture as HLS with tile `audio`'s sound only; one sound at a time per multi-view, ends 15 s after the last request; services/web_hls.py) |

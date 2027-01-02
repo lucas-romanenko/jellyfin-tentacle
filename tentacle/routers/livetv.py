@@ -2008,6 +2008,19 @@ def _remembered_output_formats(db, provider_id: int) -> list:
     return [str(v).lower() for v in val] if isinstance(val, list) else []
 
 
+PANEL_CLOCK_KEY = "livetv_panel_clock_{}"
+
+
+def panel_clock_of(db, provider_id: int):
+    """The provider panel's clock from its last login answer (catchup.panel_clock), or None."""
+    import json
+    try:
+        v = json.loads(get_setting(db, PANEL_CLOCK_KEY.format(provider_id), "") or "null")
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) and "offset" in v else None
+
+
 def _remember_output_formats(db, provider_id: int, info: dict) -> None:
     """Keep what the account says it can serve, from an authenticate() reply."""
     import json
@@ -2015,6 +2028,11 @@ def _remember_output_formats(db, provider_id: int, info: dict) -> None:
     if isinstance(formats, list) and formats:
         set_setting(db, _OUTPUT_FORMATS_KEY.format(provider_id),
                     json.dumps([str(v).lower() for v in formats]))
+    # The panel's clock, for catch-up addresses in its local time (#867).
+    from services.catchup import panel_clock
+    clock = panel_clock(info or {})
+    if clock is not None:
+        set_setting(db, PANEL_CLOCK_KEY.format(provider_id), json.dumps(clock))
 
 
 def _live_extension(db, provider_id: int) -> str:
@@ -4285,6 +4303,7 @@ def _upsert_channels(
     stream format the URLs ask for (see _live_extension); an existing
     channel's URL is rewritten in place, so a format change is one sync away
     and keeps the row, its enabled flag and its number."""
+    from services.catchup import xtream_days
     existing = {
         ch.stream_id: ch
         for ch in db.query(LiveChannel).filter(LiveChannel.provider_id == provider_id).all()
@@ -4305,6 +4324,7 @@ def _upsert_channels(
         name = stream.get("name", "")
         group = cat_map.get(str(stream.get("category_id", "")), "")
         url = client.live_stream_url(int(sid), extension=extension)
+        catchup_days = xtream_days(stream)
 
         if sid in existing:
             ch = existing[sid]
@@ -4316,6 +4336,8 @@ def _upsert_channels(
             ch.logo_url = stream.get("stream_icon") or ch.logo_url
             ch.group_title = group or ch.group_title
             ch.epg_channel_id = stream.get("epg_channel_id") or ch.epg_channel_id
+            ch.catchup_days = catchup_days
+            ch.catchup_source = "xc" if catchup_days else None
             ch.updated_at = datetime.utcnow()
             updated_count += 1
         else:
@@ -4327,6 +4349,8 @@ def _upsert_channels(
                 logo_url=stream.get("stream_icon") or None,
                 group_title=group,
                 epg_channel_id=stream.get("epg_channel_id") or None,
+                catchup_days=catchup_days,
+                catchup_source="xc" if catchup_days else None,
                 enabled=bool(group) and group in enabled_groups and not _is_separator(name),
             ))
             new_count += 1
@@ -4605,6 +4629,8 @@ def _upsert_channels_from_m3u(
             row.logo_url = ch.get("logo_url") or row.logo_url
             row.group_title = group or row.group_title
             row.epg_channel_id = ch.get("epg_channel_id") or row.epg_channel_id
+            row.catchup_days = ch.get("catchup_days")
+            row.catchup_source = ch.get("catchup_source")
             number = _m3u_channel_number(ch.get("tvg_chno"))
             if number is not None and not row.channel_number:
                 row.channel_number = number
@@ -4628,6 +4654,8 @@ def _upsert_channels_from_m3u(
                 group_title=group,
                 epg_channel_id=ch.get("epg_channel_id"),
                 channel_number=_m3u_channel_number(ch.get("tvg_chno")),
+                catchup_days=ch.get("catchup_days"),
+                catchup_source=ch.get("catchup_source"),
                 enabled=(bool(group) and group in enabled_groups and not _is_separator(name)
                          and name not in remembered_off),
             ))
@@ -4982,6 +5010,11 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
                 db.query(EPGProgram).filter(EPGProgram.channel_id.in_(provider_channel_epg_ids)).count()
                 if provider_channel_epg_ids else 0
             )
+            # What catch-up channels aired stays through the sync (#867), so it
+            # is no part of what the new guide is measured against.
+            for gid, until in _keep_aired(db, pid, provider_channel_epg_ids, programs or []).items():
+                old_count -= db.query(EPGProgram).filter(
+                    EPGProgram.channel_id == gid, EPGProgram.stop <= until).count()
 
             # Sanity guards — never replace a healthy guide with a suspiciously
             # empty one. Keep the old data and surface the failure instead.
@@ -5055,9 +5088,19 @@ def _sync_epg_once(provider_data: dict, attempts: int = 3, fresh: bool = False):
                     LiveChannel.provider_id != pid, gid.isnot(None)).distinct()}
                 provider_channel_epg_ids -= others - {p["channel_id"] for p in programs}
             if provider_channel_epg_ids:
-                db.query(EPGProgram).filter(
-                    EPGProgram.channel_id.in_(provider_channel_epg_ids)
-                ).delete(synchronize_session=False)
+                # Catch-up channels (#867) keep what they aired for as long as
+                # the provider keeps it, where the feed no longer lists it.
+                kept = _keep_aired(db, pid, provider_channel_epg_ids, programs)
+                rest = provider_channel_epg_ids - set(kept)
+                if rest:
+                    db.query(EPGProgram).filter(
+                        EPGProgram.channel_id.in_(rest)
+                    ).delete(synchronize_session=False)
+                for gid, until in kept.items():
+                    db.query(EPGProgram).filter(
+                        EPGProgram.channel_id == gid,
+                        (EPGProgram.stop > until) | (EPGProgram.stop < datetime.utcnow() - timedelta(days=_catchup_max_days())),
+                    ).delete(synchronize_session=False)
                 db.flush()
 
             # Insert into DB
@@ -5311,6 +5354,38 @@ def _epg_attempt(db: Session, provider_id: int):
     """(UTC end of the provider's last guide sync, failed syncs in a row), or None."""
     rec = _epg_record(db, provider_id)
     return (rec["at"], rec["failures"]) if rec else None
+
+
+def _catchup_max_days() -> int:
+    from services.catchup import MAX_DAYS
+    return MAX_DAYS
+
+
+def _keep_aired(db: Session, provider_id: int, guide_ids: set, programs: list) -> "dict[str, datetime]":
+    """{guide id: until} for the guide ids of this provider's catch-up
+    channels (#867): their stored programmes that ended by `until` stay
+    through the guide sync. `until` is where the new feed's listings for the
+    id begin (now when it has none), so kept and new never overlap."""
+    days = {}
+    for ch in db.query(LiveChannel).filter(LiveChannel.provider_id == provider_id,
+                                           LiveChannel.catchup_days.isnot(None)).all():
+        gid = ch.guide_epg_id
+        if gid and gid in guide_ids:
+            days[gid] = max(days.get(gid, 0), ch.catchup_days or 0)
+    if not days:
+        return {}
+    now = datetime.utcnow()
+    first = {}
+    for p in programs:
+        cid = p.get("channel_id")
+        if cid in days and p.get("start") is not None:
+            st = p["start"]
+            if getattr(st, "tzinfo", None) is not None:
+                from datetime import timezone
+                st = st.astimezone(timezone.utc).replace(tzinfo=None)
+            if cid not in first or st < first[cid]:
+                first[cid] = st
+    return {gid: min(first.get(gid, now), now) for gid in days}
 
 
 def _save_epg_record(db: Session, provider_id: int, rec: dict) -> None:

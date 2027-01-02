@@ -1303,6 +1303,13 @@ class LiveChannel(Base):
     # GONE_DAYS it leaves the lineup.
     provider_missing_since = Column(DateTime, nullable=True)
 
+    # Catch-up (#867, services/catchup.py): how many days of what the channel
+    # aired the provider keeps (NULL = no archive), and how a replay is
+    # addressed ("xc", or the M3U catchup mode and its template). Rewritten
+    # by every channel sync from the provider's own fields.
+    catchup_days = Column(Integer, nullable=True)
+    catchup_source = Column(String, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

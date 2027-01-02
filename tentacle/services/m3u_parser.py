@@ -37,6 +37,12 @@ def _extinf_name(line: str) -> str:
     return line[comma_idx + 1:].strip() if comma_idx != -1 else ""
 
 
+def catchup_attrs(attrs: dict):
+    """(days, source) of an entry's catch-up attributes (services/catchup.py)."""
+    from services.catchup import source_for_m3u
+    return source_for_m3u(attrs)
+
+
 def parse_m3u(content: str) -> list[dict]:
     """
     Parse M3U content string into a list of channel dicts.
@@ -51,6 +57,7 @@ def parse_m3u(content: str) -> list[dict]:
             "tvg_name": str | None,         # tvg-name
             "tvg_chno": str | None,         # tvg-chno (channel number)
             "tvg_type": str | None,         # tvg-type (live / movie / series), lower case
+            "catchup_days", "catchup_source": only on entries with an archive (#867)
         }
     """
     channels = []
@@ -93,6 +100,10 @@ def parse_m3u(content: str) -> list[dict]:
                     "tvg_chno": attrs.get("tvg-chno") or None,
                     "tvg_type": (attrs.get("tvg-type") or "").strip().lower() or None,
                 })
+                days, source = catchup_attrs(attrs)
+                if days:
+                    channels[-1]["catchup_days"] = days
+                    channels[-1]["catchup_source"] = source
                 i = j + 1
                 continue
 

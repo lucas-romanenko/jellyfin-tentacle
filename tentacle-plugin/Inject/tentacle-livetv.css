@@ -1107,3 +1107,127 @@ body.tentacle-multiview-active .skinHeader { display: none !important; }
     -webkit-user-select: none;
     user-select: none;
 }
+
+/* ==================== Catch-up (#867) ==================== */
+
+/* The mark on a channel that can replay what it aired */
+.tg-cu {
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--tg-accent);
+}
+
+.tmenu-group {
+    padding: 10px 12px 4px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.tmenu-replays .tmenu { max-width: min(420px, calc(100vw - 16px)); }
+
+body.tentacle-replay-active { overflow: hidden; }
+body.tentacle-replay-active .moonfin-navbar,
+body.tentacle-replay-active .moonfin-libraries-list,
+body.tentacle-replay-active .skinHeader { display: none !important; }
+
+#tentacleReplay {
+    position: fixed;
+    inset: 0;
+    z-index: 1041;
+    background: #000;
+    color: #fff;
+}
+
+#tentacleReplay .rp-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+#tentacleReplay .mv-top { z-index: 1; }
+
+.rp-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 28px 24px 18px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.8), transparent);
+    transition: opacity 0.3s;
+}
+
+#tentacleReplay.idle .mv-top,
+#tentacleReplay.idle .rp-bottom { opacity: 0; }
+#tentacleReplay.idle { cursor: none; }
+
+.rp-bar {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.18);
+    cursor: pointer;
+    margin: 18px 0 12px;
+}
+
+.rp-bar::before { content: ""; position: absolute; left: 0; right: 0; top: -10px; bottom: -10px; }
+.rp-avail { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: rgba(255, 255, 255, 0.3); pointer-events: none; }
+.rp-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--tg-accent, #8b80ff); pointer-events: none; }
+
+.rp-thumb {
+    position: absolute;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    margin: -7px 0 0 -7px;
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: none;
+}
+
+.rp-now {
+    position: absolute;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+#tentacleReplay.seeking .rp-now { color: var(--tg-accent, #8b80ff); }
+
+.rp-row { display: flex; align-items: center; gap: 12px; }
+.rp-from, .rp-to { flex: 1; font-size: 13px; color: rgba(255, 255, 255, 0.65); font-variant-numeric: tabular-nums; }
+.rp-to { text-align: right; }
+.rp-btns { display: flex; align-items: center; gap: 10px; }
+
+.rp-btn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 46px;
+    height: 46px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 23px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    cursor: pointer;
+}
+
+.rp-btn svg { width: 22px; height: 22px; fill: #fff; }
+.rp-btn small { font-size: 10px; line-height: 1; margin-top: 1px; color: rgba(255, 255, 255, 0.7); }
+.rp-btn.rp-play svg { width: 28px; height: 28px; }
+.rp-btn:hover, .rp-btn:focus-visible { background: var(--tg-accent, #8b80ff); }
+
+#tentacleReplay .rp-chan { display: block; }
+.rp-now.at-start { left: 0; transform: none; }
+.rp-now.at-end { left: auto; right: 0; transform: none; }
+
+@media (max-width: 699px) {
+    #tentacleReplay .mv-title { font-size: 16px; }
+    .rp-bottom { padding: 24px 14px 14px; }
+    .rp-from, .rp-to { font-size: 12px; }
+    .rp-btns { gap: 6px; }
+    .rp-live { padding: 0 10px !important; }
+}
