@@ -22,6 +22,20 @@ Jellyfin's, in its recordings folder; Tentacle never sees them).
   programme's real start (Tentacle's booking or the guide, else when the
   recording began), so clients date and sort it like anything else.
 
+- Its end (#1268): Jellyfin calls a recording whose stream went away done
+  only at its padded end (its timer ran on), so the booking said "Recorded"
+  and the clock check "ok" for a file that stopped growing after 14 min of a
+  2 h 30 min game. Once each of a booking's files (a recording split in two
+  has two, with the same start) is checked, the last one's end (the
+  programme's start + its wall-clock window: the plugin's window begins at
+  the earliest of the starts it knows, the programme's sent along, so never
+  later than the file's real end) is held against the programme's stop
+  (without post-padding: a channel that goes dark after the game isn't a
+  fault). More than STOPPED_GAP before it: the booking's reason says how far
+  it got, it no longer counts as recorded (a keyword rule books its replay)
+  and the admins are told in Activity. Only a booking still "Recorded": one
+  stopped by hand already says so.
+
 Never while Jellyfin records it (its timer, its booking, the plugin's own
 check of the file); no copy while Jellyfin records anything or a recording
 starts within 20 min (a copy is a whole file read and written).
@@ -47,6 +61,7 @@ RETRY_AFTER = timedelta(hours=6)
 COPY_TIMEOUT = 3600                 # one recording's copy (13.7 GB at disk speed is a few minutes)
 DONE = ("ok", "retimed", "not_fixed", "no_window", "not_a_recording")
 DATED = ("ok", "retimed", "not_fixed", "no_window")      # given their PremiereDate
+STOPPED_GAP = timedelta(minutes=10)  # a last file that ends this long before the programme's stop stopped early
 _lock = threading.Lock()
 
 
@@ -159,6 +174,43 @@ def check(db: Session, jf, item: dict, row: Optional[RecordingCheck], now: datet
     return row
 
 
+def _same_title(item: dict, title: str) -> bool:
+    want = J.M.fold(J.M.strip_prefix(title))
+    return want in (J.M.fold(J.M.strip_prefix(item.get("Name"))), J.M.fold(J._file_title(item.get("Path"))))
+
+
+def judge_end(db: Session, booking_id: int, videos: dict, rows: dict) -> Optional[str]:
+    """#1268: a booking still "Recorded" whose last file stopped well before
+    the programme's stop gets a reason saying so, and Activity a problem.
+    Quiet while one of its files isn't checked yet or has no window to go by.
+    Returns the new reason, or None."""
+    from models.database import RecordingBooking
+    from services.recording_rules import book as B
+    b = db.get(RecordingBooking, booking_id)
+    if b is None or b.state != "ended" or b.reason != B.RECORDED_REASON or b.stop <= b.start:
+        return None
+    ends = []
+    for iid, item in videos.items():
+        if not _same_title(item, b.title or "") or J.context(db, item)["booking_id"] != b.id:
+            continue
+        row = rows.get(iid)
+        if row is None or row.state not in ("ok", "retimed", "not_fixed") or not row.wall:
+            return None
+        ends.append(b.start + timedelta(seconds=row.wall))
+    if not ends or max(ends) >= b.stop - STOPPED_GAP:
+        return None
+    got = max(0.0, (max(ends) - b.start).total_seconds())
+    b.reason = f"Stopped after {_hours(got)} of {_hours((b.stop - b.start).total_seconds())}"
+    b.updated_at = datetime.utcnow()
+    parts = f" ({len(ends)} parts)" if len(ends) > 1 else ""
+    msg = (f"Recording “{b.title}” on {b.channel_name or 'its channel'}: the file{parts} stopped after "
+           f"{_hours(got)} of {_hours((b.stop - b.start).total_seconds())}, long before the programme's end; "
+           f"it doesn't count as recorded")
+    logger.warning(f"[Recording check] {msg}")
+    log_activity(db, "livetv_recording_stopped_early", msg, {"booking_id": b.id, "recorded": int(got)})
+    return b.reason
+
+
 def run_pass(db: Session, jf=None, now: Optional[datetime] = None, limit: int = CHECKS_PER_PASS) -> dict:
     """One pass, newest recordings first. Returns what it did."""
     now = now or datetime.utcnow()
@@ -176,6 +228,7 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, limit: int = 
         rows = {r.item_id: r for r in db.query(RecordingCheck).all()}
         busy, now_on = J._busy(jf, now)
         checked = 0
+        ended = set()        # bookings with a file checked in this pass: their end is judged after it
         for item in sorted(videos.values(), key=lambda v: v.get("DateCreated") or "", reverse=True):
             iid = J._id(item.get("Id"))
             row = rows.get(iid)
@@ -196,6 +249,8 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, limit: int = 
                         out["waiting"] += 1
                         continue
                     rows[iid] = row
+                    if ctx.get("booking_id"):
+                        ended.add(ctx["booking_id"])
                     out[row.state if row.state in out else "ok" if row.state in DONE else "failed"] += 1
                 if row is not None and row.premiere_set is None and row.state in DATED:
                     done = set_premiere(jf, item.get("Id"), ctx["start"] or ctx["created"])
@@ -209,6 +264,10 @@ def run_pass(db: Session, jf=None, now: Optional[datetime] = None, limit: int = 
             except requests.RequestException as e:
                 logger.warning(f"[Recording check] “{item.get('Name')}”: Jellyfin didn't answer: {e}")
                 out["failed"] += 1
+            db.commit()
+        for booking_id in sorted(ended):
+            if judge_end(db, booking_id, videos, rows):
+                out["stopped_early"] = out.get("stopped_early", 0) + 1
             db.commit()
     return out
 

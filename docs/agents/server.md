@@ -2455,6 +2455,17 @@ recording, never on live bytes (Lucas, 30 Oct 2026).
   plugin before #924 (a clock that went back), and a `failed` "ffprobe gave
   no duration" a plugin before #1033 gave up on (3 tries). Activity: `livetv_recording_retimed` ("Recording fixed"),
   `livetv_recording_not_fixed` (a problem).
+- Its end (`judge_end`, #1268): Jellyfin runs a timer to its padded end
+  although its stream went away, so the booking said "Recorded" for a file
+  that stopped after 14 min. After a pass, each booking with a file checked
+  in it: once all its files (a split recording: several, same start) are
+  ok/retimed/not_fixed with a wall, the last one's end (booking start +
+  wall: never later than the real end, as the plugin's window begins at the
+  earliest start it knows) more than 10 min before the programme's stop
+  (post-padding left out) turns the reason into "Stopped after X of Y":
+  `surely_recorded()` is false, so a keyword rule books its replay (a team
+  rule still never records reruns). Activity `livetv_recording_stopped_early`
+  (a problem). Only a booking still "Recorded"; once.
 
 ## YouTube per person (`services/youtube/follows.py`, `routers/my_youtube.py`, dashboard `static/js/myyoutube.js`)
 
