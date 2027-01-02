@@ -22,6 +22,7 @@ import logging
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import requests
 from sqlalchemy import create_engine
@@ -48,13 +49,18 @@ class FakeJF:
     def __init__(self, items):
         self.items = items
         self.posts = []
+        self.lists = 0
 
     def get(self, path, **params):
         assert path == "/Items"
         if "ids" in params:
             return {"Items": [dict(it, Genres=["Drama"]) for it in self.items if it["Id"] == params["ids"]]}
+        self.lists += 1
         start, limit = int(params["StartIndex"]), int(params["Limit"])
-        return {"Items": self.items[start:start + limit], "TotalRecordCount": len(self.items)}
+        page = self.items[start:start + limit]
+        # Without the count Jellyfin gives the page's own length as the total
+        total = len(page) if params.get("EnableTotalRecordCount") == "false" else len(self.items)
+        return {"Items": page, "TotalRecordCount": total}
 
     def post(self, path, body=None, **params):
         if body is not None:
@@ -444,6 +450,20 @@ class Pass(unittest.TestCase):
         self.assertEqual(svc.calls, [])
         self.assertEqual(jf.posts, [])
         self.assertFalse(counts.get("updated") or counts.get("written"))
+
+    def test_a_big_library_is_listed_in_a_few_requests(self):
+        # Seen live, 2 Jan 2027: 27,000 titles, asked as a user, took 4 to 8 s
+        # for every page of 2,000, and the pass runs every 5 minutes
+        jf = FakeJF([_item(str(n), tmdb=str(n + 1)) for n in range(27000)])
+        got = R.list_items(jf, "u1")
+        self.assertEqual([it["Id"] for _, _, it in got], [str(n) for n in range(27000)])
+        self.assertLessEqual(jf.lists, 2)
+
+    def test_every_page_is_read(self):
+        for count in (0, 9, 10, 11, 20, 25):
+            with self.subTest(count=count), mock.patch.object(R, "PAGE", 10):
+                jf = FakeJF([_item(str(n), tmdb=str(n + 1)) for n in range(count)])
+                self.assertEqual(len(R.list_items(jf, "u1")), count)
 
     def test_no_admin_user_nothing_written(self):
         jf = FakeJF([_item("F", tmdb="99", imdb="tt2", community=6.1)])
