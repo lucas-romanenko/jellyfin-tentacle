@@ -175,8 +175,9 @@ def check(db: Session, jf, item: dict, row: Optional[RecordingCheck], now: datet
 
 
 def _same_title(item: dict, title: str) -> bool:
-    want = J.M.fold(J.M.strip_prefix(title))
-    return want in (J.M.fold(J.M.strip_prefix(item.get("Name"))), J.M.fold(J._file_title(item.get("Path"))))
+    # "Live: X" is "Live  X" in a file name and the item named after it: both forms, as in _booking_of
+    want = {J.M.fold(J.M.strip_prefix(title)), J.M.fold(title)}
+    return not want.isdisjoint((J.M.fold(J.M.strip_prefix(item.get("Name"))), J.M.fold(J._file_title(item.get("Path")))))
 
 
 def judge_end(db: Session, booking_id: int, videos: dict, rows: dict) -> Optional[str]:
