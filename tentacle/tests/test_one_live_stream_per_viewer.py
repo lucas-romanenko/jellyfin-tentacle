@@ -285,5 +285,40 @@ class OneStopPerShare(unittest.TestCase):
         self.assertIn('"[Tentacle] Live stream {LiveStream}: consumer count {Before} -> {After}"', close)
 
 
+class LateReports(unittest.TestCase):
+    """31 Dec 2026: flicking through channels, a TV opened the channel being
+    recorded and the next one 1 ms later. The switch gave its share back
+    (2 -> 1, the recording's); then the player's start and stop for it came
+    in, Jellyfin released a second share (1 -> 0) and the recording ended
+    after 14 of its 255 minutes, still listed as recording."""
+
+    def setUp(self):
+        self.src = FILTER.read_text(encoding="utf-8")
+
+    def test_every_kind_of_report_is_looked_at(self):
+        actions = self.src[self.src.index("ReportActions = new(StopActions)"):]
+        actions = actions[:actions.index("};")]
+        for name in ("ReportPlaybackStart", "ReportPlaybackProgress", "OnPlaybackStart", "OnPlaybackStartLegacy",
+                     "OnPlaybackProgress", "OnPlaybackProgressLegacy"):
+            self.assertIn(f'("Playstate", "{name}")', actions)
+
+    def test_before_the_stop_is_handled_and_before_jellyfin_sees_it(self):
+        run = self.src[self.src.index("public async Task OnActionExecutionAsync"):]
+        self.assertLess(run.index("LeaveOutGivenBackStream(context);"), run.index("await OnStopRequest(context, next)"))
+
+    def test_given_back_is_noted_before_the_share_goes(self):
+        close = self.src[self.src.index("private async Task CloseOne"):self.src.index("private void KeepGivenBack")]
+        self.assertLess(close.index("KeepGivenBack(deviceId, opened);"), close.index("return;"))
+        self.assertLess(close.index("KeepGivenBack(deviceId, opened);"), close.index("CloseLiveStreamIfNeededAsync("))
+
+    def test_only_the_play_session_that_lost_its_share(self):
+        late = self.src[self.src.index("private void LeaveOutGivenBackStream"):self.src.index("private static bool Same")]
+        self.assertIn("!given.Any(o => Same(o, playSessionId, liveStreamId))", late)
+        # the same play session opened the stream again: it holds a share
+        self.assertIn("open.Keys.Any(o => Same(o, playSessionId, liveStreamId))", late)
+        for gone in ("progress.LiveStreamId = null;", "stopped.LiveStreamId = null;", 'args["liveStreamId"] = null;'):
+            self.assertIn(gone, late)
+
+
 if __name__ == "__main__":
     unittest.main()
