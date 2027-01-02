@@ -44,6 +44,7 @@ var POLL_MS = 30000, PAGE = 300;
 function setInterval() { return 1; }
 function api() { return window.ApiClient; }
 function ensureContainer() {}
+function readLibraries() {}      // which library opens this page: test_recordings_library_opens_page
 function markTab() {}
 function watchSocket() {}
 function renderShell() { R.container.firstChild = body; body.innerHTML = LOADING; body.scrollTop = 0; }

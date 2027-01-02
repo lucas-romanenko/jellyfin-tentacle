@@ -34,6 +34,8 @@ body.tentacle-recordings-active .skinHeader [data-tentacle-tab-ancestor] {
 .tr-back svg { width: 22px; height: 22px; fill: currentColor; }
 .tr-back:hover { color: var(--tr-text); }
 .tr-title { font-size: 26px; font-weight: 700; letter-spacing: -0.3px; }
+.tr-folders { color: var(--tr-dim); font-size: 14px; margin-right: 12px; }
+.tr-folders:hover { color: var(--tr-text); }
 .tr-toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--tr-line); margin-left: auto; }
 .tr-seg { padding: 6px 14px; border-radius: 6px; color: var(--tr-dim); text-decoration: none; font-size: 14px; font-weight: 500; }
 .tr-seg.active { background: var(--tr-accent); color: #fff; }
