@@ -18,9 +18,7 @@ For every enabled channel, a pass picks the first of these that works:
      XMLTV feeds;
   4. the logo library: iptv-org's open channel database (public domain;
      about 31,000 channels with logos), by guide id ("Crave1.ca"), else by
-     name in the channel's country; a local station of a US network the library
-     doesn't know ("ABC BUFFALO NEWS (WKBW)", "FOX 10 PHOENIX") gets the
-     network's logo;
+     name in the channel's country;
   5. the provider's logo after all (a group picture is better than none).
 
 Size counts (#1043): providers send small resized copies (most 96 x 96), so a
@@ -269,27 +267,6 @@ def library_match(lib: dict, guide_id: Optional[str], names: list, countries: li
         if len({c[0] for c in cands}) == 1:
             return cands[0][2]
     return None
-
-
-# A local station of a US network: the network, then a channel number ("FOX 10 PHOENIX"), a call sign
-# in brackets ("ABC BUFFALO NEWS (WKBW)") or a place's news ("NBC BAY AREA NEWS"). Not the network's
-# other channels ("ABC NEWS LIVE", "FOX SPORTS 1"), which the library knows by name.
-_STATION_RE = re.compile(
-    r"^\s*(abc|nbc|cbs|fox|cw)(?:"
-    r"\s?\d{1,2}(?![\d/])\W+\w*[a-z]{2}"
-    r"|\b[^(]*\((?:[^)]*\s)?(?!(?:wwe|wnba|wta|kbo)\b)[wk][a-z]{2,3}\b[^)]*\)"
-    r"|\s+(?!news\b|sports?\b)\S.*\bnews\b)", re.IGNORECASE)
-_NETWORK_IDS = {"abc": "abc.us", "nbc": "nbc.us", "cbs": "cbs.us", "fox": "fox.us", "cw": "thecw.us"}
-
-
-def network_logo(lib: dict, name: str, countries: list) -> Optional[str]:
-    """The network's library logo for one of its local stations, None for any other name.
-    Only for a channel from the US or Canada: "ABC 1" is another network in Australia."""
-    if not {"US", "CA"} & set(countries):
-        return None
-    m = _STATION_RE.match(_PREFIX_CC_RE.sub("", own_name(name), count=1))
-    found = (lib.get("ids") or {}).get(_NETWORK_IDS[m.group(1).lower()]) if m else None
-    return found[2] if found else None
 
 
 def channel_countries(ch: LiveChannel, home: list) -> list:
@@ -582,8 +559,7 @@ def candidates(ch: LiveChannel, groups: set, by_key: dict, icons: dict, lib: dic
     if gid and icons.get(gid) and _base_key(icons[gid]) not in groups:
         out.append(("guide", icons[gid]))
     found = library_match(lib, _own_gid(ch) or None, [own_name(ch.name), own_name(ch.guide_name)],
-                          channel_countries(ch, home)) \
-        or network_logo(lib, ch.name, channel_countries(ch, []) or home)
+                          channel_countries(ch, home))
     if found:
         out.append(("library", found))
     if own and _base_key(own) in groups:
