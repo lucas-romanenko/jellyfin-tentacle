@@ -58,7 +58,10 @@ REFETCH_DAYS = 7
 REAPPLY_DAYS = 1
 RT_RETRY_DAYS = 30
 DETAIL_TIMEOUT = 3
-PAGE = 2000
+# Big pages: asked as a user, Jellyfin groups the whole library again for every
+# page (27,000 titles: 4 s a page, 8 s on a busy server, however small), so
+# 14 pages of 2,000 were one to two minutes of work in every five
+PAGE = 20000
 _KIND = {"Movie": "movie", "Series": "series"}
 _IMDB_ID = re.compile(r"^tt\d{1,10}$")
 
@@ -152,14 +155,15 @@ def list_items(jf, user_id: str = "") -> list:
     Asked as the user when there is one, like the clients: right after a
     refresh Jellyfin's no-user list can still give a title's old score from
     another in-memory copy (seen live on 10.11.8) while every user-scoped
-    call gives the new one."""
+    call gives the new one. Few big pages, and no total: counting goes
+    through the whole library once more."""
     out = []
     start = 0
     scope = {"userId": user_id} if user_id else {}
     while True:
         page = jf.get("/Items", IncludeItemTypes="Movie,Series", Recursive="true", **scope,
                       Fields="ProviderIds,DateCreated", EnableImages="false", EnableUserData="false",
-                      Limit=PAGE, StartIndex=start) or {}
+                      EnableTotalRecordCount="false", Limit=PAGE, StartIndex=start) or {}
         items = page.get("Items") or []
         for it in items:
             kind = _KIND.get(it.get("Type"))
@@ -167,7 +171,7 @@ def list_items(jf, user_id: str = "") -> list:
             if kind and tmdb.isdigit():
                 out.append((kind, int(tmdb), it))
         start += len(items)
-        if not items or start >= (page.get("TotalRecordCount") or 0):
+        if len(items) < PAGE:
             return out
 
 

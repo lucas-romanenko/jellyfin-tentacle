@@ -5547,7 +5547,8 @@ def run_guide_top_up() -> None:
     sync or the nightly job up to its own guide step runs (one more request
     in the middle of that burst is one more the provider may refuse); the
     next check tries again. One download per sync: the back-off is the retry
-    (the nightly's quick retries are for a one-off bad read)."""
+    (the nightly's quick retries are for a one-off bad read). When nothing was
+    synced: has Jellyfin still got the guide (jellyfin_guide.refresh_if_lost)?"""
     from services.provider_activity import recording_protected
     from routers.sync import _running_syncs
     if _running_syncs or _nightly_holds_guide():
@@ -5585,6 +5586,12 @@ def run_guide_top_up() -> None:
             logger.error(f"[LiveTV] Extra TV guides not read: {type(e).__name__}")
         if synced:
             refresh_jellyfin_guide_after_sync(db)
+        else:
+            try:    # no provider is asked anything, and no timer is left to lose: it waits for nothing
+                from services.jellyfin_guide import refresh_if_lost
+                refresh_if_lost(db)
+            except Exception as e:
+                logger.info(f"[LiveTV] Jellyfin's guide not checked: {type(e).__name__}")
     except Exception as e:
         logger.error(f"[LiveTV] Guide top-up failed: {e}")
     finally:

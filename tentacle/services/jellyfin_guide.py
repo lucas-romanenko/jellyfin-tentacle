@@ -5,9 +5,11 @@ Tentacle's address is saved on its Jellyfin Setup tab) and by the YouTube
 source, which used to leave this step to the user ("then refresh the guide in
 Jellyfin") — the one manual step in an otherwise automatic flow.
 """
+import json
 import logging
 import threading
 import time
+from datetime import datetime, timedelta
 
 import requests
 from services.jellyfin_auth import jf_headers
@@ -167,3 +169,83 @@ def refresh_jellyfin_guide(jf_url: str, jf_key: str, then_tag: bool = False) -> 
         # them) as soon as it is done: services/livetv_tuners.py.
         from services.livetv_tuners import schedule_sync
         schedule_sync("guide refreshed")
+
+
+# ── A guide Jellyfin lost ───────────────────────────────────────────────────
+# A Jellyfin guide refresh that can't read Tentacle's guide (Tentacle was being
+# updated or restarted at that moment; after a restart of Jellyfin, any one
+# source that doesn't answer) still "completes": the guide is empty and every
+# timer whose programme is gone is deleted (#1188). Tentacle had the guide all
+# along, but nothing asked Jellyfin to read it again until the next nightly or
+# morning refresh, and a rule's game in between stayed "not in Jellyfin's guide
+# yet". Only a guide seen whole before counts as lost: a Jellyfin that never
+# takes Tentacle's guide isn't asked over and over.
+
+_SEEN_KEY = "jellyfin_guide_seen"   # {"whole": bool, "tries": n, "at": UTC of the last try}
+_SAMPLE = 40
+_MAX_TRIES = 5                      # 1, 2, 3, 4 h apart: another guide source may still be down
+
+
+def _on_now(db) -> list:
+    """Jellyfin ids of up to _SAMPLE lineup channels, spread over the lineup,
+    that have a programme on now in Tentacle's guide."""
+    from models.database import EPGProgram, LiveChannel
+    from services import livetv_lineups as L
+    from services import livetv_tuners as T
+    url = T.all_tuner_url(db)
+    if not url:
+        return []
+    now = datetime.utcnow()
+    on = {r[0] for r in db.query(EPGProgram.channel_id).filter(
+        EPGProgram.start <= now, EPGProgram.stop > now).distinct()}
+    if not on:
+        return []
+    rows = {c.id: c.guide_epg_id for c in db.query(LiveChannel).filter(LiveChannel.enabled == True)}  # noqa: E712
+
+    def guide_of(e):        # a folded network's ("n18") is the channel it plays
+        cid = e.get("channel_id") or (e["key"][1:] if e["key"][:1] == "c" else None)
+        return rows.get(int(cid)) if str(cid or "").isdigit() else None
+    entries = [e for e in L.lineup(db) if guide_of(e) in on]
+    step = max(1, len(entries) // _SAMPLE)
+    return list(L.item_ids_for(url, entries[::step][:_SAMPLE]))
+
+
+def refresh_if_lost(db) -> bool:
+    """Have Jellyfin read the guide again when it had it and has lost it.
+    One small request (what is on now on a few channels); with the guide there,
+    that is all. True when a refresh was started."""
+    from models.database import get_setting, set_setting
+    from services import livetv_tuners as T
+    jf = T.jellyfin_for(db)
+    ids = _on_now(db) if jf is not None else []
+    if not ids:
+        return False
+    try:
+        seen = json.loads(get_setting(db, _SEEN_KEY, "") or "{}")
+    except ValueError:
+        seen = {}
+    got = (jf.get("/LiveTv/Programs", channelIds=",".join(ids), isAiring="true", enableImages="false",
+                  enableTotalRecordCount="false", limit=_SAMPLE * 3) or {}).get("Items") or []
+    have = len({p.get("ChannelId") for p in got})
+
+    def keep(state: dict) -> None:
+        if state != seen:
+            set_setting(db, _SEEN_KEY, json.dumps(state))
+            db.commit()
+
+    if have * 2 >= len(ids):
+        keep({"whole": True})
+        return False
+    # Not "none": another guide source's channels may still have theirs.
+    if have * 10 > len(ids) or not seen.get("whole"):
+        return False
+    tries, now = int(seen.get("tries") or 0), datetime.utcnow()
+    if tries >= _MAX_TRIES or (tries and now - datetime.fromisoformat(seen["at"]) < timedelta(hours=tries)):
+        return False
+    if (T._guide_task(jf) or {}).get("State") != "Idle":
+        return False        # it is reading it now: the next check sees
+    keep({"whole": True, "tries": tries + 1, "at": now.isoformat(timespec="seconds")})
+    logger.warning(f"[LiveTV] Jellyfin lost its guide ({have} of {len(ids)} channels have a programme now, "
+                   f"Tentacle's guide has all): it is asked to read it again")
+    refresh_jellyfin_guide(jf.url, jf.key, then_tag=True)
+    return True

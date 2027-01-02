@@ -282,6 +282,9 @@ function makeWorld() {
   const name = e => (!e || e === doc.body ? 'body' : e.id ? '#' + e.id : e.tagName.toLowerCase() + (e.className ? '.' + e._classes().join('.') : ''));
   return {
     doc, $, ctx, settle,
+    open: () => descendants(doc).filter(e => (e.classList.contains('modal-overlay') || e.id === 'trailer-overlay') && e.style.display !== 'none').map(e => e.id),
+    async drag(from, to, clickOn) { dispatch(from, 'mousedown', {}); dispatch(to, 'mouseup', {}); dispatch(clickOn, 'click', {}); await settle(); },
+    trailer() { body.appendChild(h('div', { id: 'trailer-overlay' })); },
     focused: () => name(doc.activeElement),
     focusOn(id) { $(id).focus(); if (doc.activeElement !== $(id)) throw new Error('could not focus ' + id); },
     async call(fn, ...args) { ctx[fn](...args); await settle(); },
@@ -401,6 +404,34 @@ const SCENARIOS = {
   },
 };
 
+Object.assign(SCENARIOS, {
+  async textSelectedPastTheEdge(w) {
+    const form = w.$('modal-add-provider');
+    await w.call('showModal', 'modal-add-provider');
+    await w.drag(w.$('prov-name'), form, form);          // the browser clicks what holds both ends
+    const after = w.open();
+    await w.drag(form, form, form);
+    return { after, next: w.open() };
+  },
+  async escapeOneAtATime(w) {
+    await w.call('showModal', 'modal-add-provider');
+    await w.call('showModal', 'modal-media-detail');
+    w.trailer();
+    const seen = [w.open()];
+    for (let i = 0; i < 3; i++) { await w.press('Escape'); seen.push(w.open()); }
+    return { seen, locked: w.doc.body.classList.contains('modal-open') };
+  },
+  async pageLeftByBack(w) {
+    await w.call('showModal', 'modal-media-detail');
+    w.trailer();
+    await w.call('closeModalsLeftBehind');
+    const detail = { open: w.open(), locked: w.doc.body.classList.contains('modal-open') };
+    await w.call('showModal', 'modal-add-provider');
+    await w.call('closeModalsLeftBehind');
+    return { detail, form: w.open() };
+  },
+});
+
 (async () => {
   const out = {};
   for (const [k, fn] of Object.entries(SCENARIOS)) {
@@ -471,6 +502,24 @@ class DialogKeyboardFocus(unittest.TestCase):
         self.assertEqual("none", esc["shown"])
         self.assertFalse(esc["locked"])
         self.assertEqual("none", self.scenario("closeByClickOutside")["shown"])
+
+    def test_selecting_text_past_the_edge_of_the_box_leaves_it_open(self):
+        r = self.scenario("textSelectedPastTheEdge")
+        self.assertEqual(["modal-add-provider"], r["after"])
+        self.assertEqual([], r["next"], "a real click beside the box must still close it")
+
+    def test_escape_closes_one_thing_at_a_time(self):
+        r = self.scenario("escapeOneAtATime")
+        form, detail, trailer = "modal-add-provider", "modal-media-detail", "trailer-overlay"
+        self.assertEqual([[form, detail, trailer], [form, detail], [form], []], r["seen"])
+        self.assertFalse(r["locked"])
+
+    def test_back_to_another_page_closes_what_belonged_to_the_old_one(self):
+        self.assertTrue("  closeModalsLeftBehind();\n  showRouteFromHash();" in APP_JS.read_text(encoding="utf-8"),
+                        "Back (popstate) doesn't close the dialogs of the page it leaves")
+        r = self.scenario("pageLeftByBack")
+        self.assertEqual({"open": [], "locked": False}, r["detail"])
+        self.assertEqual(["modal-add-provider"], r["form"], "a form stays, so it can still be saved")
 
     def test_showing_an_open_dialog_again_leaves_the_focus_and_the_opener_alone(self):
         r = self.scenario("showAgainWhileOpen")
