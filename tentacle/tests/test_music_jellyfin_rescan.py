@@ -6,13 +6,18 @@ names, no MusicBrainz ids) and marked refreshed, so later scans skip them.
 A library created on an empty folder has nothing under it for that refresh
 to look in; only a full /Library/Refresh finds the first album.
 
+Jellyfin also runs every refresh it is asked for, one after the other: an
+import while one runs or waits must not add another walk of the library.
+
 A fake Jellyfin over real HTTP records what Tentacle asks.
 
 Run from the tentacle/ directory:  python -m unittest discover -s tests
 """
 import json
 import threading
+import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -21,6 +26,7 @@ class _FakeJellyfin(BaseHTTPRequestHandler):
     log = []          # (method, path, {param: value})
     children = []     # what /Items?ParentId=<library> lists
     items_status = 200
+    folders = None    # what /Library/VirtualFolders answers; None: 404
 
     def _record(self):
         u = urlsplit(self.path)
@@ -34,6 +40,14 @@ class _FakeJellyfin(BaseHTTPRequestHandler):
             items = [c for c in self.children if q.get("ParentId") == "lib1"]
             limit = int(q.get("Limit") or len(items) or 1)
             body = json.dumps({"Items": items[:limit], "TotalRecordCount": len(items)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/Library/VirtualFolders" and self.folders is not None:
+            body = json.dumps(self.folders).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -56,6 +70,7 @@ class _FakeJellyfin(BaseHTTPRequestHandler):
 class TestJellyfinMusicRescan(unittest.TestCase):
     def setUp(self):
         _FakeJellyfin.log, _FakeJellyfin.children, _FakeJellyfin.items_status = [], [], 200
+        _FakeJellyfin.folders = None
         srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeJellyfin)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
@@ -100,6 +115,59 @@ class TestJellyfinMusicRescan(unittest.TestCase):
         self.player.library_id = ""
         self.player.rescan()
         self.assertEqual(_FakeJellyfin.log, [])
+
+    # ── Imports while Jellyfin is already refreshing the library ──
+
+    def jellyfin_says(self, status):
+        _FakeJellyfin.children = [{"Id": "artist1", "Name": "Big Star", "Type": "MusicArtist"}]
+        _FakeJellyfin.folders = [{"ItemId": "films", "Name": "Movies", "RefreshStatus": "Active"},
+                                 {"ItemId": "lib1", "Name": "Music", "RefreshStatus": status}]
+
+    def wait_for(self, condition):
+        end = time.monotonic() + 10
+        while not condition() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def followups(self):
+        return [t for t in threading.enumerate() if t.name == "jellyfin-music-refresh-followup"]
+
+    def test_another_library_refreshing_is_no_reason_to_wait(self):
+        self.jellyfin_says("Idle")
+        self.player.rescan()
+        self.assertEqual([p for p, _ in self.posts()], ["/Items/lib1/Refresh"])
+
+    def test_ten_albums_during_a_refresh_ask_for_one_more_after_it(self):
+        self.jellyfin_says("Active")
+        with mock.patch("services.music.players.REFRESH_FOLLOWUP_POLL_SECONDS", 0.01, create=True):
+            for _ in range(10):
+                self.player.rescan()
+            time.sleep(0.1)
+            self.assertEqual(self.posts(), [], "asked while the running refresh was not done")
+            self.jellyfin_says("Idle")
+            self.wait_for(lambda: self.posts() and not self.followups())
+        self.assertEqual([p for p, _ in self.posts()], ["/Items/lib1/Refresh"])
+        self.assertEqual(self.posts()[0][1].get("MetadataRefreshMode"), "Default")
+        # The next import, with nothing running, refreshes at once again.
+        self.player.rescan()
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_a_refresh_that_still_waits_will_find_the_new_album(self):
+        self.jellyfin_says("Queued")
+        self.player.rescan()
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(self.followups(), [])
+
+    def test_jellyfin_going_away_does_not_block_later_refreshes(self):
+        self.jellyfin_says("Active")
+        with mock.patch("services.music.players.REFRESH_FOLLOWUP_POLL_SECONDS", 0.01, create=True), \
+                mock.patch.object(self.player, "_start_refresh", side_effect=OSError("gone"), create=True) as start:
+            self.player.rescan()
+            _FakeJellyfin.folders = None
+            self.wait_for(lambda: start.called and not self.followups())
+        self.jellyfin_says("Idle")
+        self.player.rescan()
+        self.assertEqual([p for p, _ in self.posts()], ["/Items/lib1/Refresh"])
 
 
 if __name__ == "__main__":
