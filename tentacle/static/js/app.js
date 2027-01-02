@@ -690,7 +690,11 @@ function showPage(name, tab) {
     : name === 'sources' ? state.sourcesTab : name === 'offline' ? null : tab);
 }
 
-window.addEventListener('popstate', () => { if (state.currentUser) showRouteFromHash(); });
+window.addEventListener('popstate', () => {
+  if (!state.currentUser) return;
+  closeModalsLeftBehind();
+  showRouteFromHash();
+});
 window.addEventListener('hashchange', () => {
   if (!state.currentUser) return;
   const { page, tab } = _routeFromHash();
@@ -2272,8 +2276,17 @@ async function testSonarrWebhookUrl() { await _testWebhook(getSonarrWebhookUrl()
 // keyboard focus, keep Tab inside and give the focus back to the opener (#552)
 let _modalTitleSeq = 0;
 
+// Dialogs filled in and then saved with a button: Back to another page leaves
+// these open, so what was typed can still be saved.
+const MODAL_FORMS = new Set(['modal-add-provider', 'modal-add-list', 'modal-tag-rule', 'modal-rec-rule',
+  'modal-rec-space', 'modal-invite', 'modal-kidschannels', 'modal-categories', 'modal-add-to-radarr']);
+
 function _modalShown(o) {
   return getComputedStyle(o).display !== 'none';
+}
+
+function _openModals() {
+  return [...document.querySelectorAll('.modal-overlay')].filter(m => m.id !== 'setup-overlay' && _modalShown(m));
 }
 
 function _modalTabbables(root) {
@@ -2325,20 +2338,33 @@ function _syncModalLock() {
   document.body.classList.toggle('modal-open', anyOpen);
 }
 
-// Close modal on overlay click
+// Back went to another page: a dialog or trailer of the old one goes with it
+function closeModalsLeftBehind() {
+  document.getElementById('trailer-overlay')?.remove();
+  _openModals().reverse().forEach(m => { if (!MODAL_FORMS.has(m.id)) _hideModal(m); });
+  _syncModalLock();
+}
+
+// Close modal on overlay click. Selecting text and letting go beside the box is
+// a click on the overlay too, so the press has to have started there.
+let _pressedOn = null;
+document.addEventListener('mousedown', e => { _pressedOn = e.target; });
 document.addEventListener('click', e => {
-  if (e.target.classList.contains('modal-overlay')) {
+  const pressed = _pressedOn;
+  _pressedOn = null;
+  if (e.target.classList.contains('modal-overlay') && (!pressed || pressed === e.target)) {
     _hideModal(e.target);
     _syncModalLock();
   }
 });
 
 document.addEventListener('keydown', e => {
-  // Close modals on Escape, the top one first so each hands the focus back down the chain
+  // Escape closes one thing: the trailer, else the dialog on top
   if (e.key === 'Escape') {
-    [...document.querySelectorAll('.modal-overlay')].reverse().forEach(m => {
-      if (m.id !== 'setup-overlay' && _modalShown(m)) _hideModal(m);
-    });
+    const trailer = document.getElementById('trailer-overlay');
+    const top = _openModals().pop();
+    if (trailer) trailer.remove();
+    else if (top) _hideModal(top);
     _syncModalLock();
     return;
   }
