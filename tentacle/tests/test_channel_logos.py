@@ -468,5 +468,47 @@ class NetworkVote(unittest.TestCase):
         self.assertEqual("https://img.example/mtv-us.png", network_logo(net, a, [a, b, c]))
 
 
+class LocalStations(unittest.TestCase):
+    LIB = {"ids": {i: [i, "US", i] for i in ("abc.us", "nbc.us", "cbs.us", "fox.us", "thecw.us")}, "names": {}}
+    GROUP, OWN = "https://p/group.png", "https://p/wjbk.png"
+
+    def pick(self, name, logo, same=None, guide=None):
+        """What the channel shows when every provider logo is small and the library's are big."""
+        ch = mdb.LiveChannel(id=1, name=name, logo_url=logo, group_title="US| LOCAL", epg_channel_id="x.us" if guide else None)
+        by_key = {}
+        if same:
+            by_key = {CL.channel_name_key(CL.own_name(name)): [mdb.LiveChannel(id=2, name=name, logo_url=same)]}
+        cands = CL.candidates(ch, {CL._base_key(self.GROUP)}, by_key, {"x.us": guide} if guide else {}, self.LIB, ["US"])
+        rows = {CL.logo_base(u): mdb.LiveLogo(url=CL.logo_base(u), state="ok", file=f"{'big' if src == 'library' else 'small'}.png")
+                for src, u in cands}
+        with mock.patch.object(CL, "long_side", lambda f: 500 if f == "big.png" else 96):
+            return CL.choose(cands, rows, None)
+
+    def test_a_station_under_the_groups_picture_gets_the_networks_logo(self):
+        self.assertEqual(self.pick("PRIME: ABC BUFFALO NEWS (WKBW)", self.GROUP), ("library", "abc.us"))
+        self.assertEqual(self.pick("FOX 10 PHOENIX", None), ("library", "fox.us"))
+
+    def test_a_station_with_a_small_logo_of_its_own_keeps_it(self):
+        self.assertEqual(self.pick("FOX 2 (WJBK) DETROIT", self.OWN), ("provider", self.OWN))
+        self.assertEqual(self.pick("FOX 2 (WJBK) DETROIT", self.GROUP, same=self.OWN), ("same channel", self.OWN))
+        self.assertEqual(self.pick("FOX 2 (WJBK) DETROIT", self.GROUP, guide=self.OWN), ("guide", self.OWN))
+
+    def test_stations(self):
+        for name, want in (("ABC CHARLESTON NEWS (WCIV.2)", "abc.us"), ("CBS HOUSTON NEWS (KHOU 11)", "cbs.us"),
+                           ("NBC ATLANTA NEWS (11ALIVE WXIA)", "nbc.us"), ("NBC BAY AREA NEWS", "nbc.us"),
+                           ("FOX 5 NEW YORK", "fox.us"), ("ABC7 NEW YORK", "abc.us"), ("US: CW 11 (WPIX)", "thecw.us"),
+                           ("|US| NBC 4 (WNBC) NEW YORK", "nbc.us")):
+            self.assertEqual(CL.network_logo(self.LIB, name, ["US"]), want, name)
+
+    def test_other_channels_of_a_network_and_other_countries(self):
+        for name in ("ABC", "ABC NEWS", "ABC NEWS LIVE", "ABC 20/20", "CBS NEWS 24/7", "CBS SPORTS NEWS", "FOX SPORTS 1", "FOX 4K",
+                     "NBC (WNBA)", "FOX (WWE RAW)", "FOXTEL 10 NEWS", "CW GOLD", "WSOC CHARLOTTE (ABC)", "ABCD 5 NEWS",
+                     "NBC BRAVO (WEST) (D)", "NBC E! (WEST)", "ABC (WEST)", "CBS (EAST)", "NBC (WSNS) TELEMUNDO",
+                     "NBC 44 (WSNS) TELEMUNDO CHICAGO", "NBC NEW ENGLAND CABLE NEWS (NECN)", "", None):
+            self.assertIsNone(CL.network_logo(self.LIB, name, ["US"]), name)
+        self.assertIsNone(CL.network_logo(self.LIB, "ABC 1 SYDNEY", ["AU"]))
+        self.assertIsNone(CL.network_logo({}, "FOX 5 NEW YORK", ["US"]))
+
+
 if __name__ == "__main__":
     unittest.main()
