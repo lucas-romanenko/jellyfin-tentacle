@@ -7,6 +7,8 @@ Navidrome and Jellyfin are interchangeable; a new player is one more class.
 Players are reached only through their own APIs, never their databases.
 """
 import logging
+import threading
+import time
 from typing import Optional
 
 import requests
@@ -17,6 +19,13 @@ from services.jellyfin_auth import jf_headers
 logger = logging.getLogger(__name__)
 
 TIMEOUT = 15
+
+# One waiting Jellyfin refresh at a time, however many albums are imported
+# while the running one works. See JellyfinPlayer.rescan.
+REFRESH_FOLLOWUP_POLL_SECONDS = 15
+REFRESH_FOLLOWUP_MAX_SECONDS = 3 * 3600
+_refresh_followup_lock = threading.Lock()
+_refresh_followup_pending = False
 
 
 class Player:
@@ -168,6 +177,59 @@ class JellyfinPlayer(Player):
             r.raise_for_status()
             logger.info("[Jellyfin] Music library is empty in Jellyfin: full library scan started")
             return
+        # Jellyfin runs every refresh it is asked for, one after the other, and
+        # each walks the whole library: ten albums meant ten walks in a row.
+        status = self._refresh_status()
+        if status == "Queued":
+            logger.info("[Jellyfin] Music library refresh already waiting: it will find the new files")
+            return
+        if status == "Active":
+            # It may have passed the new folder already: one more after it.
+            self._refresh_after_running()
+            return
+        self._start_refresh()
+
+    def _refresh_status(self) -> Optional[str]:
+        """"Active", "Queued" or "Idle" for the music library; None when
+        Jellyfin doesn't say (then a refresh is asked for, as ever)."""
+        try:
+            libs = self._get("/Library/VirtualFolders")
+            return next((l.get("RefreshStatus") for l in libs if l.get("ItemId") == self.library_id), None)
+        except (requests.RequestException, ValueError, AttributeError, TypeError):
+            return None
+
+    def _refresh_after_running(self) -> None:
+        global _refresh_followup_pending
+        with _refresh_followup_lock:
+            if _refresh_followup_pending:
+                return
+            _refresh_followup_pending = True
+        logger.info("[Jellyfin] Music library refresh is running: one more after it, for the new files")
+        try:
+            threading.Thread(target=self._run_refresh_followup, daemon=True,
+                             name="jellyfin-music-refresh-followup").start()
+        except RuntimeError:
+            with _refresh_followup_lock:
+                _refresh_followup_pending = False
+            raise
+
+    def _run_refresh_followup(self) -> None:
+        global _refresh_followup_pending
+        try:
+            deadline = time.monotonic() + REFRESH_FOLLOWUP_MAX_SECONDS
+            while time.monotonic() < deadline and self._refresh_status() == "Active":
+                time.sleep(REFRESH_FOLLOWUP_POLL_SECONDS)
+        finally:
+            # Free before asking: an album imported from here on is not
+            # certain to be seen by this refresh, so it may ask for its own.
+            with _refresh_followup_lock:
+                _refresh_followup_pending = False
+        try:
+            self._start_refresh()
+        except Exception as e:
+            logger.warning(f"[Jellyfin] Music library refresh after the running one failed: {e}")
+
+    def _start_refresh(self) -> None:
         # Refresh defaults both modes to None: new tracks would be created
         # from file names without reading their tags, and marked refreshed.
         r = requests.post(f"{self.url}/Items/{self.library_id}/Refresh", headers=jf_headers(self.key),
