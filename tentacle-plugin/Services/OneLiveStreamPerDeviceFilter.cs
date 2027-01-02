@@ -6,6 +6,7 @@ using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.MediaInfo;
+using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -78,6 +79,14 @@ namespace Jellyfin.Plugin.Tentacle.Services;
 /// with no viewer. A stop report that names its stream and released nothing
 /// gives that play session's share back here; a channel switch gives back
 /// every share the device still holds.
+///
+/// A player can also report late (flicking through channels): its start, its
+/// progress and its stop arrive after this filter gave its share back. Jellyfin
+/// ties the stream to the session on a start or progress report and releases a
+/// share on the stop, so the second release took someone else's: a recording
+/// of that channel ended the moment the TV flicked past it. A report of a play
+/// session whose share was given back here therefore no longer names the
+/// stream (the play itself is still reported).
 /// </summary>
 public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
 {
@@ -95,6 +104,17 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
         ("Playstate", "OnPlaybackStoppedLegacy"),
     };
 
+    // Every report of a player: each may name the live stream it plays
+    private static readonly HashSet<(string Controller, string Action)> ReportActions = new(StopActions)
+    {
+        ("Playstate", "ReportPlaybackStart"),
+        ("Playstate", "ReportPlaybackProgress"),
+        ("Playstate", "OnPlaybackStart"),
+        ("Playstate", "OnPlaybackStartLegacy"),
+        ("Playstate", "OnPlaybackProgress"),
+        ("Playstate", "OnPlaybackProgressLegacy"),
+    };
+
     // The claim Jellyfin's authentication puts the caller's device id in
     // (Jellyfin.Api's InternalClaimTypes.DeviceId, not referenced by plugins).
     private const string DeviceIdClaim = "Jellyfin-DeviceId";
@@ -109,6 +129,9 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
     // device id → the shares of live streams Jellyfin opened for it, one per open
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<Opened, byte>> _streams =
         new(StringComparer.OrdinalIgnoreCase);
+
+    // device id → the shares this filter gave back (or found gone), newest last
+    private readonly ConcurrentDictionary<string, ConcurrentQueue<Opened>> _givenBack = new(StringComparer.OrdinalIgnoreCase);
 
     // One channel open at a time per device (a double click opens two otherwise)
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
@@ -134,6 +157,9 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
     // How long a device has to start playing a stream it opened
     internal static readonly TimeSpan UnusedGrace = TimeSpan.FromSeconds(45);
 
+    // How many given back shares are kept per device for late reports
+    private const int GivenBackKept = 50;
+
     // A share of a live stream a device opened: the stream's id, its play
     // session, its channel, the stream object Jellyfin opened, and whether
     // the player reported its stop
@@ -158,6 +184,12 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
         var playSessionId = string.Empty;
         try
         {
+            if (context.ActionDescriptor is ControllerActionDescriptor report
+                && ReportActions.Contains((report.ControllerName, report.ActionName)))
+            {
+                LeaveOutGivenBackStream(context);
+            }
+
             if (context.ActionDescriptor is ControllerActionDescriptor stop
                 && StopActions.Contains((stop.ControllerName, stop.ActionName)))
             {
@@ -281,6 +313,9 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
     private async Task CloseOne(string deviceId, Opened opened, string why)
     {
         var liveStreamId = opened.LiveStreamId;
+        // First: a report of this play that arrives from now on is late
+        KeepGivenBack(deviceId, opened);
+
         // Already closed (the player stopped), or a later stream of the
         // channel under the same id: not this device's
         var stream = _mediaSourceManager.GetLiveStreamInfo(liveStreamId);
@@ -330,6 +365,71 @@ public sealed class OneLiveStreamPerDeviceFilter : IAsyncActionFilter
             _logger.LogWarning(ex, "[Tentacle] Could not close live stream {LiveStream}", liveStreamId);
         }
     }
+
+    private void KeepGivenBack(string deviceId, Opened opened)
+    {
+        if (string.IsNullOrEmpty(opened.PlaySessionId))
+        {
+            return;
+        }
+
+        var given = _givenBack.GetOrAdd(deviceId, _ => new ConcurrentQueue<Opened>());
+        given.Enqueue(opened);
+        while (given.Count > GivenBackKept && given.TryDequeue(out _))
+        {
+        }
+    }
+
+    // A late report of a play session whose share of the stream was given
+    // back: without the stream's id Jellyfin neither ties the stream to the
+    // session again nor releases another share of it.
+    private void LeaveOutGivenBackStream(ActionExecutingContext context)
+    {
+        var deviceId = context.HttpContext.User.FindFirst(DeviceIdClaim)?.Value;
+        if (string.IsNullOrEmpty(deviceId) || !_givenBack.TryGetValue(deviceId, out var given))
+        {
+            return;
+        }
+
+        var args = context.ActionArguments;
+        var body = args.Values.FirstOrDefault(a => a is PlaybackProgressInfo or PlaybackStopInfo);
+        var (playSessionId, liveStreamId) = body switch
+        {
+            PlaybackProgressInfo progress => (progress.PlaySessionId, progress.LiveStreamId),
+            PlaybackStopInfo stopped => (stopped.PlaySessionId, stopped.LiveStreamId),
+            _ => (args.TryGetValue("playSessionId", out var ps) ? ps as string : null,
+                  args.TryGetValue("liveStreamId", out var ls) ? ls as string : null),
+        };
+        if (string.IsNullOrEmpty(playSessionId) || string.IsNullOrEmpty(liveStreamId)
+            || !given.Any(o => Same(o, playSessionId, liveStreamId))
+            || (_streams.TryGetValue(deviceId, out var open) && open.Keys.Any(o => Same(o, playSessionId, liveStreamId))))
+        {
+            return;     // never given back, or opened again under the same play session
+        }
+
+        switch (body)
+        {
+            case PlaybackProgressInfo progress:
+                progress.LiveStreamId = null;
+                break;
+            case PlaybackStopInfo stopped:
+                stopped.LiveStreamId = null;
+                break;
+            default:
+                args["liveStreamId"] = null;
+                break;
+        }
+
+        _logger.LogInformation(
+            "[Tentacle] Device {Device}: late report of play session {PlaySession}, its share of live stream {LiveStream} was given back already",
+            deviceId,
+            playSessionId,
+            liveStreamId);
+    }
+
+    private static bool Same(Opened opened, string playSessionId, string liveStreamId)
+        => string.Equals(opened.PlaySessionId, playSessionId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(opened.LiveStreamId, liveStreamId, StringComparison.OrdinalIgnoreCase);
 
     private void Remember(string deviceId, Guid channelId, string playSessionId, ActionExecutedContext executed)
     {
