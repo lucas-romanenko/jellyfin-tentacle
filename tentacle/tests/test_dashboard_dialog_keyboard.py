@@ -268,6 +268,13 @@ function makeWorld() {
     addEventListener(t, fn, o) { this._listeners.push({ type: t, fn, capture: o === true || !!(o && o.capture) }); },
     removeEventListener(t, fn) { this._listeners = this._listeners.filter(l => !(l.type === t && l.fn === fn)); },
   });
+  const asked = [], watchers = [];
+  win.confirm = text => { asked.push(text); return world.answer; };
+  // The browser's Back button, for pages that ask for it (Chrome on Android)
+  win.CloseWatcher = class {
+    constructor() { watchers.push(this); }
+    destroy() { watchers.splice(watchers.indexOf(this), 1); }
+  };
   win.window = win; win.self = win;
   const ctx = vm.createContext(win);
   vm.runInContext(BLOCK, ctx);
@@ -280,8 +287,13 @@ function makeWorld() {
   }
   const $ = id => doc.getElementById(id);
   const name = e => (!e || e === doc.body ? 'body' : e.id ? '#' + e.id : e.tagName.toLowerCase() + (e.className ? '.' + e._classes().join('.') : ''));
-  return {
-    doc, $, ctx, settle,
+  const world = {
+    doc, $, ctx, settle, asked, watchers, answer: false,
+    open: () => descendants(doc).filter(e => (e.classList.contains('modal-overlay') || e.id === 'trailer-overlay') && e.style.display !== 'none').map(e => e.id),
+    async type(id, text) { $(id).value = text; dispatch($(id), 'input', {}); await settle(); },
+    async drag(from, to, clickOn) { dispatch(from, 'mousedown', {}); dispatch(to, 'mouseup', {}); dispatch(clickOn, 'click', {}); await settle(); },
+    async back() { const w = watchers.pop(); if (w) w.onclose(); await settle(); return !!w; },
+    trailer() { const t = h('div', { id: 'trailer-overlay' }); body.appendChild(t); ctx.watchForBack && ctx.watchForBack(); },
     focused: () => name(doc.activeElement),
     focusOn(id) { $(id).focus(); if (doc.activeElement !== $(id)) throw new Error('could not focus ' + id); },
     async call(fn, ...args) { ctx[fn](...args); await settle(); },
@@ -308,6 +320,7 @@ function makeWorld() {
       return { dialogs: 1, box: b.classList.contains('modal'), modal: b.getAttribute('aria-modal'), label: t ? t.textContent : null };
     },
   };
+  return world;
 }
 
 const SCENARIOS = {
@@ -401,6 +414,68 @@ const SCENARIOS = {
   },
 };
 
+Object.assign(SCENARIOS, {
+  async typedThenDismissed(w) {
+    const r = {};
+    const form = w.$('modal-add-provider');
+    for (const [how, leave] of [['beside', () => w.drag(form, form, form)], ['escape', () => w.press('Escape')], ['back', () => w.back()]]) {
+      await w.call('showModal', 'modal-add-provider');
+      await w.type('prov-name', 'My provider');
+      w.asked.length = 0; w.answer = false;
+      await leave();
+      const kept = w.open(), asked = w.asked.length;
+      w.answer = true;
+      await leave();
+      r[how] = { kept, asked, left: w.open() };
+      await w.call('closeModal', 'modal-add-provider');
+    }
+    return r;
+  },
+  async nothingTyped(w) {
+    const form = w.$('modal-add-provider');
+    await w.call('showModal', 'modal-add-provider');
+    await w.type('prov-name', 'My provider');
+    await w.call('closeModal', 'modal-add-provider');    // Cancel, or saved
+    await w.call('showModal', 'modal-add-provider');
+    await w.drag(form, form, form);
+    return { open: w.open(), asked: w.asked.length };
+  },
+  async textSelectedPastTheEdge(w) {
+    const form = w.$('modal-add-provider');
+    await w.call('showModal', 'modal-add-provider');
+    await w.drag(w.$('prov-name'), form, form);          // the browser clicks what holds both ends
+    const after = w.open();
+    await w.drag(form, form, form);
+    return { after, next: w.open(), asked: w.asked.length };
+  },
+  async oneAtATime(w) {
+    const r = {};
+    for (const [how, leave] of [['escape', () => w.press('Escape')], ['back', () => w.back()]]) {
+      await w.call('showModal', 'modal-add-provider');
+      await w.call('showModal', 'modal-media-detail');
+      w.trailer();
+      const seen = [w.open()];
+      for (let i = 0; i < 3; i++) { await leave(); seen.push(w.open()); }
+      r[how] = { seen, watchers: w.watchers.length, locked: w.doc.body.classList.contains('modal-open') };
+    }
+    return r;
+  },
+  async pageLeftByBack(w) {
+    await w.call('showModal', 'modal-add-provider');
+    await w.type('prov-name', 'My provider');
+    await w.call('showModal', 'modal-media-detail');
+    w.trailer();
+    await w.call('closeModalsLeftBehind');
+    return { open: w.open(), asked: w.asked.length };
+  },
+  async noCloseWatcher(w) {
+    vm.runInContext('delete globalThis.CloseWatcher', w.ctx);
+    await w.call('showModal', 'modal-media-detail');
+    await w.press('Escape');
+    return { open: w.open() };
+  },
+});
+
 (async () => {
   const out = {};
   for (const [k, fn] of Object.entries(SCENARIOS)) {
@@ -471,6 +546,36 @@ class DialogKeyboardFocus(unittest.TestCase):
         self.assertEqual("none", esc["shown"])
         self.assertFalse(esc["locked"])
         self.assertEqual("none", self.scenario("closeByClickOutside")["shown"])
+
+    def test_a_filled_in_form_asks_before_it_closes(self):
+        r = self.scenario("typedThenDismissed")
+        for how in ("beside", "escape", "back"):
+            with self.subTest(how):
+                self.assertEqual({"kept": ["modal-add-provider"], "asked": 1, "left": []}, r[how])
+
+    def test_an_untouched_form_closes_without_a_question(self):
+        self.assertEqual({"open": [], "asked": 0}, self.scenario("nothingTyped"))
+
+    def test_selecting_text_past_the_edge_of_the_box_leaves_it_open(self):
+        r = self.scenario("textSelectedPastTheEdge")
+        self.assertEqual(["modal-add-provider"], r["after"])
+        self.assertEqual([], r["next"], "a real click beside the box must still close it")
+
+    def test_escape_and_back_close_one_thing_at_a_time(self):
+        r = self.scenario("oneAtATime")
+        form, detail, trailer = "modal-add-provider", "modal-media-detail", "trailer-overlay"
+        for how in ("escape", "back"):
+            with self.subTest(how):
+                self.assertEqual([[form, detail, trailer], [form, detail], [form], []], r[how]["seen"])
+                self.assertEqual(0, r[how]["watchers"], "with nothing open, Back is the browser's again")
+                self.assertFalse(r[how]["locked"])
+
+    def test_going_back_to_another_page_closes_what_belonged_to_the_old_one(self):
+        r = self.scenario("pageLeftByBack")
+        self.assertEqual({"open": ["modal-add-provider"], "asked": 0}, r, "only the filled-in form stays")
+
+    def test_a_browser_without_closewatcher_still_closes_on_escape(self):
+        self.assertEqual([], self.scenario("noCloseWatcher")["open"])
 
     def test_showing_an_open_dialog_again_leaves_the_focus_and_the_opener_alone(self):
         r = self.scenario("showAgainWhileOpen")
