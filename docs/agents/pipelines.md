@@ -57,7 +57,11 @@ but no second "ready to watch"; a bad copy being replaced still gets "A new
 copy of ... is ready to watch". A title Jellyfin hasn't listed when the
 webhook gives up gets its message from `services/late_imports.py`, once it is
 there (stored as `late_notice:*`, so a restart keeps it; after 3 hours it goes
-out anyway).
+out anyway). In a DateCreated-sorted list ("Downloaded Movies") the new entry
+is moved to the front; a move that fails (Jellyfin past the 10 s a move waits)
+is tried again, only that move, after 30 s, 90 s and 5 min
+(`MOVE_RETRY_DELAYS`, in memory), reading the list first: it stops once the
+title is in front, gone, or something else is in front now (#1274).
 
 **Radarr deletes a movie** (MovieDelete): DB record and `DownloadRequest`s
 removed (its duplicates too, unless Keep VOD is resolving the title or one
