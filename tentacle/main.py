@@ -1499,7 +1499,8 @@ async def api_not_found(full_path: str, request: Request):
 # change — and forgetting sent users a mix of new HTML and months-old
 # JavaScript, where the page simply lacks whatever was added. Derived from the
 # files now, so it cannot fall out of step with them.
-_ASSET_FILES = ("static/js/app.js", "static/js/pages.js", "static/js/sources.js", "static/js/music.js")
+_ASSET_FILES = ("static/js/app.js", "static/js/pages.js", "static/js/sources.js", "static/js/music.js",
+                "static/js/backtoapp.js")
 _index_cache: dict = {"key": None, "html": None}
 
 

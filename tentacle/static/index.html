@@ -2303,6 +2303,25 @@ button.live-ch-epg-badge { border: none; font-family: inherit; cursor: pointer; 
   .dl-item-bar { flex: 1; width: auto; min-width: 40px; }
 }
 
+/* ── Back to the Tentacle app (opened from its Settings; js/backtoapp.js) ── */
+.back-to-app {
+  display: inline-flex; align-items: center; gap: 2px;
+  flex-shrink: 0;
+  height: 36px; padding: 0 12px 0 6px; margin-left: -8px;
+  border: none; border-radius: 18px;
+  background: var(--accent-dim); color: var(--accent-text);
+  font: inherit; font-size: 14px; font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.back-to-app:hover { background: var(--accent); color: #fff; }
+.back-to-app:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+@media (max-width: 768px) {
+  /* Phones: the button takes the jellyfish's place by the menu button. */
+  .from-app .topbar-mark { display: none; }
+  .back-to-app { margin-left: -6px; }
+}
+
 /* ── Mobile menu button + off-canvas backdrop (hidden on desktop) ── */
 /* Phones: the jellyfish by the menu button (the sidebar, with the brand, is a drawer there) */
 .topbar-mark { display: none; height: 30px; width: auto; flex-shrink: 0; }
@@ -5343,6 +5362,7 @@ body.offline-mode .sidebar-footer button { display: none !important; }
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="/static/js/backtoapp.js?v=1"></script>
 <script src="/static/js/app.js?v=52"></script>
 <script src="/static/js/sources.js?v=48"></script>
 <script src="/static/js/pages.js?v=62"></script>
