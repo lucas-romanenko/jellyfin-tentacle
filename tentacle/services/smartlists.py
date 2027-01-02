@@ -3298,6 +3298,13 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                         logger.info(f"[SmartLists] '{name}' of {user.display_name} doesn't take {jellyfin_item_id}: "
                                     f"not visible to them in Jellyfin")
                         continue
+                    # What was in front before the add: a later try moves only
+                    # while it still is (nothing newer has gone in front since).
+                    front_before = current_items[0].get("PlaylistItemId") if current_items else None
+                    if updated_items is None:
+                        logger.warning(f"[SmartLists] Could not read '{name}' to move {jellyfin_item_id} to the front "
+                                       f"— trying again in {MOVE_RETRY_DELAYS[0]:g}s")
+                        _move_later(jf, playlist_id, name, jellyfin_item_id, is_series, front_before, user.id)
                     updated_items = updated_items or []
                     # For a series, moving ONE of its episode entries to the front is
                     # enough: the plugin groups a row by series in first-occurrence order.
@@ -3310,7 +3317,10 @@ def _add_item_to_matching_playlists_locked(db: Session, jellyfin_item_id: str, i
                                 if moved:
                                     logger.info(f"[SmartLists] Moved item to front of '{name}' (DateCreated sort)")
                                 else:
-                                    logger.warning(f"[SmartLists] Failed to move item to front of '{name}' — will be fixed on next full rebuild")
+                                    logger.warning(f"[SmartLists] Failed to move item to front of '{name}' "
+                                                   f"— trying again in {MOVE_RETRY_DELAYS[0]:g}s")
+                                    _move_later(jf, playlist_id, name, jellyfin_item_id, is_series,
+                                                front_before, user.id)
                             else:
                                 logger.warning(f"[SmartLists] No PlaylistItemId for item {jellyfin_item_id} in '{name}'")
                             break
@@ -3349,6 +3359,75 @@ def _new_entry(jf, before: list, item_id: str, is_series: bool) -> str | None:
     there = {e["Id"] for e in before}
     new = [i for i in jf.series_episode_ids(item_id) or [] if i not in there]
     return new[-1] if new else next((e["Id"] for e in reversed(before) if e.get("SeriesId") == item_id), None)
+
+
+# A move to the front that failed is tried again after each of these delays
+# (#1274): Jellyfin is slow for a moment at times, past the 10 s a move waits,
+# and the title stayed at the end of "Downloaded Movies" until the nightly
+# rebuild. Only that move, only in that list.
+MOVE_RETRY_DELAYS = (30.0, 90.0, 300.0)
+
+
+def _start_timer(delay: float, fn, *args) -> None:
+    t = threading.Timer(delay, fn, args)
+    t.daemon = True
+    t.start()
+
+
+def _move_later(jf, playlist_id: str, name: str, item_id: str, is_series: bool,
+                front_before: str | None, user_id: int, attempt: int = 0) -> None:
+    """Try the move of item_id to the front of this playlist again later."""
+    if attempt >= len(MOVE_RETRY_DELAYS):
+        logger.warning(f"[SmartLists] {item_id} still isn't in front of '{name}' after {attempt} more tries "
+                       f"— the next full rebuild puts it there")
+        return
+    _start_timer(MOVE_RETRY_DELAYS[attempt], _retry_move, jf, playlist_id, name, item_id, is_series,
+                 front_before, user_id, attempt + 1)
+
+
+def _retry_move(jf, playlist_id: str, name: str, item_id: str, is_series: bool,
+                front_before: str | None, user_id: int, attempt: int) -> None:
+    """One later try. Reads the list first: a move that ran out of time may have
+    been done by Jellyfin after all. Stops when the title is in front, gone from
+    the list, or when something else is in front now (a newer title, a rebuild)."""
+    def ours(e):
+        return e.get("Id") == item_id or (is_series and e.get("SeriesId") == item_id)
+
+    with _playlist_refresh_lock:
+        try:
+            entries = jf.get_playlist_items(playlist_id)
+        except Exception as e:
+            logger.warning(f"[SmartLists] Could not read '{name}' to move {item_id} to the front: {e}")
+            entries = None
+        if entries is None:
+            return _move_later(jf, playlist_id, name, item_id, is_series, front_before, user_id, attempt)
+        mine = [e for e in entries if ours(e)]
+        if not mine:
+            return
+        if ours(entries[0]):
+            logger.info(f"[SmartLists] {item_id} is in front of '{name}' now")
+            return
+        if entries[0].get("PlaylistItemId") != front_before:
+            logger.info(f"[SmartLists] Not moving {item_id} to the front of '{name}': something else went in front since")
+            return
+        entry_id = mine[-1].get("PlaylistItemId")
+        try:
+            moved = bool(entry_id) and jf.move_playlist_item(playlist_id, entry_id, 0)
+        except Exception as e:
+            logger.warning(f"[SmartLists] Move of {item_id} in '{name}' failed: {e}")
+            moved = False
+        if not moved:
+            return _move_later(jf, playlist_id, name, item_id, is_series, front_before, user_id, attempt)
+        logger.info(f"[SmartLists] Moved item to front of '{name}' (DateCreated sort, try {attempt + 1})")
+        bump_playlist_version()
+    from models.database import SessionLocal
+    db = SessionLocal()
+    try:
+        _notify_jellyfin_plugin(db, db.get(TentacleUser, user_id))
+    except Exception as e:
+        logger.warning(f"[SmartLists] Could not tell the plugin '{name}' changed: {e}")
+    finally:
+        db.close()
 
 
 def _who_asked_for(db: Session, jellyfin_item_id: str, media_type: str) -> set:
